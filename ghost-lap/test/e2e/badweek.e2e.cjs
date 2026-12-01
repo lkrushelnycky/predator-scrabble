@@ -55,7 +55,7 @@ const shiftBack = (page, days) =>
   page.evaluate((shift) => {
     const st = window.ghostLap.store.state;
     for (const [id, r] of st.log) if (!r.del) st.log.set(id, { ...r, start: r.start - shift, end: r.end - shift });
-    for (const [id, c] of st.checks) st.checks.set(id, { ...c, u: c.u - shift });
+    for (const [id, c] of st.checks) st.checks.set(id, { ...c, u: c.u - shift, at: (c.at || c.u) - shift });
     st.rev++;
     window.ghostLap.store.commit([]);
   }, days * DAY);
@@ -184,7 +184,7 @@ async function readTabs(page, read) {
       for (const [id, r] of st.log) {
         if (!r.del && r.kind === 'focus' && now - r.end < 7 * 86_400_000) st.log.set(id, { ...r, ms: Math.round(r.ms / 2), end: r.start + Math.round(r.ms / 2) });
       }
-      for (const [id, c] of st.checks) if (now - c.u < 7 * 86_400_000) st.checks.set(id, { ...c, v: 0 });
+      for (const [id, c] of st.checks) if (now - (c.at || c.u) < 7 * 86_400_000) st.checks.set(id, { ...c, v: 0 });
       st.rev++;
       store.commit([]);
     });

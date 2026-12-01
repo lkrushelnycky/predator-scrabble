@@ -5,7 +5,7 @@ import {
   newId, putRec, removeRec, putHabit, removeHabit, setCheck, setSettings, setFlag, stampFlag, setActive, setPlan,
   tasks, focusRuns, checkValue, taskElapsed, focusElapsed, wipeAll, activeHabits,
 } from '../core/model.js';
-import { dayKey, MIN, HOUR } from '../core/time.js';
+import { dayKey, dayStartTs, weekStart, MIN, HOUR } from '../core/time.js';
 import { taskTarget, focusTarget, shortStartTarget, stepsTarget, difficulty, recentRecord, beatTarget, taskMarks, focusMarks } from '../core/targets.js';
 import * as Steps from '../core/steps.js';
 import { similarTo, unlikeKey } from '../core/similarity.js';
@@ -267,11 +267,7 @@ export function createActions(store) {
     return { ids: [...ids], rec: saved, tier, recap };
   }
 
-  function mondayStart(now) {
-    const d = new Date(now - 4 * HOUR);
-    const back = (d.getDay() + 6) % 7;
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back, 4, 0, 0, 0).getTime();
-  }
+  const mondayStart = (now) => dayStartTs(weekStart(dayKey(now)));
 
   /**
    * Finish the running task. Returns { rec, tier, recap } for the result
@@ -399,9 +395,15 @@ export function createActions(store) {
     store.commit(putRec(S(), rec, now));
   }
 
-  /** "These two are not the same kind of task." */
+  /**
+   * "These two are not the same kind of task." Returns false when the two
+   * read as the same task word for word, in which case nothing is stored.
+   */
   function markUnlike(descA, descB, now = Date.now()) {
-    store.commit(stampFlag(S(), `unlike:${unlikeKey(descA, descB)}`, now));
+    const key = unlikeKey(descA, descB);
+    if (!key) return false;
+    store.commit(stampFlag(S(), `unlike:${key}`, now));
+    return true;
   }
 
   function queueNext(desc, now = Date.now()) {

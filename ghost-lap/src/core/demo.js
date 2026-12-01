@@ -4,7 +4,7 @@
 // same every time.
 
 import { dayKey, addDays, weekdayOf, MIN } from './time.js';
-import { putRec, putHabit, setCheck, removeRec, removeHabit, checkId } from './model.js';
+import { putRec, putHabit, setCheck, removeRec, removeHabit, checkId, checkBucket } from './model.js';
 import { taskTarget, focusTarget, stepsTarget, difficulty, recentRecord } from './targets.js';
 
 function rng(seed) {
@@ -61,6 +61,18 @@ export function addDemo(state, now = Date.now()) {
     return new Date(y, m - 1, d, hour, minute, 0, 0).getTime();
   };
 
+  // A check is stamped with the time it would have been ticked, so the day
+  // counts as active then. If example data was added and removed before,
+  // the stamp must still be later than the removal, or the next sync would
+  // take the example data away again.
+  const putCheck = (habitId, day, v, ts) => {
+    const id = checkId(habitId, day);
+    const prev = state.checks.get(id);
+    const rec = { id, habit: habitId, day, v, at: ts, u: Math.max(ts, prev ? (prev.u || 0) + 1 : 0, (state.flags.wipedAt || 0) + 1), demo: 1 };
+    state.checks.set(id, rec);
+    dirty.add(checkBucket(rec));
+  };
+
   const created = at(addDays(today, -44), 9, 0);
   const habitDefs = [
     { id: 'h_demo_class', name: 'Stats lecture', days: [false, true, false, true, false, true, false], rate: 0.82 },
@@ -86,12 +98,10 @@ export function addDemo(state, now = Date.now()) {
       const r = rand();
       if (r < (thin ? h.rate * 0.45 : h.rate)) {
         const ts = at(day, 18 + Math.floor(rand() * 3), Math.floor(rand() * 60));
-        state.checks.set(checkId(h.id, day), { id: checkId(h.id, day), habit: h.id, day, v: 1, u: ts, demo: 1 });
-        dirty.add(`checks-${day.slice(0, 4)}`);
+        putCheck(h.id, day, 1, ts);
       } else if (r > 0.97) {
         const ts = at(day, 20, 0);
-        state.checks.set(checkId(h.id, day), { id: checkId(h.id, day), habit: h.id, day, v: 2, u: ts, demo: 1 });
-        dirty.add(`checks-${day.slice(0, 4)}`);
+        putCheck(h.id, day, 2, ts);
       }
     }
 

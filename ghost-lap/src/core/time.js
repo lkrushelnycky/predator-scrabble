@@ -12,9 +12,14 @@ export const DAY = 86_400_000;
 
 const pad = (n) => String(n).padStart(2, '0');
 
-/** Local day key 'YYYY-MM-DD' for a timestamp, using the 04:00 rollover. */
+/**
+ * Local day key 'YYYY-MM-DD' for a timestamp, using the 04:00 rollover.
+ * It works from the wall-clock hour, not by subtracting four hours, so the
+ * rollover stays at 04:00 on the days the clocks change.
+ */
 export function dayKey(ts) {
-  const d = new Date(ts - ROLLOVER_HOUR * HOUR);
+  const d = new Date(ts);
+  if (d.getHours() < ROLLOVER_HOUR) d.setDate(d.getDate() - 1);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
@@ -74,20 +79,21 @@ export function clock(ms) {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
-/** Short words: 45 s, 18 min, 1 h 5 min. */
+/** Short words: 45 s, 18 min, 1 h 5 min. Rounded to the nearest minute. */
 export function words(ms) {
-  const total = Math.max(0, Math.round(ms / 1000));
-  if (total < 60) return `${total} s`;
-  const mins = Math.round(total / 60);
+  const value = Math.max(0, ms);
+  if (value < 59_500) return `${Math.round(value / 1000)} s`;
+  const mins = Math.max(1, Math.round(value / MIN));
   if (mins < 60) return `${mins} min`;
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   return m ? `${h} h ${m} min` : `${h} h`;
 }
 
-/** Signed stopwatch difference: +2:10 or −0:45 (true minus sign). */
+/** Signed stopwatch difference: +2:10 or −0:45 (true minus sign). Under a second either way reads +0:00. */
 export function signedClock(ms) {
-  return (ms < 0 ? '−' : '+') + clock(Math.abs(ms));
+  if (Math.abs(ms) < 1000) return '+0:00';
+  return (ms < 0 ? '\u2212' : '+') + clock(Math.abs(ms));
 }
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

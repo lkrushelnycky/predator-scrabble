@@ -18,13 +18,19 @@
 //            The time the person was shown before starting. See core/targets.js.
 //   Habit    { id, name, days:[7 booleans, index 0 = Sunday], created, order,
 //              archived, u }
-//   Check    { id:`${habitId}@${day}`, habit, day:'YYYY-MM-DD', v, u }
+//   Check    { id:`${habitId}@${day}`, habit, day:'YYYY-MM-DD', v, at, u }
 //            v = 1 done, 2 excused ("didn't apply": class cancelled, sick),
-//            0 cleared.
+//            0 cleared. at = when the box was ticked.
 //
 // Every record carries `u`, the time it was last changed. A deleted record
 // stays behind as a tombstone ({ id, kind, start, u, del:1 }) so that a
-// device that still holds the old copy does not bring it back.
+// device that still holds the old copy does not bring it back. A change
+// always gets a `u` later than the copy it replaces, even if this device's
+// clock is behind the one that wrote that copy.
+//
+// "Erase everything" sets a watermark (flags.wipedAt). Any record last
+// changed at or before it is dead on every device, including records
+// another device made and had not yet sent.
 //
 // DOCUMENTS (one per bucket, under data/users/<id>/ in the store)
 //
@@ -32,7 +38,7 @@
 //                   plan, planU }
 //   active        { task, taskU, focus, focusU }      timers that are running
 //   log-wNNNN     { items:[task and focus records] }  by week of start
-//   checks-YYYY   { items:[check records] }           by year of the day
+//   checks-YYYY-MM  { items:[check records] }         by month of the day
 //
 // A week of records stays far below the store's 256 KiB limit per document
 // even with dozens of timers a day, and the document count stays small
@@ -80,7 +86,7 @@ export function logBucket(rec) {
 }
 
 export function checkBucket(check) {
-  return `checks-${check.day.slice(0, 4)}`;
+  return `checks-${check.day.slice(0, 7)}`;
 }
 
 export const checkId = (habitId, day) => `${habitId}@${day}`;
@@ -135,9 +141,15 @@ export function checks(state) {
 
 const touch = (state) => { state.rev++; };
 
+// The change time for a write: now, but always later than the copy being
+// replaced and later than the last "erase everything". Clocks on two
+// devices differ; without this a change made on the slower one would lose
+// to the very copy it replaced.
+const stamp = (state, prevU, now) => Math.max(now, (prevU || 0) + 1, (state.flags.wipedAt || 0) + 1);
+
 export function putRec(state, rec, now = Date.now()) {
-  const next = { ...rec, u: now };
   const prev = state.log.get(rec.id);
+  const next = { ...rec, u: stamp(state, prev && prev.u, now) };
   state.log.set(rec.id, next);
   touch(state);
   const out = new Set([logBucket(next)]);
@@ -150,34 +162,43 @@ export function putRec(state, rec, now = Date.now()) {
 export function removeRec(state, id, now = Date.now()) {
   const prev = state.log.get(id);
   if (!prev) return [];
-  state.log.set(id, { id, kind: prev.kind, start: prev.start, u: now, del: 1 });
+  state.log.set(id, { id, kind: prev.kind, start: prev.start, u: stamp(state, prev.u, now), del: 1 });
   touch(state);
   return [logBucket(prev)];
 }
 
 export function putHabit(state, habit, now = Date.now()) {
-  state.habits.set(habit.id, { ...habit, u: now });
+  const prev = state.habits.get(habit.id);
+  state.habits.set(habit.id, { ...habit, u: stamp(state, prev && prev.u, now) });
   touch(state);
   return ['meta'];
 }
 
 export function removeHabit(state, id, now = Date.now()) {
-  if (!state.habits.has(id)) return [];
-  state.habits.set(id, { id, u: now, del: 1 });
+  const prev = state.habits.get(id);
+  if (!prev) return [];
+  state.habits.set(id, { id, u: stamp(state, prev.u, now), del: 1 });
   touch(state);
   return ['meta'];
 }
 
-export function setCheck(state, habitId, day, v, now = Date.now()) {
-  const rec = { id: checkId(habitId, day), habit: habitId, day, v, u: now };
-  state.checks.set(rec.id, rec);
+/**
+ * Set a habit's value for a day. `at` is when the box was actually ticked
+ * (it decides which day counts as active); it defaults to now and is kept
+ * as given when a backup is restored.
+ */
+export function setCheck(state, habitId, day, v, now = Date.now(), at = now) {
+  const id = checkId(habitId, day);
+  const prev = state.checks.get(id);
+  const rec = { id, habit: habitId, day, v, at, u: stamp(state, prev && prev.u, now) };
+  state.checks.set(id, rec);
   touch(state);
   return [checkBucket(rec)];
 }
 
 export function setSettings(state, patch, now = Date.now()) {
   state.settings = { ...state.settings, ...patch };
-  state.settingsU = now;
+  state.settingsU = Math.max(now, state.settingsU + 1);
   touch(state);
   return ['meta'];
 }
@@ -192,29 +213,27 @@ export function hasFlag(state, name) {
 
 export function setFlag(state, name, now = Date.now()) {
   if (hasFlag(state, name)) return [];
-  state.flags = { ...state.flags, [name]: now };
-  touch(state);
-  return ['meta'];
+  return stampFlag(state, name, now);
 }
 
 /** Set a flag's time to now whether or not it is already set. */
 export function stampFlag(state, name, now = Date.now()) {
-  state.flags = { ...state.flags, [name]: now };
+  state.flags = { ...state.flags, [name]: stamp(state, state.flags[name], now) };
   touch(state);
   return ['meta'];
 }
 
-/** The saved plan for the next start ({ desc, when }) or null. */
+/** The one task queued for next time ({ desc }) or null. */
 export function setPlan(state, plan, now = Date.now()) {
   state.plan = plan ? { ...plan } : null;
-  state.planU = now;
+  state.planU = stamp(state, state.planU, now);
   touch(state);
   return ['meta'];
 }
 
 /** slot is 'task' or 'focus'; value is the running timer or null. */
 export function setActive(state, slot, value, now = Date.now()) {
-  state.active = { ...state.active, [slot]: value, [slot + 'U']: now };
+  state.active = { ...state.active, [slot]: value, [slot + 'U']: stamp(state, state.active[slot + 'U'], now) };
   touch(state);
   return ['active'];
 }
@@ -253,31 +272,72 @@ export function docBody(state, docId) {
   return null;
 }
 
+// ---------------------------------------------------------------- merging
+
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// Stored data can be damaged or hand-edited. A record that is not usable is
+// ignored rather than adopted, so that one bad entry cannot break saving.
+const validLog = (r) =>
+  r && typeof r.id === 'string' && isNum(r.start) && (r.del ? true : (r.kind === 'task' || r.kind === 'focus') && isNum(r.end) && isNum(r.ms));
+const validCheck = (c) => c && typeof c.id === 'string' && typeof c.habit === 'string' && typeof c.day === 'string' && DAY_RE.test(c.day) && [0, 1, 2].includes(c.v);
+const validHabit = (h) => h && typeof h.id === 'string' && (h.del ? true : typeof h.name === 'string' && Array.isArray(h.days));
+const validTimer = (t) => t && typeof t === 'object' && typeof t.id === 'string' && isNum(t.start);
+
+// A fixed text form of a record, so two devices order two versions alike.
+function canon(v) {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v === undefined ? null : v);
+  if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+  return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`;
+}
+
 /**
- * Merge one stored document into the state. Newer `u` wins per record.
+ * Merge one stored document into the state. Per record the later change
+ * wins; if two versions carry the same change time, both devices pick the
+ * same one. Records at or before the "erase everything" watermark are dead.
  * Returns { changed, ahead }:
  *   changed  the state took something from the document (re-render)
- *   ahead    the state holds something the document lacks (save it back)
+ *   ahead    the state holds something the document lacks, or the document
+ *            holds something stale (save it back)
  */
 export function mergeDoc(state, docId, body) {
   const res = { changed: false, ahead: false };
-  if (!body || typeof body !== 'object') {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
     res.ahead = docHasContent(state, docId);
     return res;
   }
 
-  const mergeMap = (map, items, belongs) => {
+  const mergeMap = (map, items, belongs, valid) => {
+    const wiped = state.flags.wipedAt || 0;
     const seen = new Set();
     for (const item of Array.isArray(items) ? items : []) {
-      if (!item || typeof item.id !== 'string') continue;
+      if (!valid(item)) {
+        res.ahead = true; // rewrite the document without it
+        continue;
+      }
+      const theirs = item.u || 0;
+      if (wiped > 0 && theirs <= wiped) {
+        res.ahead = true;
+        continue;
+      }
       seen.add(item.id);
       const mine = map.get(item.id);
-      const theirs = item.u || 0;
-      if (!mine || theirs > (mine.u || 0)) {
+      const mineU = mine ? mine.u || 0 : -1;
+      if (theirs > mineU) {
         map.set(item.id, item);
         res.changed = true;
-      } else if ((mine.u || 0) > theirs) {
+      } else if (mineU > theirs) {
         res.ahead = true;
+      } else {
+        const a = canon(mine);
+        const b = canon(item);
+        if (b > a) {
+          map.set(item.id, item);
+          res.changed = true;
+        } else if (a > b) {
+          res.ahead = true;
+        }
       }
     }
     for (const [id, mine] of map) {
@@ -286,8 +346,25 @@ export function mergeDoc(state, docId, body) {
   };
 
   if (docId === 'meta') {
-    mergeMap(state.habits, body.habits, () => true);
-    const theirsU = body.settingsU || 0;
+    // Flags first: a newer "erase everything" from another device decides
+    // which of the records below are still alive.
+    const theirFlags = body.flags && typeof body.flags === 'object' ? body.flags : {};
+    const flags = { ...state.flags };
+    for (const [k, ts] of Object.entries(theirFlags)) {
+      if (isNum(ts) && ts > (flags[k] || 0)) {
+        flags[k] = ts;
+        res.changed = true;
+      }
+    }
+    for (const k of Object.keys(flags)) {
+      if (flags[k] > (isNum(theirFlags[k]) ? theirFlags[k] : 0)) res.ahead = true;
+    }
+    const wipedBefore = state.flags.wipedAt || 0;
+    state.flags = flags;
+    if ((flags.wipedAt || 0) > wipedBefore) sweep(state);
+
+    mergeMap(state.habits, body.habits, () => true, validHabit);
+    const theirsU = isNum(body.settingsU) ? body.settingsU : 0;
     if (theirsU > state.settingsU && body.settings && typeof body.settings === 'object') {
       state.settings = { ...DEFAULT_SETTINGS, ...body.settings };
       state.settingsU = theirsU;
@@ -295,33 +372,22 @@ export function mergeDoc(state, docId, body) {
     } else if (state.settingsU > theirsU) {
       res.ahead = true;
     }
-    const theirPlanU = body.planU || 0;
-    if (theirPlanU > state.planU) {
-      state.plan = body.plan && typeof body.plan === 'object' ? body.plan : null;
+    const theirPlanU = isNum(body.planU) ? body.planU : 0;
+    if (theirPlanU > state.planU && theirPlanU > (state.flags.wipedAt || 0)) {
+      state.plan = body.plan && typeof body.plan === 'object' && typeof body.plan.desc === 'string' ? body.plan : null;
       state.planU = theirPlanU;
       res.changed = true;
     } else if (state.planU > theirPlanU) {
       res.ahead = true;
     }
-    const theirFlags = body.flags && typeof body.flags === 'object' ? body.flags : {};
-    const flags = { ...state.flags };
-    for (const [k, ts] of Object.entries(theirFlags)) {
-      if (typeof ts === 'number' && ts > (flags[k] || 0)) {
-        flags[k] = ts;
-        res.changed = true;
-      }
-    }
-    for (const k of Object.keys(flags)) {
-      if (flags[k] > (typeof theirFlags[k] === 'number' ? theirFlags[k] : 0)) res.ahead = true;
-    }
-    state.flags = flags;
   } else if (docId === 'active') {
     const active = { ...state.active };
+    const wiped = state.flags.wipedAt || 0;
     for (const slot of ['task', 'focus']) {
-      const theirsU = body[slot + 'U'] || 0;
+      const theirsU = isNum(body[slot + 'U']) ? body[slot + 'U'] : 0;
       const mineU = active[slot + 'U'] || 0;
-      if (theirsU > mineU) {
-        active[slot] = body[slot] || null;
+      if (theirsU > mineU && theirsU > wiped) {
+        active[slot] = validTimer(body[slot]) ? body[slot] : null;
         active[slot + 'U'] = theirsU;
         res.changed = true;
       } else if (mineU > theirsU) {
@@ -330,13 +396,38 @@ export function mergeDoc(state, docId, body) {
     }
     state.active = active;
   } else if (docId.startsWith('log-')) {
-    mergeMap(state.log, body.items, (r) => logBucket(r) === docId);
+    mergeMap(state.log, body.items, (r) => logBucket(r) === docId, validLog);
   } else if (docId.startsWith('checks-')) {
-    mergeMap(state.checks, body.items, (c) => checkBucket(c) === docId);
+    mergeMap(state.checks, body.items, (c) => checkBucket(c) === docId, validCheck);
   }
 
   if (res.changed) touch(state);
   return res;
+}
+
+// Drop everything at or before the watermark. No tombstones are needed for
+// these: the watermark itself says they are gone.
+function sweep(state) {
+  const wiped = state.flags.wipedAt || 0;
+  if (!wiped) return;
+  for (const map of [state.log, state.habits, state.checks]) {
+    for (const [id, r] of map) if ((r.u || 0) <= wiped) map.delete(id);
+  }
+  // Running timers and the queued task from before the watermark go too.
+  // Their change times are moved up to the watermark, so every device ends
+  // in the same state whichever document it happened to read first.
+  const a = state.active;
+  state.active = {
+    task: a.taskU <= wiped ? null : a.task,
+    taskU: Math.max(a.taskU, wiped),
+    focus: a.focusU <= wiped ? null : a.focus,
+    focusU: Math.max(a.focusU, wiped),
+  };
+  if (state.planU <= wiped) {
+    state.plan = null;
+    state.planU = wiped;
+  }
+  touch(state);
 }
 
 function docHasContent(state, docId) {
@@ -351,6 +442,8 @@ function docHasContent(state, docId) {
 
 // ---------------------------------------------------------------- backup
 
+const DOC_ID = /^(meta|active|log-[\w-]+|checks-\d{4}(-\d{2})?)$/;
+
 /** A plain object holding everything, for a backup file or the local cache. */
 export function exportAll(state, now = Date.now()) {
   const docs = {};
@@ -358,40 +451,86 @@ export function exportAll(state, now = Date.now()) {
   return { app: 'ghost-lap', v: SCHEMA, exportedAt: now, docs };
 }
 
+const isExport = (data) => Boolean(data && data.app === 'ghost-lap' && data.docs && typeof data.docs === 'object');
+
 /**
- * Merge a backup into the state. Importing never deletes anything and
- * importing the same file twice changes nothing. Returns the ids of the
- * documents that changed, or null if the object is not a Ghost Lap backup.
+ * Load a saved copy exactly as it was: deletions, running timers and all.
+ * Used for this device's own cache and for another tab's save. Returns the
+ * ids of the documents that changed the state, or null if it is not a copy.
  */
-export function importAll(state, data) {
-  if (!data || data.app !== 'ghost-lap' || !data.docs || typeof data.docs !== 'object') return null;
+export function loadAll(state, data) {
+  if (!isExport(data)) return null;
   const changed = [];
-  for (const [docId, body] of Object.entries(data.docs)) {
-    if (!/^(meta|active|log-[\w-]+|checks-\d{4})$/.test(docId)) continue;
-    if (mergeDoc(state, docId, body).changed) changed.push(docId);
+  // meta first, so a watermark in it applies to the records that follow.
+  const ids = Object.keys(data.docs).sort((a, b) => (a === 'meta' ? -1 : b === 'meta' ? 1 : 0));
+  for (const docId of ids) {
+    if (!DOC_ID.test(docId)) continue;
+    if (mergeDoc(state, docId, data.docs[docId]).changed) changed.push(docId);
   }
   return changed;
 }
 
 /**
- * Delete everything, on every device. Records become tombstones so that a
- * device holding an old copy does not bring them back. Settings are kept.
+ * Bring a backup file back in. This only ever adds: every task, focus run,
+ * habit and check in the file that is missing here (or was deleted here, or
+ * erased) is restored, and a newer version in the file replaces an older
+ * one here. Deletions recorded in the file, its running timers and its
+ * queued task are ignored, so importing never removes anything. Importing
+ * the same file twice changes nothing the second time.
+ * Returns the ids of the documents to save, or null if it is not a backup.
+ */
+export function importAll(state, data, now = Date.now()) {
+  if (!isExport(data)) return null;
+  const dirty = new Set();
+  const add = (ids) => ids.forEach((id) => dirty.add(id));
+  for (const [docId, body] of Object.entries(data.docs)) {
+    if (!DOC_ID.test(docId) || !body || typeof body !== 'object') continue;
+    if (docId === 'meta') {
+      for (const h of Array.isArray(body.habits) ? body.habits : []) {
+        if (!validHabit(h) || h.del) continue;
+        const mine = state.habits.get(h.id);
+        if (!mine || mine.del || (h.u || 0) > (mine.u || 0)) add(putHabit(state, h, now));
+      }
+      if (!state.settingsU && isNum(body.settingsU) && body.settingsU > 0 && body.settings && typeof body.settings === 'object') {
+        add(setSettings(state, { ...DEFAULT_SETTINGS, ...body.settings }, now));
+      }
+    } else if (docId.startsWith('log-')) {
+      for (const r of Array.isArray(body.items) ? body.items : []) {
+        if (!validLog(r) || r.del) continue;
+        const mine = state.log.get(r.id);
+        if (!mine || mine.del || (r.u || 0) > (mine.u || 0)) add(putRec(state, r, now));
+      }
+    } else if (docId.startsWith('checks-')) {
+      for (const c of Array.isArray(body.items) ? body.items : []) {
+        if (!validCheck(c) || !c.v) continue;
+        const mine = state.checks.get(c.id);
+        if (!mine || !mine.v || (c.u || 0) > (mine.u || 0)) {
+          if (!mine || mine.v !== c.v) add(setCheck(state, c.habit, c.day, c.v, now, c.at || c.u || now));
+        }
+      }
+    }
+  }
+  return [...dirty];
+}
+
+/**
+ * Delete everything, on every device. Sets a watermark later than every
+ * record that exists; anything changed at or before it is dead wherever it
+ * turns up, so a device that had not synced cannot bring old records back.
+ * Settings are kept. A backup can still be imported afterwards.
  */
 export function wipeAll(state, now = Date.now()) {
-  const dirty = new Set(['meta', 'active']);
-  for (const r of [...state.log.values()]) {
-    if (!r.del) for (const d of removeRec(state, r.id, now)) dirty.add(d);
+  const dirty = new Set(docIds(state));
+  let latest = Math.max(state.active.taskU || 0, state.active.focusU || 0, state.planU || 0, state.flags.wipedAt || 0);
+  for (const map of [state.log, state.habits, state.checks]) {
+    for (const r of map.values()) if ((r.u || 0) > latest) latest = r.u;
   }
-  for (const h of [...state.habits.values()]) {
-    if (!h.del) removeHabit(state, h.id, now);
-  }
-  for (const c of [...state.checks.values()]) {
-    if (c.v) for (const d of setCheck(state, c.habit, c.day, 0, now)) dirty.add(d);
-  }
-  state.active = { task: null, taskU: now, focus: null, focusU: now };
+  const wipedAt = Math.max(now, latest + 1);
+  state.flags = { ...state.flags, wipedAt };
+  sweep(state);
+  state.active = { task: null, taskU: wipedAt, focus: null, focusU: wipedAt };
   state.plan = null;
-  state.planU = now;
-  state.flags = { ...state.flags, wipedAt: now };
+  state.planU = wipedAt;
   touch(state);
   return [...dirty];
 }
@@ -400,10 +539,12 @@ export function wipeAll(state, now = Date.now()) {
 export function taskElapsed(active, now = Date.now()) {
   if (!active) return 0;
   const until = active.pausedAt || now;
-  return Math.max(0, until - active.start - (active.pausedMs || 0));
+  const ms = until - active.start - (active.pausedMs || 0);
+  return Number.isFinite(ms) ? Math.max(0, ms) : 0;
 }
 
 /** Elapsed time of a running focus run. */
 export function focusElapsed(active, now = Date.now()) {
-  return active ? Math.max(0, now - active.start) : 0;
+  const ms = active ? now - active.start : 0;
+  return Number.isFinite(ms) ? Math.max(0, ms) : 0;
 }

@@ -50,7 +50,9 @@ export function Progress() {
   const importBackup = async (file) => {
     try {
       const data = JSON.parse(await readTextFile(file));
-      ui.toast(store.restore(data) ? 'Backup merged in. Nothing you already had was removed.' : 'That file is not a Ghost Lap backup.');
+      const res = store.restore(data);
+      if (!res) ui.toast('That file is not a Ghost Lap backup.');
+      else ui.toast(res.changed ? 'Backup brought in. Nothing you already had was removed.' : 'Everything in that backup is already here.');
     } catch {
       ui.toast('That file could not be read as a Ghost Lap backup.');
     }

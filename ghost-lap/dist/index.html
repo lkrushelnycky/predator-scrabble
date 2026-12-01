@@ -1342,7 +1342,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     return `log-w${Math.floor((rec.start + 3 * 864e5) / WEEK_MS)}`;
   }
   function checkBucket(check) {
-    return `checks-${check.day.slice(0, 4)}`;
+    return `checks-${check.day.slice(0, 7)}`;
   }
   var checkId = (habitId, day) => `${habitId}@${day}`;
   var live = (r3) => !r3.del;
@@ -1373,9 +1373,10 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   var touch = (state) => {
     state.rev++;
   };
+  var stamp = (state, prevU, now) => Math.max(now, (prevU || 0) + 1, (state.flags.wipedAt || 0) + 1);
   function putRec(state, rec, now = Date.now()) {
-    const next = { ...rec, u: now };
     const prev = state.log.get(rec.id);
+    const next = { ...rec, u: stamp(state, prev && prev.u, now) };
     state.log.set(rec.id, next);
     touch(state);
     const out = /* @__PURE__ */ new Set([logBucket(next)]);
@@ -1385,30 +1386,34 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   function removeRec(state, id, now = Date.now()) {
     const prev = state.log.get(id);
     if (!prev) return [];
-    state.log.set(id, { id, kind: prev.kind, start: prev.start, u: now, del: 1 });
+    state.log.set(id, { id, kind: prev.kind, start: prev.start, u: stamp(state, prev.u, now), del: 1 });
     touch(state);
     return [logBucket(prev)];
   }
   function putHabit(state, habit, now = Date.now()) {
-    state.habits.set(habit.id, { ...habit, u: now });
+    const prev = state.habits.get(habit.id);
+    state.habits.set(habit.id, { ...habit, u: stamp(state, prev && prev.u, now) });
     touch(state);
     return ["meta"];
   }
   function removeHabit(state, id, now = Date.now()) {
-    if (!state.habits.has(id)) return [];
-    state.habits.set(id, { id, u: now, del: 1 });
+    const prev = state.habits.get(id);
+    if (!prev) return [];
+    state.habits.set(id, { id, u: stamp(state, prev.u, now), del: 1 });
     touch(state);
     return ["meta"];
   }
-  function setCheck(state, habitId, day, v3, now = Date.now()) {
-    const rec = { id: checkId(habitId, day), habit: habitId, day, v: v3, u: now };
-    state.checks.set(rec.id, rec);
+  function setCheck(state, habitId, day, v3, now = Date.now(), at = now) {
+    const id = checkId(habitId, day);
+    const prev = state.checks.get(id);
+    const rec = { id, habit: habitId, day, v: v3, at, u: stamp(state, prev && prev.u, now) };
+    state.checks.set(id, rec);
     touch(state);
     return [checkBucket(rec)];
   }
   function setSettings(state, patch, now = Date.now()) {
     state.settings = { ...state.settings, ...patch };
-    state.settingsU = now;
+    state.settingsU = Math.max(now, state.settingsU + 1);
     touch(state);
     return ["meta"];
   }
@@ -1417,23 +1422,21 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   }
   function setFlag(state, name, now = Date.now()) {
     if (hasFlag(state, name)) return [];
-    state.flags = { ...state.flags, [name]: now };
-    touch(state);
-    return ["meta"];
+    return stampFlag(state, name, now);
   }
   function stampFlag(state, name, now = Date.now()) {
-    state.flags = { ...state.flags, [name]: now };
+    state.flags = { ...state.flags, [name]: stamp(state, state.flags[name], now) };
     touch(state);
     return ["meta"];
   }
   function setPlan(state, plan, now = Date.now()) {
     state.plan = plan ? { ...plan } : null;
-    state.planU = now;
+    state.planU = stamp(state, state.planU, now);
     touch(state);
     return ["meta"];
   }
   function setActive(state, slot, value, now = Date.now()) {
-    state.active = { ...state.active, [slot]: value, [slot + "U"]: now };
+    state.active = { ...state.active, [slot]: value, [slot + "U"]: stamp(state, state.active[slot + "U"], now) };
     touch(state);
     return ["active"];
   }
@@ -1466,24 +1469,53 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     }
     return null;
   }
+  var isNum = (v3) => typeof v3 === "number" && Number.isFinite(v3);
+  var DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+  var validLog = (r3) => r3 && typeof r3.id === "string" && isNum(r3.start) && (r3.del ? true : (r3.kind === "task" || r3.kind === "focus") && isNum(r3.end) && isNum(r3.ms));
+  var validCheck = (c3) => c3 && typeof c3.id === "string" && typeof c3.habit === "string" && typeof c3.day === "string" && DAY_RE.test(c3.day) && [0, 1, 2].includes(c3.v);
+  var validHabit = (h3) => h3 && typeof h3.id === "string" && (h3.del ? true : typeof h3.name === "string" && Array.isArray(h3.days));
+  var validTimer = (t3) => t3 && typeof t3 === "object" && typeof t3.id === "string" && isNum(t3.start);
+  function canon(v3) {
+    if (v3 === null || typeof v3 !== "object") return JSON.stringify(v3 === void 0 ? null : v3);
+    if (Array.isArray(v3)) return `[${v3.map(canon).join(",")}]`;
+    return `{${Object.keys(v3).sort().map((k3) => `${JSON.stringify(k3)}:${canon(v3[k3])}`).join(",")}}`;
+  }
   function mergeDoc(state, docId, body) {
     const res = { changed: false, ahead: false };
-    if (!body || typeof body !== "object") {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
       res.ahead = docHasContent(state, docId);
       return res;
     }
-    const mergeMap = (map, items, belongs) => {
+    const mergeMap = (map, items, belongs, valid) => {
+      const wiped = state.flags.wipedAt || 0;
       const seen = /* @__PURE__ */ new Set();
       for (const item of Array.isArray(items) ? items : []) {
-        if (!item || typeof item.id !== "string") continue;
+        if (!valid(item)) {
+          res.ahead = true;
+          continue;
+        }
+        const theirs = item.u || 0;
+        if (wiped > 0 && theirs <= wiped) {
+          res.ahead = true;
+          continue;
+        }
         seen.add(item.id);
         const mine = map.get(item.id);
-        const theirs = item.u || 0;
-        if (!mine || theirs > (mine.u || 0)) {
+        const mineU = mine ? mine.u || 0 : -1;
+        if (theirs > mineU) {
           map.set(item.id, item);
           res.changed = true;
-        } else if ((mine.u || 0) > theirs) {
+        } else if (mineU > theirs) {
           res.ahead = true;
+        } else {
+          const a3 = canon(mine);
+          const b2 = canon(item);
+          if (b2 > a3) {
+            map.set(item.id, item);
+            res.changed = true;
+          } else if (a3 > b2) {
+            res.ahead = true;
+          }
         }
       }
       for (const [id, mine] of map) {
@@ -1491,8 +1523,22 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
       }
     };
     if (docId === "meta") {
-      mergeMap(state.habits, body.habits, () => true);
-      const theirsU = body.settingsU || 0;
+      const theirFlags = body.flags && typeof body.flags === "object" ? body.flags : {};
+      const flags = { ...state.flags };
+      for (const [k3, ts] of Object.entries(theirFlags)) {
+        if (isNum(ts) && ts > (flags[k3] || 0)) {
+          flags[k3] = ts;
+          res.changed = true;
+        }
+      }
+      for (const k3 of Object.keys(flags)) {
+        if (flags[k3] > (isNum(theirFlags[k3]) ? theirFlags[k3] : 0)) res.ahead = true;
+      }
+      const wipedBefore = state.flags.wipedAt || 0;
+      state.flags = flags;
+      if ((flags.wipedAt || 0) > wipedBefore) sweep(state);
+      mergeMap(state.habits, body.habits, () => true, validHabit);
+      const theirsU = isNum(body.settingsU) ? body.settingsU : 0;
       if (theirsU > state.settingsU && body.settings && typeof body.settings === "object") {
         state.settings = { ...DEFAULT_SETTINGS, ...body.settings };
         state.settingsU = theirsU;
@@ -1500,33 +1546,22 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
       } else if (state.settingsU > theirsU) {
         res.ahead = true;
       }
-      const theirPlanU = body.planU || 0;
-      if (theirPlanU > state.planU) {
-        state.plan = body.plan && typeof body.plan === "object" ? body.plan : null;
+      const theirPlanU = isNum(body.planU) ? body.planU : 0;
+      if (theirPlanU > state.planU && theirPlanU > (state.flags.wipedAt || 0)) {
+        state.plan = body.plan && typeof body.plan === "object" && typeof body.plan.desc === "string" ? body.plan : null;
         state.planU = theirPlanU;
         res.changed = true;
       } else if (state.planU > theirPlanU) {
         res.ahead = true;
       }
-      const theirFlags = body.flags && typeof body.flags === "object" ? body.flags : {};
-      const flags = { ...state.flags };
-      for (const [k3, ts] of Object.entries(theirFlags)) {
-        if (typeof ts === "number" && ts > (flags[k3] || 0)) {
-          flags[k3] = ts;
-          res.changed = true;
-        }
-      }
-      for (const k3 of Object.keys(flags)) {
-        if (flags[k3] > (typeof theirFlags[k3] === "number" ? theirFlags[k3] : 0)) res.ahead = true;
-      }
-      state.flags = flags;
     } else if (docId === "active") {
       const active = { ...state.active };
+      const wiped = state.flags.wipedAt || 0;
       for (const slot of ["task", "focus"]) {
-        const theirsU = body[slot + "U"] || 0;
+        const theirsU = isNum(body[slot + "U"]) ? body[slot + "U"] : 0;
         const mineU = active[slot + "U"] || 0;
-        if (theirsU > mineU) {
-          active[slot] = body[slot] || null;
+        if (theirsU > mineU && theirsU > wiped) {
+          active[slot] = validTimer(body[slot]) ? body[slot] : null;
           active[slot + "U"] = theirsU;
           res.changed = true;
         } else if (mineU > theirsU) {
@@ -1535,12 +1570,31 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
       }
       state.active = active;
     } else if (docId.startsWith("log-")) {
-      mergeMap(state.log, body.items, (r3) => logBucket(r3) === docId);
+      mergeMap(state.log, body.items, (r3) => logBucket(r3) === docId, validLog);
     } else if (docId.startsWith("checks-")) {
-      mergeMap(state.checks, body.items, (c3) => checkBucket(c3) === docId);
+      mergeMap(state.checks, body.items, (c3) => checkBucket(c3) === docId, validCheck);
     }
     if (res.changed) touch(state);
     return res;
+  }
+  function sweep(state) {
+    const wiped = state.flags.wipedAt || 0;
+    if (!wiped) return;
+    for (const map of [state.log, state.habits, state.checks]) {
+      for (const [id, r3] of map) if ((r3.u || 0) <= wiped) map.delete(id);
+    }
+    const a3 = state.active;
+    state.active = {
+      task: a3.taskU <= wiped ? null : a3.task,
+      taskU: Math.max(a3.taskU, wiped),
+      focus: a3.focusU <= wiped ? null : a3.focus,
+      focusU: Math.max(a3.focusU, wiped)
+    };
+    if (state.planU <= wiped) {
+      state.plan = null;
+      state.planU = wiped;
+    }
+    touch(state);
   }
   function docHasContent(state, docId) {
     if (docId === "meta") {
@@ -1551,45 +1605,80 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     if (docId.startsWith("checks-")) return [...state.checks.values()].some((c3) => checkBucket(c3) === docId);
     return false;
   }
+  var DOC_ID = /^(meta|active|log-[\w-]+|checks-\d{4}(-\d{2})?)$/;
   function exportAll(state, now = Date.now()) {
     const docs = {};
     for (const id of docIds(state)) docs[id] = docBody(state, id);
     return { app: "ghost-lap", v: SCHEMA, exportedAt: now, docs };
   }
-  function importAll(state, data) {
-    if (!data || data.app !== "ghost-lap" || !data.docs || typeof data.docs !== "object") return null;
+  var isExport = (data) => Boolean(data && data.app === "ghost-lap" && data.docs && typeof data.docs === "object");
+  function loadAll(state, data) {
+    if (!isExport(data)) return null;
     const changed = [];
-    for (const [docId, body] of Object.entries(data.docs)) {
-      if (!/^(meta|active|log-[\w-]+|checks-\d{4})$/.test(docId)) continue;
-      if (mergeDoc(state, docId, body).changed) changed.push(docId);
+    const ids = Object.keys(data.docs).sort((a3, b2) => a3 === "meta" ? -1 : b2 === "meta" ? 1 : 0);
+    for (const docId of ids) {
+      if (!DOC_ID.test(docId)) continue;
+      if (mergeDoc(state, docId, data.docs[docId]).changed) changed.push(docId);
     }
     return changed;
   }
+  function importAll(state, data, now = Date.now()) {
+    if (!isExport(data)) return null;
+    const dirty = /* @__PURE__ */ new Set();
+    const add = (ids) => ids.forEach((id) => dirty.add(id));
+    for (const [docId, body] of Object.entries(data.docs)) {
+      if (!DOC_ID.test(docId) || !body || typeof body !== "object") continue;
+      if (docId === "meta") {
+        for (const h3 of Array.isArray(body.habits) ? body.habits : []) {
+          if (!validHabit(h3) || h3.del) continue;
+          const mine = state.habits.get(h3.id);
+          if (!mine || mine.del || (h3.u || 0) > (mine.u || 0)) add(putHabit(state, h3, now));
+        }
+        if (!state.settingsU && isNum(body.settingsU) && body.settingsU > 0 && body.settings && typeof body.settings === "object") {
+          add(setSettings(state, { ...DEFAULT_SETTINGS, ...body.settings }, now));
+        }
+      } else if (docId.startsWith("log-")) {
+        for (const r3 of Array.isArray(body.items) ? body.items : []) {
+          if (!validLog(r3) || r3.del) continue;
+          const mine = state.log.get(r3.id);
+          if (!mine || mine.del || (r3.u || 0) > (mine.u || 0)) add(putRec(state, r3, now));
+        }
+      } else if (docId.startsWith("checks-")) {
+        for (const c3 of Array.isArray(body.items) ? body.items : []) {
+          if (!validCheck(c3) || !c3.v) continue;
+          const mine = state.checks.get(c3.id);
+          if (!mine || !mine.v || (c3.u || 0) > (mine.u || 0)) {
+            if (!mine || mine.v !== c3.v) add(setCheck(state, c3.habit, c3.day, c3.v, now, c3.at || c3.u || now));
+          }
+        }
+      }
+    }
+    return [...dirty];
+  }
   function wipeAll(state, now = Date.now()) {
-    const dirty = /* @__PURE__ */ new Set(["meta", "active"]);
-    for (const r3 of [...state.log.values()]) {
-      if (!r3.del) for (const d3 of removeRec(state, r3.id, now)) dirty.add(d3);
+    const dirty = new Set(docIds(state));
+    let latest = Math.max(state.active.taskU || 0, state.active.focusU || 0, state.planU || 0, state.flags.wipedAt || 0);
+    for (const map of [state.log, state.habits, state.checks]) {
+      for (const r3 of map.values()) if ((r3.u || 0) > latest) latest = r3.u;
     }
-    for (const h3 of [...state.habits.values()]) {
-      if (!h3.del) removeHabit(state, h3.id, now);
-    }
-    for (const c3 of [...state.checks.values()]) {
-      if (c3.v) for (const d3 of setCheck(state, c3.habit, c3.day, 0, now)) dirty.add(d3);
-    }
-    state.active = { task: null, taskU: now, focus: null, focusU: now };
+    const wipedAt = Math.max(now, latest + 1);
+    state.flags = { ...state.flags, wipedAt };
+    sweep(state);
+    state.active = { task: null, taskU: wipedAt, focus: null, focusU: wipedAt };
     state.plan = null;
-    state.planU = now;
-    state.flags = { ...state.flags, wipedAt: now };
+    state.planU = wipedAt;
     touch(state);
     return [...dirty];
   }
   function taskElapsed(active, now = Date.now()) {
     if (!active) return 0;
     const until = active.pausedAt || now;
-    return Math.max(0, until - active.start - (active.pausedMs || 0));
+    const ms = until - active.start - (active.pausedMs || 0);
+    return Number.isFinite(ms) ? Math.max(0, ms) : 0;
   }
   function focusElapsed(active, now = Date.now()) {
-    return active ? Math.max(0, now - active.start) : 0;
+    const ms = active ? now - active.start : 0;
+    return Number.isFinite(ms) ? Math.max(0, ms) : 0;
   }
 
   // src/core/time.js
@@ -1599,7 +1688,8 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   var DAY = 864e5;
   var pad = (n2) => String(n2).padStart(2, "0");
   function dayKey(ts) {
-    const d3 = new Date(ts - ROLLOVER_HOUR * HOUR);
+    const d3 = new Date(ts);
+    if (d3.getHours() < ROLLOVER_HOUR) d3.setDate(d3.getDate() - 1);
     return `${d3.getFullYear()}-${pad(d3.getMonth() + 1)}-${pad(d3.getDate())}`;
   }
   function dayDate(key) {
@@ -1626,6 +1716,10 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     for (let i4 = n2 - 1; i4 >= 0; i4--) out.push(addDays(endKey, -i4));
     return out;
   }
+  function dayStartTs(key) {
+    const [y3, m2, d3] = key.split("-").map(Number);
+    return new Date(y3, m2 - 1, d3, ROLLOVER_HOUR, 0, 0, 0).getTime();
+  }
   function clock(ms) {
     const total = Math.max(0, Math.floor(ms / 1e3));
     const h3 = Math.floor(total / 3600);
@@ -1634,9 +1728,9 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     return h3 > 0 ? `${h3}:${pad(m2)}:${pad(s3)}` : `${m2}:${pad(s3)}`;
   }
   function words(ms) {
-    const total = Math.max(0, Math.round(ms / 1e3));
-    if (total < 60) return `${total} s`;
-    const mins2 = Math.round(total / 60);
+    const value = Math.max(0, ms);
+    if (value < 59500) return `${Math.round(value / 1e3)} s`;
+    const mins2 = Math.max(1, Math.round(value / MIN));
     if (mins2 < 60) return `${mins2} min`;
     const h3 = Math.floor(mins2 / 60);
     const m2 = mins2 % 60;
@@ -1912,12 +2006,12 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   }
 
   // src/core/similarity.js
-  var MIN_SIMILAR = 0.34;
+  var MIN_SIMILAR = 0.4;
   var STRONG_MATCH = 0.6;
   var STOP = new Set(`a an and are as at be but by do does doing done finish finished for from get go
 going had has have i in into is it its just me my of on or out over some start started stuff task tasks
 that the then thing things this to up via was with work working`.split(/\s+/));
-  var ALIAS = {
+  var ALIAS = Object.assign(/* @__PURE__ */ Object.create(null), {
     hw: "homework",
     hmwk: "homework",
     hwk: "homework",
@@ -1940,6 +2034,8 @@ that the then thing things this to up via was with work working`.split(/\s+/));
     readings: "read",
     wk: "week",
     calc: "calculus",
+    math: "mathematics",
+    maths: "mathematics",
     bio: "biology",
     chem: "chemistry",
     stats: "statistics",
@@ -1957,6 +2053,7 @@ that the then thing things this to up via was with work working`.split(/\s+/));
     revision: "review",
     quiz: "quiz",
     quizzes: "quiz",
+    theses: "thesis",
     pres: "presentation",
     ppt: "presentation",
     slides: "presentation",
@@ -1967,9 +2064,12 @@ that the then thing things this to up via was with work working`.split(/\s+/));
     emails: "email",
     mail: "email",
     inbox: "email"
-  };
+  });
   var GENERIC = new Set(`read writ study review watch mak clean prepar practic check edit updat fix plan
 research draft learn organiz sort send call meet submit complet continu`.split(/\s+/));
+  var INSTANCE_WORDS = new Set(`hw hmwk hwk ps pset ch chap chapt chapter lec lect lecture lab quiz exam test wk week
+day part set unit module problem prob ex exercise q question essay draft session assignment asgn assn reading
+rdg worksheet ws midterm final paper project proj section sec step vol no run trial rep batch plate gel`.split(/\s+/));
   var PHRASES = [
     [/\bproblem[\s-]+sets?\b/g, "problemset"],
     [/\bp[\s-]sets?\b/g, "problemset"],
@@ -1977,13 +2077,18 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     [/\blab[\s-]+reports?\b/g, "labreport"],
     [/\bflash[\s-]+cards?\b/g, "flashcard"],
     [/\bstudy[\s-]+guides?\b/g, "studyguide"],
-    [/\bto[\s-]+do\b/g, "todo"]
+    [/\bto[\s-]+do\b/g, "todo"],
+    [/\bwork(?:ing|ed)?[\s-]+out\b/g, "workout"]
   ];
+  var COMBINING = /[̀-ͯ]/g;
+  var lower = (text) => String(text || "").toLowerCase().normalize("NFKD").replace(COMBINING, "");
   function normalize(desc) {
-    let s3 = String(desc || "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "");
-    s3 = s3.replace(/['’]/g, "");
+    let s3 = lower(desc).replace(/['’]/g, "");
+    s3 = s3.replace(/#(?=\d)/g, " ");
+    s3 = s3.replace(/\b([a-z]{2,5})\s+(\d{3,4}[a-z]?)\b/g, (m2, word, num) => INSTANCE_WORDS.has(word) ? m2 : word + num);
     for (const [re, to] of PHRASES) s3 = s3.replace(re, to);
-    return s3.replace(/[^a-z0-9#]+/g, " ").trim();
+    s3 = s3.replace(/\p{Extended_Pictographic}+/gu, " $& ");
+    return s3.replace(/[^\p{L}\p{N}\p{Extended_Pictographic}#]+/gu, " ").trim();
   }
   function stem(w3) {
     return plainStem(ALIAS[w3] || w3);
@@ -2005,10 +2110,23 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     }
     return s3;
   }
+  function dropInstanceNumber(w3) {
+    if (/^\d+[a-z]?$/.test(w3)) return "";
+    const m2 = /^([a-z]+)(\d+)([a-z]?)$/.exec(w3);
+    if (!m2) return w3;
+    if (INSTANCE_WORDS.has(m2[1])) return m2[1];
+    return m2[2].length >= 2 ? w3 : m2[1];
+  }
+  var EMOJI_ONLY = /^\p{Extended_Pictographic}+$/u;
   function tokens(desc) {
     const out = /* @__PURE__ */ new Set();
+    const emoji = [];
     for (let w3 of normalize(desc).split(" ")) {
       if (!w3) continue;
+      if (EMOJI_ONLY.test(w3)) {
+        emoji.push(w3);
+        continue;
+      }
       if (w3.startsWith("#")) {
         if (w3.length > 1) out.add(w3);
         continue;
@@ -2017,42 +2135,49 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       w3 = dropInstanceNumber(w3);
       if (!w3 || STOP.has(w3)) continue;
       const s3 = stem(w3);
-      if (s3 && !STOP.has(s3) && (s3.length > 1 || ALIAS[w3])) out.add(s3);
+      if (s3 && !STOP.has(s3) && (s3.length > 1 || ALIAS[w3] || /[^\x00-\x7f]/.test(s3))) out.add(s3);
     }
-    return [...out];
-  }
-  function dropInstanceNumber(w3) {
-    if (/^\d+$/.test(w3)) return "";
-    return /^[a-z]{2,4}\d{3,4}[a-z]?$/.test(w3) ? w3 : w3.replace(/\d+[a-z]?$/, "");
+    return out.size ? [...out] : [...new Set(emoji)];
   }
   function entryOf(desc) {
-    const norm = normalize(desc);
+    const norm = normalize(desc) || String(desc || "").trim().toLowerCase();
     const toks = tokens(desc);
     return { norm, toks, set: new Set(toks), key: [...toks].sort().join(" ") };
   }
   function editDistance(a3, b2, max) {
     if (Math.abs(a3.length - b2.length) > max) return max + 1;
+    let before = null;
     let prev = Array.from({ length: b2.length + 1 }, (_3, i4) => i4);
     for (let i4 = 1; i4 <= a3.length; i4++) {
       const cur = [i4];
       let best = i4;
       for (let j3 = 1; j3 <= b2.length; j3++) {
         let v3 = Math.min(prev[j3] + 1, cur[j3 - 1] + 1, prev[j3 - 1] + (a3[i4 - 1] === b2[j3 - 1] ? 0 : 1));
-        if (i4 > 1 && j3 > 1 && a3[i4 - 1] === b2[j3 - 2] && a3[i4 - 2] === b2[j3 - 1]) v3 = Math.min(v3, prev[j3 - 1]);
+        if (before && j3 > 1 && a3[i4 - 1] === b2[j3 - 2] && a3[i4 - 2] === b2[j3 - 1]) v3 = Math.min(v3, before[j3 - 2] + 1);
         cur[j3] = v3;
         if (v3 < best) best = v3;
       }
       if (best > max) return max + 1;
+      before = prev;
       prev = cur;
     }
     return prev[b2.length];
   }
+  function isSlip(a3, b2) {
+    if (a3.length === b2.length) {
+      let i4 = 0;
+      while (i4 < a3.length && a3[i4] === b2[i4]) i4++;
+      return i4 < a3.length - 1 && a3[i4] === b2[i4 + 1] && a3[i4 + 1] === b2[i4] && a3.slice(i4 + 2) === b2.slice(i4 + 2);
+    }
+    return Math.abs(a3.length - b2.length) === 1 && editDistance(a3, b2, 1) === 1;
+  }
   function fuzzy(a3, b2) {
     if (a3.startsWith("#") || b2.startsWith("#")) return 0;
+    if (/\d/.test(a3) || /\d/.test(b2)) return 0;
     const short = Math.min(a3.length, b2.length);
-    if (short >= 4 && (a3.startsWith(b2) || b2.startsWith(a3))) return 0.8;
-    if (short >= 5 && editDistance(a3, b2, 1) <= 1) return 0.8;
-    if (short >= 8 && editDistance(a3, b2, 2) <= 2) return 0.7;
+    if (short < 5) return 0;
+    if (a3.startsWith(b2) || b2.startsWith(a3)) return 0.8;
+    if (a3[0] === b2[0] && isSlip(a3, b2)) return 0.8;
     return 0;
   }
   function makeIndex(taskList) {
@@ -2065,9 +2190,41 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     return { n: entries.length, df, entries };
   }
   function weight(tok, index) {
-    if (tok.startsWith("#")) return 3;
+    if (tok.startsWith("#")) return 4;
+    if (GENERIC.has(tok)) return 0.5;
     const df = index.df.get(tok) || 0;
-    return (GENERIC.has(tok) ? 0.5 : 1) * (1 + Math.log((index.n + 1) / (df + 1)));
+    return Math.min(2, 1 + Math.log((index.n + 1) / (df + 1)));
+  }
+  function overlap(a3, b2, wa, wb) {
+    const used = /* @__PURE__ */ new Set();
+    let inter = 0;
+    const rest = [];
+    a3.toks.forEach((t3, i4) => {
+      const j3 = b2.toks.indexOf(t3);
+      if (j3 >= 0 && !used.has(j3)) {
+        used.add(j3);
+        inter += Math.min(wa[i4], wb[j3]);
+      } else {
+        rest.push(i4);
+      }
+    });
+    for (const i4 of rest) {
+      let bestJ = -1;
+      let bestF = 0;
+      b2.toks.forEach((u4, j3) => {
+        if (used.has(j3)) return;
+        const f4 = fuzzy(a3.toks[i4], u4);
+        if (f4 > bestF) {
+          bestF = f4;
+          bestJ = j3;
+        }
+      });
+      if (bestJ >= 0) {
+        used.add(bestJ);
+        inter += bestF * Math.min(wa[i4], wb[bestJ]);
+      }
+    }
+    return inter;
   }
   function score(a3, b2, index) {
     if (a3.key || b2.key) {
@@ -2080,48 +2237,35 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     const sumA = wa.reduce((x3, y3) => x3 + y3, 0);
     const sumB = wb.reduce((x3, y3) => x3 + y3, 0);
     if (!sumA || !sumB) return 0;
-    const used = /* @__PURE__ */ new Set();
-    let inter = 0;
-    a3.toks.forEach((t3, i4) => {
-      let bestJ = -1;
-      let bestF = 0;
-      b2.toks.forEach((u4, j3) => {
-        if (used.has(j3)) return;
-        const f4 = t3 === u4 ? 1 : fuzzy(t3, u4);
-        if (f4 > bestF) {
-          bestF = f4;
-          bestJ = j3;
-        }
-      });
-      if (bestJ >= 0) {
-        used.add(bestJ);
-        inter += bestF * Math.min(wa[i4], wb[bestJ]);
-      }
-    });
+    const inter = Math.max(overlap(a3, b2, wa, wb), overlap(b2, a3, wb, wa));
     if (inter <= 0) return 0;
     const union = sumA + sumB - inter;
     return Math.min(1, 0.7 * (inter / union) + 0.3 * (inter / Math.min(sumA, sumB)));
+  }
+  var pairKey = (a3, b2) => a3 < b2 ? `${a3}|${b2}` : `${b2}|${a3}`;
+  function unlikeKey(descA, descB) {
+    const a3 = entryOf(descA);
+    const b2 = entryOf(descB);
+    const ka = a3.key || a3.norm;
+    const kb = b2.key || b2.norm;
+    return ka === kb ? null : pairKey(ka, kb);
   }
   function similarTo(desc, taskList, opts = {}) {
     const { limit = 30, min = MIN_SIMILAR, excludeId = null, unlike = null } = opts;
     const index = opts.index || makeIndex(taskList);
     const q2 = entryOf(desc);
     if (!q2.norm) return [];
+    const qKey = q2.key || q2.norm;
     const out = [];
     for (const e3 of index.entries) {
       if (e3.task.id === excludeId) continue;
-      if (unlike && unlike.size && unlike.has(pairKey(q2.key || q2.norm, e3.key || e3.norm))) continue;
+      const eKey = e3.key || e3.norm;
+      if (unlike && unlike.size && qKey !== eKey && unlike.has(pairKey(qKey, eKey))) continue;
       const s3 = score(q2, e3, index);
       if (s3 >= min) out.push({ task: e3.task, score: Math.round(s3 * 1e3) / 1e3 });
     }
     out.sort((x3, y3) => y3.score - x3.score || y3.task.end - x3.task.end);
     return out.slice(0, limit);
-  }
-  var pairKey = (a3, b2) => a3 < b2 ? `${a3}|${b2}` : `${b2}|${a3}`;
-  function unlikeKey(descA, descB) {
-    const a3 = entryOf(descA);
-    const b2 = entryOf(descB);
-    return pairKey(a3.key || a3.norm, b2.key || b2.norm);
   }
   function suggestions(prefix, taskList, limit = 6, now = Date.now()) {
     const groups = /* @__PURE__ */ new Map();
@@ -2130,8 +2274,9 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       const key = e3.key || e3.norm;
       if (!key) continue;
       let g2 = groups.get(key);
-      if (!g2) groups.set(key, g2 = { desc: task.desc, norm: e3.norm, toks: e3.toks, count: 0, lastEnd: 0, lastId: task.id, times: [] });
+      if (!g2) groups.set(key, g2 = { desc: task.desc, norm: e3.norm, toks: e3.toks, count: 0, recent: 0, lastEnd: 0, lastId: task.id, times: [] });
       g2.count++;
+      g2.recent += 0.9 ** Math.max(0, (now - task.end) / 864e5);
       g2.times.push(task.ms);
       if (task.end >= g2.lastEnd) {
         g2.lastEnd = task.end;
@@ -2142,23 +2287,24 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       }
     }
     const p3 = normalize(prefix);
-    const pToks = p3 ? p3.split(" ") : [];
+    const typed = lower(prefix).split(/[^\p{L}\p{N}\p{Extended_Pictographic}]+/u).filter(Boolean);
     const out = [];
     for (const g2 of groups.values()) {
-      if (p3) {
-        const words2 = g2.norm.split(" ");
-        const hit = pToks.every((pt) => words2.some((w3) => w3.startsWith(pt)) || g2.toks.some((t3) => t3.startsWith(pt)));
-        if (!hit) continue;
+      if (typed.length) {
         if (g2.norm === p3) continue;
+        const words2 = lower(g2.desc).split(/[^\p{L}\p{N}\p{Extended_Pictographic}]+/u).filter(Boolean);
+        const hit = typed.every((pt) => {
+          const st = stem(pt);
+          return words2.some((w3) => w3.startsWith(pt)) || g2.toks.some((t3) => t3.startsWith(pt) || st.length >= 2 && t3.startsWith(st));
+        });
+        if (!hit) continue;
       }
-      const ageDays2 = Math.max(0, (now - g2.lastEnd) / 864e5);
-      const rank = Math.log2(1 + g2.count) + 2 / (1 + ageDays2 / 7);
       const sorted = [...g2.times].sort((a3, b2) => a3 - b2);
       const mid = sorted.length >> 1;
       const medianMs = sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
-      out.push({ desc: g2.desc, count: g2.count, lastEnd: g2.lastEnd, lastId: g2.lastId, medianMs, fastestMs: sorted[0], steps: g2.steps || null, rank });
+      out.push({ desc: g2.desc, count: g2.count, lastEnd: g2.lastEnd, lastId: g2.lastId, medianMs, fastestMs: sorted[0], steps: g2.steps || null, rank: g2.recent });
     }
-    out.sort((a3, b2) => b2.rank - a3.rank);
+    out.sort((a3, b2) => b2.rank - a3.rank || b2.lastEnd - a3.lastEnd);
     return out.slice(0, limit).map(({ rank, ...rest }) => rest);
   }
 
@@ -2460,7 +2606,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       const set = /* @__PURE__ */ new Set();
       for (const t3 of tasks(state)) if (t3.ms >= MIN_SAVED_MS) set.add(dayKey(t3.end));
       for (const r3 of focusRuns(state)) if (r3.ms >= MIN_SAVED_MS) set.add(dayKey(r3.end));
-      for (const c3 of checks(state)) if (c3.v === 1) set.add(dayKey(c3.u));
+      for (const c3 of checks(state)) if (c3.v === 1) set.add(dayKey(c3.at || c3.u));
       return [...set].sort();
     });
   }
@@ -4013,8 +4159,9 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
               type: "button",
               class: "link",
               onClick: () => {
-                actions2.markUnlike(text, offer.target.ghostDesc);
-                ui.toast("Noted. Those two will not be compared.");
+                ui.toast(
+                  actions2.markUnlike(text, offer.target.ghostDesc) ? "Noted. Those two will not be compared." : "Those two read as the same task. Word one of them differently to keep them apart."
+                );
               },
               children: "Not the same kind"
             }
@@ -4771,6 +4918,13 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       const [y3, m2, d3] = day.split("-").map(Number);
       return new Date(y3, m2 - 1, d3, hour, minute, 0, 0).getTime();
     };
+    const putCheck = (habitId, day, v3, ts) => {
+      const id = checkId(habitId, day);
+      const prev = state.checks.get(id);
+      const rec = { id, habit: habitId, day, v: v3, at: ts, u: Math.max(ts, prev ? (prev.u || 0) + 1 : 0, (state.flags.wipedAt || 0) + 1), demo: 1 };
+      state.checks.set(id, rec);
+      dirty.add(checkBucket(rec));
+    };
     const created = at(addDays(today, -44), 9, 0);
     const habitDefs = [
       { id: "h_demo_class", name: "Stats lecture", days: [false, true, false, true, false, true, false], rate: 0.82 },
@@ -4794,12 +4948,10 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         const r3 = rand();
         if (r3 < (thin ? h3.rate * 0.45 : h3.rate)) {
           const ts = at(day, 18 + Math.floor(rand() * 3), Math.floor(rand() * 60));
-          state.checks.set(checkId(h3.id, day), { id: checkId(h3.id, day), habit: h3.id, day, v: 1, u: ts, demo: 1 });
-          dirty.add(`checks-${day.slice(0, 4)}`);
+          putCheck(h3.id, day, 1, ts);
         } else if (r3 > 0.97) {
           const ts = at(day, 20, 0);
-          state.checks.set(checkId(h3.id, day), { id: checkId(h3.id, day), habit: h3.id, day, v: 2, u: ts, demo: 1 });
-          dirty.add(`checks-${day.slice(0, 4)}`);
+          putCheck(h3.id, day, 2, ts);
         }
       }
       if (rand() < (thin ? 0.55 : weekend ? 0.3 : 0.1)) continue;
@@ -5092,7 +5244,9 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     const importBackup = async (file) => {
       try {
         const data = JSON.parse(await readTextFile(file));
-        ui.toast(store2.restore(data) ? "Backup merged in. Nothing you already had was removed." : "That file is not a Ghost Lap backup.");
+        const res = store2.restore(data);
+        if (!res) ui.toast("That file is not a Ghost Lap backup.");
+        else ui.toast(res.changed ? "Backup brought in. Nothing you already had was removed." : "Everything in that backup is already here.");
       } catch {
         ui.toast("That file could not be read as a Ghost Lap backup.");
       }
@@ -5611,8 +5765,9 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
             type: "button",
             class: "link",
             onClick: () => {
-              actions2.markUnlike(rec.desc, task.desc);
-              ui.toast("Noted. Those two will not be compared.");
+              ui.toast(
+                actions2.markUnlike(rec.desc, task.desc) ? "Noted. Those two will not be compared." : "Those two read as the same task. Rename one of them to keep them apart."
+              );
             },
             children: "Not the same kind"
           }
@@ -5953,7 +6108,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       const raw = readLS(LS_DATA);
       if (!raw) return;
       try {
-        importAll(state, JSON.parse(raw));
+        loadAll(state, JSON.parse(raw));
       } catch {
       }
     }
@@ -6135,15 +6290,15 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       }
     }
     function restore(data) {
-      const changed = importAll(state, data);
-      if (!changed) return false;
-      commit(docIds(state));
-      return true;
+      const dirty2 = importAll(state, data);
+      if (!dirty2) return false;
+      commit(dirty2, { urgent: true });
+      return { changed: dirty2.length };
     }
     function onStorage(ev) {
       if (ev.key !== LS_DATA || !ev.newValue) return;
       try {
-        const changed = importAll(state, JSON.parse(ev.newValue));
+        const changed = loadAll(state, JSON.parse(ev.newValue));
         if (changed && changed.length) onChange2();
       } catch {
       }
@@ -6432,11 +6587,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       const tier = Math.max(find ? find.tier : 0, won ? 1 : 0);
       return { ids: [...ids], rec: saved, tier, recap };
     }
-    function mondayStart(now) {
-      const d3 = new Date(now - 4 * HOUR);
-      const back = (d3.getDay() + 6) % 7;
-      return new Date(d3.getFullYear(), d3.getMonth(), d3.getDate() - back, 4, 0, 0, 0).getTime();
-    }
+    const mondayStart = (now) => dayStartTs(weekStart(dayKey(now)));
     function finishTask({ force = false, endAt = 0, now = Date.now() } = {}) {
       const a3 = S2().active.task;
       if (!a3) return null;
@@ -6531,7 +6682,10 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       store2.commit(putRec(S2(), rec, now));
     }
     function markUnlike(descA, descB, now = Date.now()) {
-      store2.commit(stampFlag(S2(), `unlike:${unlikeKey(descA, descB)}`, now));
+      const key = unlikeKey(descA, descB);
+      if (!key) return false;
+      store2.commit(stampFlag(S2(), `unlike:${key}`, now));
+      return true;
     }
     function queueNext(desc, now = Date.now()) {
       const text = String(desc || "").trim().slice(0, 200);

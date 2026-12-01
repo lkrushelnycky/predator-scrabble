@@ -46,7 +46,7 @@ export function activeDays(state) {
     const set = new Set();
     for (const t of tasks(state)) if (t.ms >= MIN_SAVED_MS) set.add(dayKey(t.end));
     for (const r of focusRuns(state)) if (r.ms >= MIN_SAVED_MS) set.add(dayKey(r.end));
-    for (const c of checks(state)) if (c.v === 1) set.add(dayKey(c.u));
+    for (const c of checks(state)) if (c.v === 1) set.add(dayKey(c.at || c.u));
     return [...set].sort();
   });
 }

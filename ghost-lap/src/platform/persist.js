@@ -12,7 +12,7 @@
 // changed most recently wins, and deletions are kept as tombstones. So it
 // is safe to start a timer on a laptop and stop it on a phone.
 
-import { emptyState, mergeDoc, docBody, docIds, exportAll, importAll } from '../core/model.js';
+import { emptyState, mergeDoc, docBody, docIds, exportAll, importAll, loadAll } from '../core/model.js';
 
 const LS_DATA = 'ghost-lap:v1:data';
 const LS_OWNER = 'ghost-lap:v1:owner';
@@ -67,7 +67,7 @@ export function createStore({ onChange, onStatus }) {
     const raw = readLS(LS_DATA);
     if (!raw) return;
     try {
-      importAll(state, JSON.parse(raw));
+      loadAll(state, JSON.parse(raw));
     } catch {
       // A damaged cache is ignored; the store copy, if any, fills in.
     }
@@ -292,20 +292,23 @@ export function createStore({ onChange, onStatus }) {
     }
   }
 
-  /** Merge a backup object into the state. Returns false if it is not one. */
+  /**
+   * Bring a backup file back in (see importAll: it only ever adds).
+   * Returns false if the object is not a backup, else the number of
+   * documents it changed.
+   */
   function restore(data) {
-    const changed = importAll(state, data);
-    if (!changed) return false;
-    // Send every document: the store may lack what the backup added.
-    commit(docIds(state));
-    return true;
+    const dirty = importAll(state, data);
+    if (!dirty) return false;
+    commit(dirty, { urgent: true });
+    return { changed: dirty.length };
   }
 
   // Another tab of the same page saved: take its changes.
   function onStorage(ev) {
     if (ev.key !== LS_DATA || !ev.newValue) return;
     try {
-      const changed = importAll(state, JSON.parse(ev.newValue));
+      const changed = loadAll(state, JSON.parse(ev.newValue));
       if (changed && changed.length) onChange();
     } catch {
       /* ignore */

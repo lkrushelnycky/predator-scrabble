@@ -199,8 +199,11 @@ function TaskStart({ now }) {
                 type="button"
                 class="link"
                 onClick={() => {
-                  actions.markUnlike(text, offer.target.ghostDesc);
-                  ui.toast('Noted. Those two will not be compared.');
+                  ui.toast(
+                    actions.markUnlike(text, offer.target.ghostDesc)
+                      ? 'Noted. Those two will not be compared.'
+                      : 'Those two read as the same task. Word one of them differently to keep them apart.',
+                  );
                 }}
               >
                 Not the same kind

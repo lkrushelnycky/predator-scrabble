@@ -309,8 +309,11 @@ function Details({ rec, res, isTask, onDeleted }) {
                 type="button"
                 class="link"
                 onClick={() => {
-                  actions.markUnlike(rec.desc, task.desc);
-                  ui.toast('Noted. Those two will not be compared.');
+                  ui.toast(
+                    actions.markUnlike(rec.desc, task.desc)
+                      ? 'Noted. Those two will not be compared.'
+                      : 'Those two read as the same task. Rename one of them to keep them apart.',
+                  );
                 }}
               >
                 Not the same kind
