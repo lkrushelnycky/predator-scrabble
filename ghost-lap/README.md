@@ -64,7 +64,10 @@ build.mjs         bundles everything into one HTML file
 ```
 
 Nothing derived is stored. Targets, records, the week and every count are
-recomputed from the log each time, so two devices cannot disagree.
+recomputed from the log each time, so two devices work from the same data.
+Which day a timer belongs to is read from the device's own clock (a day
+runs from 04:00 to 04:00), so two devices in different time zones can file
+a late-night run under different days.
 
 ## Design rules
 
@@ -81,18 +84,24 @@ empty boxes.
 
 **Targets come down to meet you.** A target is a real past entry, never
 your best, picked so you beat it about seven times in ten. A miss eases the
-next one by more than twice what a win tightens it. After two misses in a
-row, the target is held to what your last few runs actually reached. After
-three or more days away the first focus target is five minutes. The line
+next one by more than twice what a win tightens it, and the target after a
+miss is never harder than the one just missed. After two misses in a row,
+the target is held to what your last few runs actually reached. After three
+or more days away the first focus target is five minutes or less. Focus
+targets do not go under five minutes, except for someone whose runs are
+shorter than that: there they come down as far as two minutes. The line
 under the button always says where the number came from; it names a source,
 never a cause.
 
 **Nothing is taken away.** There are no points, levels or streaks that
 reset. Totals only go up and are the same after an absence as before it.
 Habit consistency is a rolling count ("6 of last 8"), where one day is
-always worth one box. A week with three active days is "made" and joins a
-count that never drops; a week that will not reach three just shows its
-days.
+always worth one box. After days with nothing entered at all, only the
+first two count as empty boxes and the rest are left out, so a long absence
+never costs more than a short one and never less. Changing a habit's due
+days or pausing it applies from that day on and leaves earlier boxes as
+they were. A week with three active days is "made" and joins a count that
+never drops; a week that will not reach three just shows its days.
 
 **Every finished timer counts.** A focus run of two minutes or more is
 saved, ranked and added to the totals. A slow task is stated once as a
@@ -121,13 +130,16 @@ marks appear during a run only once you are within reach of them.
 **The data stays honest.** A timer left running shows a row asking when it
 really ended. End times can only be moved earlier, and edited entries are
 tagged and left out of targets. A task can be marked as a bigger job than
-usual or stopped partway, which keeps it out of comparisons. Two tasks
-matched by mistake can be separated with "Not the same kind".
+usual or stopped partway, which keeps it out of comparisons and targets.
+Two tasks matched by mistake can be separated with "Not the same kind".
 
 ## Data model
 
 Records are documents in weekly buckets (`log-w2970`), habit checks in
-yearly ones (`checks-2026`), plus `meta` (habits, settings) and `active`
+monthly ones (`checks-2026-11`), plus `meta` (habits, settings) and `active`
 (running timers). Each record carries the time it last changed; when two
-copies meet, the newer copy of each record wins and deletions are kept as
-tombstones. See the comment at the top of `src/core/model.js`.
+copies meet, the newer copy of each record wins, and two copies with the
+same change time are settled the same way on every device. Deletions are
+kept as tombstones, and "erase everything" sets a watermark that makes
+older records dead wherever they turn up. See the comment at the top of
+`src/core/model.js`.

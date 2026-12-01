@@ -1,8 +1,8 @@
 // Tests for src/core/time.js and src/core/model.js.
 //
-// Tests marked `todo: 'BUG: ...'` assert the behaviour the README or the
-// comments in the code promise and currently fail. They are kept so the
-// defect stays visible; the suite still exits 0.
+// A test marked `todo: 'BUG: ...'` would assert behaviour the README or the
+// comments in the code promise and that currently fails. There are none at
+// the moment.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -164,9 +164,7 @@ function rng(seed) {
 /**
  * A burst of random edits on one device, at most `max` + 1 of them.
  * `slots: false` leaves out the settings, the queued task and the running
- * timers. Those three have no tie-break, so with `slots` on, two devices
- * must never give the same change time to different contents (see the todo
- * test in "model: two devices").
+ * timers.
  */
 function randomEdits(state, rand, clock, tag, { wipes = true, slots = true, max = 12 } = {}) {
   const pick = (arr) => arr[Math.floor(rand() * arr.length)];
@@ -2129,15 +2127,14 @@ describe('model: two devices', () => {
   test('randomised: devices whose clocks are minutes apart end identical and quiet (records, habits, checks, flags, wipes)', () => {
     let tick = NOW;
     const offsets = [0, -3 * MIN, 7 * MIN];
-    convergence(150, (i, rand) => () => (tick += 1 + Math.floor(rand() * 5)) + offsets[i], { slots: false });
+    convergence(150, (i, rand) => () => (tick += 1 + Math.floor(rand() * 5)) + offsets[i]);
   });
 
   test('randomised: edits that share a handful of change times still end identical and quiet (records, habits, checks, flags, wipes)', () => {
-    convergence(150, (i, rand) => () => NOW + Math.floor(rand() * 3), { slots: false });
+    convergence(150, (i, rand) => () => NOW + Math.floor(rand() * 3));
   });
 
   test('two devices that change the same timer, queued task or settings with the same change time end up agreeing',
-    { todo: 'BUG: settings, the queued task and the timer slots have no tie-break: on an equal stamp with different contents mergeDoc reports neither changed nor ahead, and the "previous + 1" stamps make equal stamps likely once one clock is fast' },
     () => {
       const store = {};
       const phone = M.emptyState(); // its clock is seven minutes fast
@@ -2161,7 +2158,6 @@ describe('model: two devices', () => {
       assert.deepEqual(tablet.plan, laptop.plan, 'the queued task');
       assert.deepEqual(tablet.settings, laptop.settings, 'the settings');
       assert.deepEqual(snapshot(phone), snapshot(laptop));
-      // Once this passes, the two randomised tests above should run with `slots: true`.
     });
 });
 
@@ -2622,7 +2618,6 @@ describe('model: flags and wipeAll', () => {
   });
 
   test('a flag stamped by a faster clock is still unset by a wipe on this device',
-    { todo: 'BUG: wipeAll puts the watermark after every record, timer and the queued task but not after the flags, so a flag stamped ahead of this clock stays set after "erase everything"' },
     () => {
       const s = M.emptyState();
       M.setFlag(s, 'intro', NOW + 10 * MIN); // set on a device whose clock is ten minutes fast, then synced here
@@ -3413,7 +3408,6 @@ describe('model: importAll (restoring a backup file)', () => {
   });
 
   test('importing twice adds nothing the second time, also when the file was stamped by a faster clock',
-    { todo: 'BUG: importAll puts a record or habit in again whenever the file\'s u is later than the copy it restored a moment ago (stamped with this clock), so a file from a device with a fast clock is re-imported and re-stamped on every import' },
     () => {
       const fast = NOW + 2 * MIN; // the device that made the backup runs two minutes fast
       const src = M.emptyState();
@@ -3734,7 +3728,6 @@ describe('model: malformed documents', () => {
   });
 
   test('an unusable timer in the stored document is ignored: the timer running here goes on, and the document is to be rewritten',
-    { todo: 'BUG: mergeDoc reads an unusable timer with a newer stamp as "no timer": it stops the timer running here and reports ahead: false, so the bad value also stays in the store' },
     () => {
       const s = M.emptyState();
       const timer = { id: 't_run', desc: 'Essay', start: NOW };
@@ -3887,7 +3880,6 @@ describe('model: malformed documents', () => {
   });
 
   test('a check filed under an id that is not "habit@day" is read the same way by checkValue and checks, and is imported once',
-    { todo: 'BUG: a check whose id is not habit@day passes validation and is kept under that id: checks() counts the box as ticked while checkValue() says 0, and importAll sets the box again on every import (overwriting a newer value set here)' },
     () => {
       const odd = { id: 'odd-id', habit: 'h_gym', day: '2026-11-16', v: 1, u: NOW };
       const s = M.emptyState();

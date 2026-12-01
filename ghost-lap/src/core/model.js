@@ -42,7 +42,8 @@
 //
 // A week of records stays far below the store's 256 KiB limit per document
 // even with dozens of timers a day, and the document count stays small
-// (about 55 a year). NNNN counts weeks from Monday 5 January 1970 in UTC,
+// (about 67 a year: 53 weeks, 12 months and the two fixed ones). NNNN
+// counts weeks from Monday 5 January 1970 in UTC,
 // so every device files a record in the same bucket whatever its timezone.
 
 export const SCHEMA = 1;
@@ -281,7 +282,8 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 // ignored rather than adopted, so that one bad entry cannot break saving.
 const validLog = (r) =>
   r && typeof r.id === 'string' && isNum(r.start) && (r.del ? true : (r.kind === 'task' || r.kind === 'focus') && isNum(r.end) && isNum(r.ms));
-const validCheck = (c) => c && typeof c.id === 'string' && typeof c.habit === 'string' && typeof c.day === 'string' && DAY_RE.test(c.day) && [0, 1, 2].includes(c.v);
+const validCheck = (c) =>
+  c && typeof c.habit === 'string' && typeof c.day === 'string' && DAY_RE.test(c.day) && c.id === checkId(c.habit, c.day) && [0, 1, 2].includes(c.v);
 const validHabit = (h) => h && typeof h.id === 'string' && (h.del ? true : typeof h.name === 'string' && Array.isArray(h.days));
 const validTimer = (t) => t && typeof t === 'object' && typeof t.id === 'string' && isNum(t.start);
 
@@ -364,35 +366,39 @@ export function mergeDoc(state, docId, body) {
     if ((flags.wipedAt || 0) > wipedBefore) sweep(state);
 
     mergeMap(state.habits, body.habits, () => true, validHabit);
-    const theirsU = isNum(body.settingsU) ? body.settingsU : 0;
-    if (theirsU > state.settingsU && body.settings && typeof body.settings === 'object') {
-      state.settings = { ...DEFAULT_SETTINGS, ...body.settings };
-      state.settingsU = theirsU;
-      res.changed = true;
-    } else if (state.settingsU > theirsU) {
-      res.ahead = true;
+    const wiped = state.flags.wipedAt || 0;
+    // A document with no settings in it simply has none to offer.
+    const settingsOk = body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings);
+    const settings =
+      body.settings == null
+        ? { take: false, ahead: state.settingsU > (isNum(body.settingsU) ? body.settingsU : 0) }
+        : mergeOne(state.settings, state.settingsU, settingsOk ? { ...DEFAULT_SETTINGS, ...body.settings } : null, body.settingsU, settingsOk, 0);
+    if (settings.take) {
+      state.settings = settings.value;
+      state.settingsU = settings.u;
     }
-    const theirPlanU = isNum(body.planU) ? body.planU : 0;
-    if (theirPlanU > state.planU && theirPlanU > (state.flags.wipedAt || 0)) {
-      state.plan = body.plan && typeof body.plan === 'object' && typeof body.plan.desc === 'string' ? body.plan : null;
-      state.planU = theirPlanU;
-      res.changed = true;
-    } else if (state.planU > theirPlanU) {
-      res.ahead = true;
+    const planOk = body.plan == null || (typeof body.plan === 'object' && typeof body.plan.desc === 'string');
+    const plan = mergeOne(state.plan, state.planU, body.plan == null ? null : body.plan, body.planU, planOk, wiped);
+    if (plan.take) {
+      state.plan = plan.value;
+      state.planU = plan.u;
+    }
+    for (const r of [settings, plan]) {
+      if (r.take) res.changed = true;
+      if (r.ahead) res.ahead = true;
     }
   } else if (docId === 'active') {
     const active = { ...state.active };
     const wiped = state.flags.wipedAt || 0;
     for (const slot of ['task', 'focus']) {
-      const theirsU = isNum(body[slot + 'U']) ? body[slot + 'U'] : 0;
-      const mineU = active[slot + 'U'] || 0;
-      if (theirsU > mineU && theirsU > wiped) {
-        active[slot] = validTimer(body[slot]) ? body[slot] : null;
-        active[slot + 'U'] = theirsU;
+      const theirs = body[slot] == null ? null : body[slot];
+      const r = mergeOne(active[slot], active[slot + 'U'] || 0, theirs, body[slot + 'U'], theirs === null || validTimer(theirs), wiped);
+      if (r.take) {
+        active[slot] = r.value;
+        active[slot + 'U'] = r.u;
         res.changed = true;
-      } else if (mineU > theirsU) {
-        res.ahead = true;
       }
+      if (r.ahead) res.ahead = true;
     }
     state.active = active;
   } else if (docId.startsWith('log-')) {
@@ -403,6 +409,24 @@ export function mergeDoc(state, docId, body) {
 
   if (res.changed) touch(state);
   return res;
+}
+
+// Merge a single stored value (the settings, the queued task, a timer
+// slot) that carries one change time. The later change wins; on the same
+// change time with different contents both devices pick the same one. A
+// value that is not usable is never taken, and one from before the
+// watermark is dead. Returns { take, value, u, ahead }.
+function mergeOne(mine, mineU, theirs, theirsU, usable, wiped) {
+  const tU = isNum(theirsU) ? theirsU : 0;
+  if (!usable) return { take: false, ahead: true }; // rewrite the document without it
+  if (wiped > 0 && tU <= wiped) return { take: false, ahead: mineU > tU || theirs !== null };
+  if (tU > mineU) return { take: true, value: theirs, u: tU, ahead: false };
+  if (mineU > tU) return { take: false, ahead: true };
+  if (!tU) return { take: false, ahead: false }; // neither side has ever set it
+  const a = canon(mine);
+  const b = canon(theirs);
+  if (b > a) return { take: true, value: theirs, u: tU, ahead: false };
+  return { take: false, ahead: a > b };
 }
 
 // Drop everything at or before the watermark. No tombstones are needed for
@@ -483,13 +507,17 @@ export function importAll(state, data, now = Date.now()) {
   if (!isExport(data)) return null;
   const dirty = new Set();
   const add = (ids) => ids.forEach((id) => dirty.add(id));
+  // A restored record is stamped no earlier than it was in the file. A file
+  // made on a device with a fast clock would otherwise look newer than the
+  // copy just restored from it, and be brought in again on every import.
+  const later = (rec) => Math.max(now, isNum(rec.u) ? rec.u : 0);
   for (const [docId, body] of Object.entries(data.docs)) {
     if (!DOC_ID.test(docId) || !body || typeof body !== 'object') continue;
     if (docId === 'meta') {
       for (const h of Array.isArray(body.habits) ? body.habits : []) {
         if (!validHabit(h) || h.del) continue;
         const mine = state.habits.get(h.id);
-        if (!mine || mine.del || (h.u || 0) > (mine.u || 0)) add(putHabit(state, h, now));
+        if (!mine || mine.del || (h.u || 0) > (mine.u || 0)) add(putHabit(state, h, later(h)));
       }
       if (!state.settingsU && isNum(body.settingsU) && body.settingsU > 0 && body.settings && typeof body.settings === 'object') {
         add(setSettings(state, { ...DEFAULT_SETTINGS, ...body.settings }, now));
@@ -498,14 +526,14 @@ export function importAll(state, data, now = Date.now()) {
       for (const r of Array.isArray(body.items) ? body.items : []) {
         if (!validLog(r) || r.del) continue;
         const mine = state.log.get(r.id);
-        if (!mine || mine.del || (r.u || 0) > (mine.u || 0)) add(putRec(state, r, now));
+        if (!mine || mine.del || (r.u || 0) > (mine.u || 0)) add(putRec(state, r, later(r)));
       }
     } else if (docId.startsWith('checks-')) {
       for (const c of Array.isArray(body.items) ? body.items : []) {
         if (!validCheck(c) || !c.v) continue;
         const mine = state.checks.get(c.id);
         if (!mine || !mine.v || (c.u || 0) > (mine.u || 0)) {
-          if (!mine || mine.v !== c.v) add(setCheck(state, c.habit, c.day, c.v, now, c.at || c.u || now));
+          if (!mine || mine.v !== c.v) add(setCheck(state, c.habit, c.day, c.v, later(c), c.at || c.u || now));
         }
       }
     }
@@ -521,7 +549,9 @@ export function importAll(state, data, now = Date.now()) {
  */
 export function wipeAll(state, now = Date.now()) {
   const dirty = new Set(docIds(state));
-  let latest = Math.max(state.active.taskU || 0, state.active.focusU || 0, state.planU || 0, state.flags.wipedAt || 0);
+  let latest = Math.max(state.active.taskU || 0, state.active.focusU || 0, state.planU || 0);
+  // Flags too: one set by a device with a fast clock must not outlive this.
+  for (const ts of Object.values(state.flags)) if (isNum(ts) && ts > latest) latest = ts;
   for (const map of [state.log, state.habits, state.checks]) {
     for (const r of map.values()) if ((r.u || 0) > latest) latest = r.u;
   }
