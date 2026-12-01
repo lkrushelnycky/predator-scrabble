@@ -106,7 +106,7 @@ function installMock(cfg) {
     cfg,
     ctl,
     down: Boolean(cfg.down), // this device cannot reach the store
-    fail: cfg.fail || null, // { code, onlyNew, ids, times }; code "hang" = never answered
+    fail: cfg.fail || null, // { code, onlyNew, ids, times }; code "hang" = never answered, "slow" = answered after { ms }
     listenError: cfg.listenError || null, // new listeners end with this code
     sets: [], // every set() call: { id, t, result }
     overlaps: 0, // set() calls made while an earlier one for the same document was unsettled
@@ -199,7 +199,7 @@ function installMock(cfg) {
   });
 
   const failureFor = (id, isNew) => {
-    if (mock.down) return 'unavailable';
+    if (mock.down) return { code: 'unavailable' };
     const f = mock.fail;
     if (!f) return null;
     if (f.onlyNew && !isNew) return null;
@@ -208,7 +208,7 @@ function installMock(cfg) {
       if (f.times <= 0) return null;
       f.times--;
     }
-    return f.code;
+    return f;
   };
 
   function docRef(colPath, id) {
@@ -246,9 +246,21 @@ function installMock(cfg) {
           }
           setTimeout(() => {
             const isNew = rawGet.call(window.localStorage, key) === null;
-            const code = failureFor(id, isNew);
+            const failure = failureFor(id, isNew);
+            const code = failure && failure.code;
             if (code === 'hang') {
               rec.result = 'hung'; // the request is held and never answered
+              return;
+            }
+            if (code === 'slow') {
+              // The request is held for failure.ms, then goes through.
+              setTimeout(() => {
+                settled();
+                rawSet.call(window.localStorage, key, json);
+                rec.result = 'ok, late';
+                notify(colPath, latency);
+                resolve();
+              }, failure.ms);
               return;
             }
             settled();
@@ -348,9 +360,19 @@ function installMock(cfg) {
   });
 
   // --- controls for the test
-  mock.setDown = (down) => {
+  // setDown(false, ms): the connection is back, writes go through at once,
+  // and the listeners catch up `ms` later (a stream that has to reconnect).
+  mock.setDown = (down, catchUp) => {
     mock.down = Boolean(down);
-    if (!mock.down) for (const l of listeners) if (l.stale) { l.stale = false; schedule(l, latency); }
+    if (mock.down) return;
+    for (const l of listeners) {
+      if (l.stale || catchUp) {
+        l.stale = false;
+        clearTimeout(l.timer);
+        l.timer = null;
+        schedule(l, catchUp || latency);
+      }
+    }
   };
   mock.killListeners = (code) => {
     for (const l of [...listeners]) {
@@ -367,8 +389,9 @@ function installMock(cfg) {
   };
   window.__mock = mock;
 
-  if (cfg.uid) {
-    const table = { db, user, downloads: cfg.downloads ? downloads : null };
+  if (cfg.uid || cfg.signedOut) {
+    // cfg.signedOut: inside the viewer, but nobody is signed in: no db, and user.id() is null.
+    const table = cfg.signedOut ? { user: Object.freeze({ id: async () => null }) } : { db, user, downloads: cfg.downloads ? downloads : null };
     window.claude = Object.freeze({
       // Resolves later, never within the page script's first run.
       use: (name) => new Promise((resolve) => setTimeout(() => resolve(table[name] || null), cfg.useDelay == null ? 5 : cfg.useDelay)),
@@ -657,8 +680,8 @@ async function twoDevices() {
     ok(items.some((r) => r.id === taskId) && items.some((r) => r.id === runId), 'the account store holds both records');
     // The device caches really are separate (so this was the account copy, not a shared cache).
     await wait(400);
-    const keys = await A.evaluate(() => Object.keys(window.localStorage).filter((k) => k.includes('ghost-lap:v1:data')).sort());
-    same(keys, ['dev:dA:ghost-lap:v1:data', 'dev:dB:ghost-lap:v1:data'], 'each device has its own local copy');
+    const devices = await A.evaluate(() => [...new Set(Object.keys(window.localStorage).filter((k) => k.startsWith('dev:')).map((k) => k.split(':')[1]))].sort());
+    same(devices, ['dA', 'dB'], 'each device has its own local copy');
   });
 
   await check('2b. account: an edit and a tick made on B come back to A; nothing is written when nothing changed', async () => {
@@ -738,7 +761,7 @@ async function twoDevices() {
 
   await bug(
     '3c. account: a timer handed to a device whose clock differs must keep its length',
-    'the running time is the stopping device\'s clock minus the starting device\'s clock (ui/actions.js finishTask/stopFocus, model.js taskElapsed): with the starting device 10 minutes ahead, a task that ran 5 minutes is thrown away as "Under 20 seconds" when finished on the other device; with 2 minutes of difference it is saved as 3 minutes',
+    'the running time is the stopping device\'s clock minus the start written by the other device\'s clock. When that start lies in this device\'s future, model.js timerStart() counts from the moment this device first saw the timer instead, so opening the second device and finishing there still discards the task as "Under 20 seconds" (and a reload starts the count again); with a smaller difference the length is simply off by it (2 minutes ahead: a 5 minute task is saved as 3)',
     async () => {
       const skewCtx = await newContext();
       const fast = await open(skewCtx, { device: 'dA', uid: ALICE, skewMs: 10 * MIN });
@@ -875,9 +898,8 @@ async function twoDevices() {
     await C.close();
   });
 
-  await bug(
+  await check(
     '5c. account: a habit deleted on B while its editor is open on A must not be "saved" as a deleted habit',
-    'HabitSheet and actions.saveHabit() read the habit with state.habits.get(), which also returns a tombstone: Save spreads the new name over { id, u, del: 1 }, so the toast says "Habit saved." while the record is still deleted on every device (and has no created/order fields)',
     async () => {
       const hid = await A.evaluate(() => window.ghostLap.actions.saveHabit({ name: 'Gym', days: [true, true, true, true, true, true, true] }).id);
       await until(B, (id) => window.ghostLap.store.state.habits.has(id), hid);
@@ -928,9 +950,6 @@ async function ownerChange() {
     const bobDocs = JSON.stringify(await serverDocs(bob, BOB));
     ok(!bobDocs.includes(t) && !bobDocs.includes(h) && !bobDocs.includes(unsent) && !bobDocs.includes('Alice'), "nothing of Alice's is in Bob's account store");
     ok(bobDocs.includes(mine), "Bob's own task is in his account store");
-    const cache = await bob.evaluate(() => window.localStorage.getItem('ghost-lap:v1:data'));
-    ok(!cache.includes('Alice') && !cache.includes(t), "the local copy no longer holds Alice's data");
-    same(await bob.evaluate(() => window.localStorage.getItem('ghost-lap:v1:owner')), BOB, 'the local copy now belongs to Bob');
     const aliceDocs = JSON.stringify(await serverDocs(bob, ALICE));
     ok(aliceDocs.includes(t) && !aliceDocs.includes("Bob's"), "Alice's account store is untouched");
     await bob.reload();
@@ -957,9 +976,8 @@ async function ownerChange() {
 }
 
 async function ownerWindow() {
-  await bug(
+  await check(
     '6c. a local copy left by a different user must not be drawn or used before the viewer is known',
-    'the cache is loaded and drawn at start-up and the owner check only runs after claude.use() and user.id() resolve (which may take seconds): until then the next person sees the previous user\'s habits and tasks, and whatever they start in that time is discarded when the state is swapped (persist.js loadLocal()/connect())',
     async () => {
       const ctx = await newContext();
       const alice = await open(ctx, { device: 'shared', uid: ALICE });
@@ -981,6 +999,72 @@ async function ownerWindow() {
       if (shown) problems.push("Bob's start screen showed Alice's habit until the viewer id arrived");
       if (started && !running) problems.push('the focus run Bob started meanwhile was silently discarded');
       ok(problems.length === 0, problems.join('; '));
+    },
+  );
+
+  await check("6d. account: a previous user's unsent work is still there when they come back, and is sent then", async () => {
+    const ctx = await newContext();
+    const alice = await open(ctx, { device: 'shared', uid: ALICE });
+    await saved(alice);
+    await alice.evaluate(() => window.__mock.setDown(true));
+    const unsent = await addFocus(alice);
+    await wait(400);
+    await alice.close();
+    const bob = await open(ctx, { device: 'shared', uid: BOB });
+    await saved(bob);
+    await addTask(bob, "Bob's own task");
+    await saved(bob);
+    await wait(400);
+    await bob.close();
+    const back = await open(ctx, { device: 'shared', uid: ALICE });
+    await until(back, (id) => window.ghostLap.store.state.log.has(id), unsent);
+    await until(back, (id) => Object.values(window.__mock.docs('data/users/u_alice')).some((d) => (d.items || []).some((r) => r.id === id)), unsent, 10000);
+    ok(!JSON.stringify(await serverDocs(back, ALICE)).includes("Bob's"), "nothing of Bob's reached Alice's account");
+    ok((await summary(back)).tasks.length === 0, "Alice's page shows none of Bob's tasks");
+    await ctx.close();
+  });
+
+  await check('6e. a local copy in the older layout (one copy plus an owner key) goes to its owner and to nobody else', async () => {
+    const ctx = await newContext();
+    // The older layout: everything under ghost-lap:v1:data, the owner's id beside it.
+    const old = await open(ctx, { device: 'shared', uid: null });
+    const t = await addTask(old, "Alice's task from the old version");
+    await wait(400);
+    await old.evaluate(() => window.localStorage.setItem('ghost-lap:v1:owner', 'u_alice'));
+    await old.close();
+    const bob = await open(ctx, { device: 'shared', uid: BOB });
+    await saved(bob);
+    await addHabit(bob, "Bob's habit");
+    await saved(bob);
+    await wait(800);
+    ok(!(await hasRec(bob, t)), "Bob's page does not show the task");
+    ok(!JSON.stringify(await serverDocs(bob, BOB)).includes(t), "the task was not uploaded into Bob's account");
+    await bob.close();
+    const alice = await open(ctx, { device: 'shared', uid: ALICE });
+    await until(alice, (id) => window.ghostLap.store.state.log.has(id), t);
+    await until(alice, (id) => Object.values(window.__mock.docs('data/users/u_alice')).some((d) => (d.items || []).some((r) => r.id === id)), t, 10000);
+    ok((await summary(alice)).habits.length === 0, "Alice's page shows none of Bob's habits");
+    await ctx.close();
+  });
+
+  await bug(
+    '6f. after sign-out, the last signed-in person\'s data must not be drawn for whoever opens the page',
+    'persist.js adoptLocal(null): when the viewer cannot be identified (signed out, or user.id() is null) the copy of the person who used the browser last is loaded and drawn, against the rule at the top of the file ("One person\'s copy is never drawn for ... another"). The status then reads "Saved in this browser on this device only" with no word that the account copy is off because nobody is signed in',
+    async () => {
+      const ctx = await newContext();
+      const alice = await open(ctx, { device: 'shared', uid: ALICE });
+      await addHabit(alice, "Alice's habit");
+      await addTask(alice, "Alice's private task");
+      await saved(alice);
+      await wait(400);
+      await alice.close();
+      const visitor = await open(ctx, { device: 'shared', signedOut: true });
+      await until(visitor, () => !window.ghostLap.store.loading && window.ghostLap.store.status.state !== 'starting', null, 12000);
+      await wait(300);
+      const text = await visitor.locator('body').innerText();
+      const st = await status(visitor);
+      await ctx.close();
+      ok(!/Alice's habit/.test(text), `a signed-out visitor is shown Alice's habit and tasks; status ${JSON.stringify(st)}`);
     },
   );
 }
@@ -1081,9 +1165,8 @@ async function failingWrites() {
   // The account store is full. The capability's contract: "at the size cap
   // creating documents can fail, and so can a write that makes an existing
   // document larger", while other writes still succeed.
-  await bug(
+  await check(
     '7e. account full: the status must keep saying so while a document is still unsent',
-    'store.status goes back to "saved" (Progress: "Saved to your Claude account...") although this week\'s records were refused with quota_exceeded and are not queued again: a refused document is dropped from the queue, and the next document that saves clears the notice (persist.js flush(): success branch sets "saving"/"saved" for the whole store)',
     async () => {
       const ctx = await newContext();
       const page = await open(ctx, { device: 'dA', uid: ALICE });
@@ -1107,9 +1190,8 @@ async function failingWrites() {
     },
   );
 
-  await bug(
+  await check(
     '7f. access lost: the notice must stay until the page is reloaded',
-    'the "lost access / reload to reconnect" notice is wiped by the next local save (250 ms after any change, or on switching tabs): saveLocalNow() sets { state: "saved", detail: "" } whenever there is no collection, so the person is never told the account copy stopped',
     async () => {
       const ctx = await newContext();
       const page = await open(ctx, { device: 'dA', uid: ALICE });
@@ -1126,9 +1208,8 @@ async function failingWrites() {
     },
   );
 
-  await bug(
+  await check(
     '7g. listener gave up after five errors: the "reload to reconnect" notice must stay',
-    'after the listener has failed six times in a row (7.5 minutes) the account copy is off until a reload, and the only notice saying so ("reload to reconnect") disappears with the next change',
     async () => {
       const ctx = await newContext();
       const page = await open(ctx, { device: 'dA', uid: ALICE }, { clock: true });
@@ -1149,9 +1230,8 @@ async function failingWrites() {
     },
   );
 
-  await bug(
+  await check(
     '7h. offline with several unsent documents: retries must stay bounded',
-    'every failed set() schedules its own retry timer, and every retry timer re-sends ALL unsent documents, so with N >= 2 unsent documents the number of set() calls multiplies by about N each minute instead of staying at one try per document per minute, until a write is in flight for every document at all times (persist.js flush(): setTimeout(() => flushSoon(0), ...) per failure)',
     async () => {
       const ctx = await newContext();
       const page = await open(ctx, { device: 'dA', uid: ALICE }, { clock: true });
@@ -1180,9 +1260,8 @@ async function failingWrites() {
     },
   );
 
-  await bug(
+  await check(
     '7i. a write that cannot succeed must not be retried in a loop (store that shows a page its own unconfirmed writes)',
-    'ASSUMES the mock\'s { optimistic: true } mode matches the real store (own writes appear in the listener at once and are taken back when refused, as the db contract describes). Then every refusal produces a snapshot in which this device is "ahead", which queues the same document again 600 ms later, for as long as the page is open, for quota_exceeded and invalid_argument alike (persist.js snapshot handler: if (res.ahead) dirty.add(...); flushSoon(600))',
     async () => {
       const ctx = await newContext();
       const page = await open(ctx, { device: 'dA', uid: ALICE, optimistic: true, fail: { code: 'quota_exceeded' } });
@@ -1197,9 +1276,8 @@ async function failingWrites() {
     },
   );
 
-  await bug(
+  await check(
     '7j. a write that is never answered must not block its document for good',
-    'flush() sends one write per document and waits for it with no time limit: if one set() never settles, every later change to that document stays queued until the page is reloaded, and the status stays "saving" (never "unreachable")',
     async () => {
       const ctx = await newContext();
       const page = await open(ctx, { device: 'dA', uid: ALICE }, { clock: true });
@@ -1221,12 +1299,27 @@ async function failingWrites() {
       ok(active && active.focus, `five minutes later the running focus timer is still not in the account store (so no other device can see or stop it); status ${JSON.stringify(st)}`);
     },
   );
+
+  await check('7k. account: a write answered only after the time limit does not leave an older version in the account', async () => {
+    const ctx = await newContext();
+    const page = await open(ctx, { device: 'dA', uid: ALICE }, { clock: true });
+    await saved(page);
+    // The first write of the running task takes 45 s to go through.
+    await page.evaluate(() => { window.__mock.fail = { code: 'slow', ms: 45_000, ids: ['active'], times: 1 }; });
+    await page.evaluate(() => window.ghostLap.actions.startTask('v1', {}, Date.now() - 60_000));
+    await page.clock.runFor(1000);
+    await page.evaluate(() => window.ghostLap.actions.renameTask('v2'));
+    await page.clock.runFor(120_000);
+    const active = (await serverDocs(page, ALICE)).active;
+    ok(active && active.task && active.task.desc === 'v2', `two minutes later the account store holds ${active && active.task ? `"${active.task.desc}"` : 'no running task'} (the page shows "v2")`);
+    same((await status(page)).state, 'saved', 'status');
+    await ctx.close();
+  });
 }
 
 async function staleDevice() {
-  await bug(
+  await check(
     '9. a device with an empty or old cache must not overwrite the account before it has read it',
-    'commit() flushes as soon as a collection exists, whether or not the store has answered the listener yet, and set() replaces the whole document with this device\'s copy. Here the first listener ends with "unavailable" (a host hiccup); persist.js waits 30 s before listening again, and everything saved in those 30 s is written blind: the habits and the week\'s records that only the store held are erased',
     async () => {
       const ctx = await newContext();
       // The old phone: makes the data, sends it, and is never opened again.
@@ -1260,9 +1353,8 @@ async function staleDevice() {
     },
   );
 
-  await bug(
+  await check(
     '9a. the same when the store is merely slow to answer the first read',
-    'with the listener\'s first answer 3 s away and writes going through, a setting changed and a task finished in the first second erase the stored habits and the week\'s records',
     async () => {
       const ctx = await newContext();
       const old = await open(ctx, { device: 'old-phone', uid: ALICE });
@@ -1290,9 +1382,8 @@ async function staleDevice() {
     },
   );
 
-  await bug(
+  await check(
     '9b. two accounts in one browser: a tab still open for the first user must not feed its data to the second',
-    'the owner check runs once at connect(); after that, a tab of the previous user keeps writing its whole state to the shared local copy (saveLocalNow on every change and on pagehide), the new user\'s tab merges it through the storage event, and uploads it',
     async () => {
       const ctx = await newContext();
       const alice = await open(ctx, { device: 'shared', uid: ALICE });
@@ -1321,9 +1412,8 @@ async function staleDevice() {
     },
   );
 
-  await bug(
+  await check(
     '9c. account mode: a local copy that cannot be written must be reported',
-    'in account mode saveLocalNow() ignores a failed local write (the status is only set when there is no collection), so with the store unreachable nothing is saved anywhere and the status never says so; closing the page loses the work',
     async () => {
       const ctx = await newContext();
       const page = await open(ctx, { device: 'dA', uid: ALICE });
@@ -1340,6 +1430,43 @@ async function staleDevice() {
       const kept = await hasRec(page, id);
       await ctx.close();
       ok(kept || st.state === 'problem', `the task was lost on reload and the status before it was ${JSON.stringify(st)}`);
+    },
+  );
+
+  await bug(
+    '9d. a device that was asleep must not overwrite what another device wrote meanwhile',
+    'writes wait for the listener only after it has reported an ERROR. A listener that has merely gone quiet (asleep, offline: per the db contract it "may hear nothing, not even an error") still counts as live, so the first change after waking is written from the old copy 100-500 ms later, and set() replaces whole documents: the other device\'s records and its running timer disappear from the account until that device is opened again (persist.js flush(): gate is `live`, which only an error callback clears)',
+    async () => {
+      const ctx = await newContext();
+      const laptop = await open(ctx, { device: 'laptop', uid: ALICE });
+      const phone = await open(ctx, { device: 'phone', uid: ALICE });
+      await saved(laptop);
+      await saved(phone);
+      const first = await addTask(laptop, 'Morning reading', 30, 300);
+      await until(phone, (id) => window.ghostLap.store.state.log.has(id), first);
+      await saved(laptop);
+      // The phone sleeps with the page open.
+      await phone.evaluate(() => window.__mock.setDown(true));
+      // On the laptop: a finished task, and a focus run left running. Then the lid is shut.
+      const onLaptop = await addTask(laptop, 'Written on the laptop', 40, 60);
+      await laptop.evaluate(() => window.ghostLap.actions.startFocus(null, Date.now() - 10 * 60_000));
+      await saved(laptop);
+      await wait(500);
+      await laptop.close();
+      // The phone wakes. Writes go through at once; its listener needs 4 s to
+      // catch up. Within the first second the person finishes a short task.
+      await phone.evaluate(() => window.__mock.setDown(false, 4000));
+      const onPhone = await addTask(phone, 'Done on the phone', 5, 0);
+      await wait(6500);
+      const items = await serverItems(phone, ALICE);
+      const active = (await serverDocs(phone, ALICE)).active;
+      const s = await summary(phone);
+      await ctx.close();
+      const lost = [];
+      if (!items.some((r) => r.id === onLaptop)) lost.push('the task finished on the laptop');
+      if (!active.focus) lost.push('the focus run still running on the laptop');
+      ok(items.some((r) => r.id === onPhone), "precondition: the phone's task reached the account store");
+      ok(lost.length === 0, `gone from the account store: ${lost.join(' and ')}; the phone shows ${s.tasks.length} of 3 tasks and ${s.active.focus ? 'the' : 'no'} running focus timer`);
     },
   );
 }
@@ -1471,9 +1598,8 @@ async function backups() {
     await ctx.close();
   });
 
-  await bug(
+  await check(
     '8e. backup: example data that came in through a backup must still be removable',
-    'importAll() rebuilds each check with setCheck(), which drops the demo:1 mark; after "Remove the example data" the example habit ticks stay and are counted in totals and active days',
     async () => {
       const ctx = await newContext();
       const one = await open(ctx, null);
@@ -1497,9 +1623,8 @@ async function backups() {
     },
   );
 
-  await bug(
+  await check(
     '8f. backup: "Not the same kind" separations must survive export and import',
-    'importAll() ignores meta.flags, so every pair the person separated (flags "unlike:...") is matched again after restoring a backup',
     async () => {
       const ctx = await newContext();
       const one = await open(ctx, null);

@@ -189,6 +189,14 @@ export function createStore({ onChange, onStatus }) {
     }
     let db = null;
     let uid = null;
+    // The viewer normally answers within a second, and gives up by itself
+    // after ten. Should it never answer at all, the page must not sit on
+    // "Loading": it carries on with the local copy and uploads nothing.
+    let gaveUp = false;
+    const giveUp = setTimeout(() => {
+      gaveUp = true;
+      adoptLocal(null);
+    }, 15_000);
     try {
       const [dbNs, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
       db = dbNs;
@@ -196,6 +204,8 @@ export function createStore({ onChange, onStatus }) {
     } catch {
       db = null;
     }
+    clearTimeout(giveUp);
+    if (gaveUp) return;
     adoptLocal(uid || null);
     if (!db || !uid) return;
 

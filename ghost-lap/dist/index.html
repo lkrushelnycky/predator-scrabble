@@ -6412,6 +6412,11 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       }
       let db = null;
       let uid = null;
+      let gaveUp = false;
+      const giveUp = setTimeout(() => {
+        gaveUp = true;
+        adoptLocal(null);
+      }, 15e3);
       try {
         const [dbNs, user] = await Promise.all([window.claude.use("db"), window.claude.use("user")]);
         db = dbNs;
@@ -6419,6 +6424,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       } catch {
         db = null;
       }
+      clearTimeout(giveUp);
+      if (gaveUp) return;
       adoptLocal(uid || null);
       if (!db || !uid) return;
       try {
