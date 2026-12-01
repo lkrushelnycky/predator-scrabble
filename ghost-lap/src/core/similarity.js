@@ -6,18 +6,27 @@
 // "chem hw" and "bio hw", or "CS101 hw" and "CS201 hw".
 //
 // Method: reduce each description to a set of word stems (instance numbers
-// dropped, common abbreviations expanded), weight rare words above common
-// ones, and score the overlap. Two stems also count as a match, at a
-// discount, when one is a slip of the other ("calclus") or a clipped form
-// of it ("vocab"). A wrong match costs more trust than a missed one, so the
-// rules lean towards not matching.
+// dropped, common abbreviations expanded) and score the overlap. Words do
+// not count equally:
+//   - form words (verbs like "read", nouns like "homework") say what shape a
+//     task has, and weigh little;
+//   - words that recur in the log, school subjects and course codes say
+//     what the task is about, and weigh most;
+//   - a word seen once or never ("residues" in "calc hw residues") is the
+//     detail of one instance, and weighs little.
+// Two tasks about different things ("AP calc hw", "AP bio hw") or of
+// different form ("study bio", "bio hw") are marked down even when most of
+// their words agree. Two words also count as a match, at a discount, when
+// one is a typing slip of the other ("calclus", "ntoes"). A wrong match
+// costs more trust than a missed one, so the rules lean towards not
+// matching.
 
 export const MIN_SIMILAR = 0.4;
 export const STRONG_MATCH = 0.6;
 
 const STOP = new Set(`a an and are as at be but by do does doing done finish finished for from get go
 going had has have i in into is it its just me my of on or out over some start started stuff task tasks
-that the then thing things this to up via was with work working`.split(/\s+/));
+that the then thing things this to up via was with work working no nr num number`.split(/\s+/));
 
 // Abbreviations a student actually types, and what each stands for. No
 // prototype, so a word such as "constructor" is just a word.
@@ -33,6 +42,10 @@ const ALIAS = Object.assign(Object.create(null), {
   stat: 'statistics', econ: 'economics', psych: 'psychology', orgo: 'organic',
   ochem: 'organic', phys: 'physics', eng: 'english', lit: 'literature',
   prep: 'prepare', rev: 'review', revise: 'review', revision: 'review',
+  prof: 'professor', hist: 'history', sci: 'science',
+  vocab: 'vocabulary', intro: 'introduction', biochem: 'biochemistry', precalc: 'precalculus',
+  trig: 'trigonometry', alg: 'algebra', geom: 'geometry', neuro: 'neuroscience', anat: 'anatomy',
+  app: 'application', info: 'information', mtg: 'meeting', appt: 'appointment', examination: 'exam',
   quiz: 'quiz', quizzes: 'quiz', theses: 'thesis', pres: 'presentation', ppt: 'presentation',
   slides: 'presentation', deck: 'presentation', msg: 'message', msgs: 'message',
   email: 'email', emails: 'email', mail: 'email', inbox: 'email',
@@ -49,6 +62,11 @@ const INSTANCE_WORDS = new Set(`hw hmwk hwk ps pset ch chap chapt chapter lec le
 day part set unit module problem prob ex exercise q question essay draft session assignment asgn assn reading
 rdg worksheet ws midterm final paper project proj section sec step vol no run trial rep batch plate gel`.split(/\s+/));
 
+// Words that count things. A number after one of these is an amount, not
+// a course code ("pages 100", "read 500 words").
+const COUNT_WORDS = new Set(`page pages pp word words min mins minute minutes hour hours hr hrs ml ul mg kg km rep reps
+line lines slide slides card cards item items rows row col cols sample samples tube tubes well wells cycle cycles`.split(/\s+/));
+
 const PHRASES = [
   [/\bproblem[\s-]+sets?\b/g, 'problemset'],
   [/\bp[\s-]sets?\b/g, 'problemset'],
@@ -56,12 +74,26 @@ const PHRASES = [
   [/\blab[\s-]+reports?\b/g, 'labreport'],
   [/\bflash[\s-]+cards?\b/g, 'flashcard'],
   [/\bstudy[\s-]+guides?\b/g, 'studyguide'],
-  [/\bto[\s-]+do\b/g, 'todo'],
+  [/\bto[\s-]+do[\s-]+lists?\b/g, 'todo list'],
+  [/\bto-do\b/g, 'todo'],
   [/\bwork(?:ing|ed)?[\s-]+out\b/g, 'workout'],
+  [/\bwarm(?:ing|ed)?[\s-]+up\b/g, 'warmup'],
+  [/\bcomp(?:uter)?[\s-]+sci(?:ence)?\b/g, 'compsci'],
 ];
 
-const COMBINING = /[̀-ͯ]/g;
-const lower = (text) => String(text || '').toLowerCase().normalize('NFKD').replace(COMBINING, '');
+// Accents on Latin letters are dropped ("resume" for "résumé"). Marks in
+// other scripts are part of the word and are kept.
+const COMBINING = /[\u0300-\u036f]/g;
+const lower = (text) => String(text || '').normalize('NFKD').replace(COMBINING, '').toLowerCase();
+const WORD_BREAK = /[^\p{L}\p{M}\p{N}\p{Extended_Pictographic}]+/u;
+
+// Is "word number" a course code ("physics 101", "cs 61a") and not an
+// amount, a year, or a numbered instance ("week 10", "write 500 words")?
+function isCourseCode(word, num) {
+  if (STOP.has(word) || INSTANCE_WORDS.has(word) || COUNT_WORDS.has(word)) return false;
+  if (GENERIC.has(plainStem(ALIAS[word] || word))) return false;
+  return !/^(19|20)\d\d$/.test(num);
+}
 
 /**
  * Lowercased text with phrases joined and punctuation removed. Letters and
@@ -69,22 +101,39 @@ const lower = (text) => String(text || '').toLowerCase().normalize('NFKD').repla
  * alphabet still matches itself.
  */
 export function normalize(desc) {
-  let s = lower(desc).replace(/['’]/g, '');
+  let s = lower(desc).replace(/['\u2019]/g, '');
   // "#3" is a number; "#thesis" is a tag.
   s = s.replace(/#(?=\d)/g, ' ');
-  // A course code typed with a space is the same code: "cs 101" -> "cs101".
-  s = s.replace(/\b([a-z]{2,5})\s+(\d{3,4}[a-z]?)\b/g, (m, word, num) => (INSTANCE_WORDS.has(word) ? m : word + num));
+  // Course numbers written with a point ("18.06", "6.006") are codes.
+  s = s.replace(/(^|[^\d.])(\d{1,2})\.(\d{2,3})(?![\d.])/g, '$1n$2x$3');
+  // "pre-lab", "pre lab" and "prelab" are one word; so with post- and mid-.
+  s = s.replace(/\b(pre|post|mid)[\s-]+(?=[a-z]{3})/g, '$1');
+  // A course code typed with a space or hyphen is the same code: "cs 101",
+  // "cs-101" and "cs101"; "cs 61a" and "cs61a". Not when the number is an
+  // amount ("500 words", "100-120") or follows a word that counts things.
+  s = s.replace(
+    /\b([a-z]{2,12})[\s-]+(\d{3,4}[a-z]?|\d{2}[a-z])\b(?![\s-]*(?:\d|[a-z]+))|\b([a-z]{2,12})[\s-]+(\d{3,4}[a-z]?|\d{2}[a-z])\b(?=[\s-]+([a-z]+))/g,
+    (m, w1, n1, w2, n2, after) => {
+      const word = w1 || w2;
+      const num = n1 || n2;
+      if (after && COUNT_WORDS.has(after)) return m;
+      return isCourseCode(word, num) ? word + num : m;
+    },
+  );
   for (const [re, to] of PHRASES) s = s.replace(re, to);
   // An emoji is its own word even when typed against one.
   s = s.replace(/\p{Extended_Pictographic}+/gu, ' $& ');
-  return s.replace(/[^\p{L}\p{N}\p{Extended_Pictographic}#]+/gu, ' ').trim();
+  return s.replace(/[^\p{L}\p{M}\p{N}\p{Extended_Pictographic}#]+/gu, ' ').trim();
 }
 
 // Reduce a word to its stem. An abbreviation is expanded first, and the
 // expansion is stemmed the same way as if it had been typed in full, so
 // "stats" and "statistics" end up identical.
 function stem(w) {
-  return plainStem(ALIAS[w] || w);
+  if (ALIAS[w]) return plainStem(ALIAS[w]);
+  // The plural of a short form is the short form: "profs", "apps".
+  if (w.length > 3 && w.endsWith('s') && ALIAS[w.slice(0, -1)]) return plainStem(ALIAS[w.slice(0, -1)]);
+  return plainStem(w);
 }
 
 function plainStem(w) {
@@ -106,26 +155,36 @@ function undouble(s) {
   return s;
 }
 
-// Drop bare numbers and instance numbers ("ps4" -> "ps", "hw12" -> "hw")
-// but keep course codes ("cs50", "cs101", "cs61a") whole: there the number
-// is the identity.
+// Nouns that name the form of a task. With the generic verbs they are the
+// "form words".
+const TYPE = new Set(`homework problemset quiz essay labreport lab notes lecture chapter midterm exam final project
+presentation paper report assignment worksheet flashcard studyguide outline email message slides meeting
+reading test exercise problem`.split(/\s+/).map((w) => plainStem(ALIAS[w] || w)));
+const isForm = (tok) => GENERIC.has(tok) || TYPE.has(tok);
+
+// School subjects: a difference here means a different task.
+const SUBJECTS = new Set(`calculus mathematics algebra geometry statistics biology chemistry organic physics
+economics psychology sociology philosophy history geography english literature spanish french german latin
+chinese japanese korean italian russian arabic music art anatomy physiology genetics biochemistry
+neuroscience astronomy geology accounting finance marketing law politics science compsci programming
+linguistics anthropology engineering nursing medicine precalculus trigonometry`.split(/\s+/).map((w) => plainStem(w)));
+
+// Drop bare numbers and instance numbers ("ps4" -> "ps", "hw12" -> "hw",
+// "L10" -> "l") but keep course codes ("cs50", "cs101", "cs61a") whole:
+// there the number is the identity.
 function dropInstanceNumber(w) {
   if (/^\d+[a-z]?$/.test(w)) return '';
   const m = /^([a-z]+)(\d+)([a-z]?)$/.exec(w);
   if (!m) return w;
-  if (INSTANCE_WORDS.has(m[1])) return m[1];
+  if (m[1].length === 1 || INSTANCE_WORDS.has(m[1])) return m[1];
   return m[2].length >= 2 ? w : m[1];
 }
 
 const EMOJI_ONLY = /^\p{Extended_Pictographic}+$/u;
 
-/**
- * The distinct stems of a description. Hashtags are kept whole ('#thesis').
- * Emoji beside words are decoration and are dropped; a description made
- * only of emoji keeps them, so it still matches itself.
- */
-export function tokens(desc) {
-  const out = new Set();
+// The distinct stems of a description, each with the word it was typed as.
+function stemsOf(desc) {
+  const out = new Map();
   const emoji = [];
   for (let w of normalize(desc).split(' ')) {
     if (!w) continue;
@@ -134,7 +193,7 @@ export function tokens(desc) {
       continue;
     }
     if (w.startsWith('#')) {
-      if (w.length > 1) out.add(w);
+      if (w.length > 1 && !out.has(w)) out.set(w, w);
       continue;
     }
     w = w.replace(/#/g, '');
@@ -143,16 +202,27 @@ export function tokens(desc) {
     const s = stem(w);
     // A single Latin letter says nothing; a single character in a script
     // without spaces can be a whole word.
-    if (s && !STOP.has(s) && (s.length > 1 || ALIAS[w] || /[^\x00-\x7f]/.test(s))) out.add(s);
+    if (s && !STOP.has(s) && (s.length > 1 || ALIAS[w] || /[^\x00-\x7f]/.test(s)) && !out.has(s)) out.set(s, w);
   }
-  return out.size ? [...out] : [...new Set(emoji)];
+  if (!out.size) for (const e of emoji) out.set(e, e);
+  return out;
+}
+
+/**
+ * The distinct stems of a description. Hashtags are kept whole ('#thesis').
+ * Emoji beside words are decoration and are dropped; a description made
+ * only of emoji keeps them, so it still matches itself.
+ */
+export function tokens(desc) {
+  return [...stemsOf(desc).keys()];
 }
 
 function entryOf(desc) {
   // Text with nothing to normalize (only punctuation) still equals itself.
   const norm = normalize(desc) || String(desc || '').trim().toLowerCase();
-  const toks = tokens(desc);
-  return { norm, toks, set: new Set(toks), key: [...toks].sort().join(' ') };
+  const stems = stemsOf(desc);
+  const toks = [...stems.keys()];
+  return { norm, toks, raws: [...stems.values()], set: new Set(toks), key: [...toks].sort().join(' ') };
 }
 
 // Edit distance (insert, delete, substitute, swap neighbours) with an early
@@ -189,20 +259,25 @@ function isSlip(a, b) {
   return Math.abs(a.length - b.length) === 1 && editDistance(a, b, 1) === 1;
 }
 
-// How strongly two different stems match: 0 (not at all) or 0.8. Only two
-// things count: a clipped form ("vocab" for "vocabulary") and a typing slip
-// (one letter dropped, added or swapped with its neighbour). A changed
-// letter never counts, however long the word, because that is how real
-// words differ: "microeconomics" and "macroeconomics", "astronomy" and
-// "astrology".
-function fuzzy(a, b) {
+// How strongly two different stems match: 0 (not at all) or 0.8. Only a
+// typing slip counts: one letter dropped, added or swapped with its
+// neighbour. A changed letter never counts, however long the word, because
+// that is how real words differ: "microeconomics" and "macroeconomics",
+// "astronomy" and "astrology". Nor does one word starting with the other
+// ("paper" and "paperwork"); short forms people really type are in ALIAS.
+// And two stems that both recur in the log are two words of the person's
+// own, not one typed two ways.
+//
+// rawA and rawB are the words as typed. A swapped pair of letters is also
+// looked for there, because stemming a mistyped word goes wrong: "notes"
+// has the stem "not" and "ntoes" the stem "ntoe".
+function fuzzy(a, b, index, rawA = a, rawB = b) {
   if (a.startsWith('#') || b.startsWith('#')) return 0;
   // A code or anything else with a digit is exact or nothing.
   if (/\d/.test(a) || /\d/.test(b)) return 0;
-  const short = Math.min(a.length, b.length);
-  if (short < 5) return 0;
-  if (a.startsWith(b) || b.startsWith(a)) return 0.8;
-  if (a[0] === b[0] && isSlip(a, b)) return 0.8;
+  if ((index.df.get(a) || 0) >= 2 && (index.df.get(b) || 0) >= 2) return 0;
+  if (Math.min(a.length, b.length) >= 5 && a[0] === b[0] && isSlip(a, b)) return 0.8;
+  if (rawA.length === rawB.length && rawA.length >= 5 && rawA[0] === rawB[0] && rawA !== rawB && isSlip(rawA, rawB)) return 0.8;
   return 0;
 }
 
@@ -217,50 +292,58 @@ export function makeIndex(taskList) {
   return { n: entries.length, df, entries };
 }
 
-// Rare words say more about what a task is than common ones, up to a
-// point: the weight is capped at twice that of a common word. Without the
-// cap, the one new word in "calc hw residues" would outweigh "calc hw" as
-// the log grows, and a routine task with a changing topic would stop
-// finding its own earlier runs. A generic verb has a fixed low weight, and
-// a hashtag a fixed high one, however rare they are in this log.
+// Does this stem say what a task is about? A subject, a code, or a word
+// that recurs in the log and is not a form word.
+function isMarker(tok, index) {
+  if (tok.startsWith('#') || isForm(tok)) return false;
+  return SUBJECTS.has(tok) || /\d/.test(tok) || (index.df.get(tok) || 0) >= 2;
+}
+
+// How much a stem counts (see the note at the top of the file).
 function weight(tok, index) {
   if (tok.startsWith('#')) return 4;
-  if (GENERIC.has(tok)) return 0.5;
+  if (isForm(tok)) return 0.5;
+  if (SUBJECTS.has(tok) || /\d/.test(tok)) return 1.5;
+  if (!index.n) return 1; // no log to judge by
   const df = index.df.get(tok) || 0;
+  if (df <= 1) return 0.5; // the detail of one instance
   return Math.min(2, 1 + Math.log((index.n + 1) / (df + 1)));
 }
 
-function overlap(a, b, wa, wb) {
-  const used = new Set();
-  let inter = 0;
-  const rest = [];
-  // Exact matches first, so a near match cannot take an exact match's partner.
+// Pair up a's stems with b's: exact matches first, so a near match cannot
+// take an exact match's partner, then near matches among what is left.
+// Returns [{ i, j, f }] with f = 1 for exact and 0.8 for near.
+function pairUp(a, b, index) {
+  const usedA = new Set();
+  const usedB = new Set();
+  const pairs = [];
   a.toks.forEach((t, i) => {
     const j = b.toks.indexOf(t);
-    if (j >= 0 && !used.has(j)) {
-      used.add(j);
-      inter += Math.min(wa[i], wb[j]);
-    } else {
-      rest.push(i);
+    if (j >= 0 && !usedB.has(j)) {
+      usedA.add(i);
+      usedB.add(j);
+      pairs.push({ i, j, f: 1 });
     }
   });
-  for (const i of rest) {
+  a.toks.forEach((t, i) => {
+    if (usedA.has(i)) return;
     let bestJ = -1;
     let bestF = 0;
     b.toks.forEach((u, j) => {
-      if (used.has(j)) return;
-      const f = fuzzy(a.toks[i], u);
+      if (usedB.has(j)) return;
+      const f = fuzzy(t, u, index, a.raws[i], b.raws[j]);
       if (f > bestF) {
         bestF = f;
         bestJ = j;
       }
     });
     if (bestJ >= 0) {
-      used.add(bestJ);
-      inter += bestF * Math.min(wa[i], wb[bestJ]);
+      usedA.add(i);
+      usedB.add(bestJ);
+      pairs.push({ i, j: bestJ, f: bestF });
     }
-  }
-  return inter;
+  });
+  return pairs;
 }
 
 function score(a, b, index) {
@@ -272,14 +355,46 @@ function score(a, b, index) {
   }
   const wa = a.toks.map((t) => weight(t, index));
   const wb = b.toks.map((t) => weight(t, index));
+  // The same either way round: pair from both sides and keep the fuller one.
+  let pairs = pairUp(a, b, index);
+  const back = pairUp(b, a, index).map(({ i, j, f }) => ({ i: j, j: i, f }));
+  const total = (list) => list.reduce((sum, x) => sum + x.f, 0);
+  if (total(back) > total(pairs)) pairs = back;
+  if (!pairs.length) return 0;
+  // A near match is the same word typed two ways, so both sides take the
+  // weight of the better-known spelling.
+  let inter = 0;
+  for (const { i, j, f } of pairs) {
+    const w = Math.max(wa[i], wb[j]);
+    wa[i] = w;
+    wb[j] = w;
+    inter += f * w;
+  }
   const sumA = wa.reduce((x, y) => x + y, 0);
   const sumB = wb.reduce((x, y) => x + y, 0);
-  if (!sumA || !sumB) return 0;
-  // The same either way round.
-  const inter = Math.max(overlap(a, b, wa, wb), overlap(b, a, wb, wa));
-  if (inter <= 0) return 0;
+  if (!sumA || !sumB || inter <= 0) return 0;
   const union = sumA + sumB - inter;
-  return Math.min(1, 0.7 * (inter / union) + 0.3 * (inter / Math.min(sumA, sumB)));
+  let s = 0.7 * (inter / union) + 0.3 * (inter / Math.min(sumA, sumB));
+
+  const usedA = new Set(pairs.map((x) => x.i));
+  const usedB = new Set(pairs.map((x) => x.j));
+  const restA = a.toks.filter((t, i) => !usedA.has(i) && !t.startsWith('#'));
+  const restB = b.toks.filter((t, j) => !usedB.has(j) && !t.startsWith('#'));
+  // A tag is the person's own grouping, so two tasks under one tag are
+  // never marked down for what else they say.
+  const sharedTag = pairs.some((x) => a.toks[x.i].startsWith('#'));
+  if (!sharedTag && restA.length && restB.length) {
+    // About different things: each side names something the other does not.
+    const aboutDiffers = restA.some((t) => isMarker(t, index)) && restB.some((t) => isMarker(t, index));
+    // Of different form: each side has words of its own and they have no
+    // form word in common ("study bio" and "bio hw"; "PCR setup" and
+    // "PCR gel"). With a shared form word, the leftovers are the detail of
+    // one instance ("calc hw limits" and "calc hw residues").
+    const sharedForm = pairs.some((x) => isForm(a.toks[x.i]) || isForm(b.toks[x.j]));
+    if (aboutDiffers || !sharedForm) s *= 0.6;
+  }
+  // Rounded so that the order the words came in cannot change the result.
+  return Math.min(1, Math.round(s * 1e6) / 1e6);
 }
 
 /** Similarity of two descriptions, 0..1, without a corpus. */
@@ -359,16 +474,25 @@ export function suggestions(prefix, taskList, limit = 6, now = Date.now()) {
     }
   }
   const p = normalize(prefix);
-  const typed = lower(prefix).split(/[^\p{L}\p{N}\p{Extended_Pictographic}]+/u).filter(Boolean);
+  const typed = lower(prefix).split(WORD_BREAK).filter(Boolean);
+  const run = typed.join('');
   const out = [];
   for (const g of groups.values()) {
     if (typed.length) {
       if (g.norm === p) continue; // already typed exactly this
-      const words = lower(g.desc).split(/[^\p{L}\p{N}\p{Extended_Pictographic}]+/u).filter(Boolean);
-      const hit = typed.every((pt) => {
+      const words = lower(g.desc).split(WORD_BREAK).filter(Boolean);
+      // Each typed word starts a word of the description or one of its
+      // stems ("hw" finds "Homework"), or runs a little past a stem
+      // ("writi" for "write"). Failing that, the typed words run together
+      // start a stem: "problem s" for "pset", whose stem is "problemset".
+      const each = typed.every((pt) => {
         const st = stem(pt);
-        return words.some((w) => w.startsWith(pt)) || g.toks.some((t) => t.startsWith(pt) || (st.length >= 2 && t.startsWith(st)));
+        return (
+          words.some((w) => w.startsWith(pt)) ||
+          g.toks.some((t) => t.startsWith(pt) || (st.length >= 2 && t.startsWith(st)) || (t.length >= 3 && pt.startsWith(t) && pt.length - t.length <= 3))
+        );
       });
+      const hit = each || (typed.length > 1 && g.toks.some((t) => t.startsWith(run)));
       if (!hit) continue;
     }
     const sorted = [...g.times].sort((a, b) => a - b);

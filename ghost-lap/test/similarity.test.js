@@ -1,8 +1,8 @@
 // Tests for src/core/similarity.js: tokens(), similarity(), similarTo(),
 // unlikeKey() and suggestions().
 //
-// Tests marked { todo: 'BUG: ...' } fail because the code is wrong. They are
-// kept so the defect stays visible and the suite still exits 0.
+// A test marked { todo: 'BUG: ...' } would be a known defect, kept visible
+// while the suite still exits 0. There are none at the moment.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,6 +31,13 @@ function log() {
 const sorted = (desc) => [...tokens(desc)].sort();
 const sameTokens = (a, b) => assert.deepEqual(sorted(a), sorted(b), `${JSON.stringify(a)} and ${JSON.stringify(b)} should reduce to the same stems`);
 const descs = (result) => result.map((x) => x.task.desc);
+const scored = ([a, b]) => `${a} / ${b}: ${similarity(a, b).toFixed(3)}`;
+/** Of `pairs`, those that count as similar, each with its score. Compare with [] so a failure lists them all. */
+const matching = (pairs) => pairs.filter(([a, b]) => similarity(a, b) >= MIN_SIMILAR).map(scored);
+/** Of `pairs`, those that do not count as similar, each with its score. */
+const notMatching = (pairs) => pairs.filter(([a, b]) => similarity(a, b) < MIN_SIMILAR).map(scored);
+/** A made-up word ("zzba", "zzbb", ...) that no rule treats specially and that resembles no real word. */
+const madeUp = (i) => `zz${[...i.toString(26)].map((c) => (c >= 'a' ? c : 'qrstuvwxyz'[c])).join('')}`;
 const elapsed = (fn) => {
   const t = process.hrtime.bigint();
   fn();
@@ -57,15 +64,54 @@ function semester() {
 // ================================================================== normalize
 
 describe('normalize()', () => {
-  test('lowercases, strips punctuation and accents, joins known phrases, keeps "#"', () => {
-    assert.equal(normalize('  Calc:  HW  #3!! '), 'calc hw #3');
+  test('lowercases, strips punctuation and accents, joins known phrases', () => {
+    assert.equal(normalize('  Calc:  HW  !! '), 'calc hw');
     assert.equal(normalize('Problem-Set 5 / Lab   Reports'), 'problemset 5 labreport');
+    assert.equal(normalize('Working-out'), 'workout');
+    assert.equal(normalize('work  out at the gym'), 'workout at the gym');
     assert.equal(normalize("Prof's  e-mail"), 'profs e mail');
     assert.equal(normalize('Résumé'), 'resume');
     assert.equal(normalize(''), '');
     assert.equal(normalize(null), '');
     assert.equal(normalize(undefined), '');
     assert.equal(normalize(42), '42');
+  });
+
+  test('"#" stays in front of a tag and goes in front of a number', () => {
+    assert.equal(normalize('  Calc:  HW  #3!! '), 'calc hw 3');
+    assert.equal(normalize('HW#3'), 'hw 3');
+    assert.equal(normalize('#Thesis ch. #2'), '#thesis ch 2');
+    assert.equal(normalize('#thesis'), '#thesis');
+  });
+
+  test('joins a course code typed with a space, and leaves instance numbers alone', () => {
+    assert.equal(normalize('CS 101: hw'), 'cs101 hw');
+    assert.equal(normalize('cs  101'), 'cs101');
+    assert.equal(normalize('MATH 2210 hw'), 'math2210 hw');
+    assert.equal(normalize('cs 106a pset'), 'cs106a pset');
+    // After an instance word the number is homework 101, not a course.
+    assert.equal(normalize('hw 101'), 'hw 101');
+    assert.equal(normalize('lab 204'), 'lab 204');
+    // A single digit is an instance number whatever the word.
+    assert.equal(normalize('ps 5'), 'ps 5');
+    assert.equal(normalize('calc 2'), 'calc 2');
+  });
+
+  test('keeps letters and digits of any script, and emoji as words of their own', () => {
+    assert.equal(normalize('数学の宿題'), '数学の宿題');
+    assert.equal(normalize('Домашка по Матану!'), 'домашка по матану');
+    assert.equal(normalize('read📚bio'), 'read 📚 bio');
+    assert.equal(normalize('📚📚 study 😭'), '📚📚 study 😭');
+    assert.equal(normalize('🧺'), '🧺');
+    assert.equal(normalize('!!!'), '');
+  });
+
+  // ------------------------------------------------------------ known bugs
+
+  test('lowercases what compatibility folding produces ("№" becomes "no")', () => {
+    for (const d of ['hw №3', 'Домашка №3', '™']) assert.equal(normalize(d), normalize(d).toLowerCase(), d);
+    sameTokens('hw №3', 'hw №4');
+    sameTokens('Домашка №3', 'Домашка №4');
   });
 });
 
@@ -83,6 +129,7 @@ describe('tokens()', () => {
       'PS4 calc', 'CS101: HW #3', 'read ch. 5 & 6 (bio)!!', 'e-mail prof re: extension??', "don't forget Prof. O'Brien's rec letter",
       'CS-101 / MATH 2210 hw', '#thesis #lit-review draft v2', '  lots   of   spaces  ', 'UPPER lower MiXeD', 'résumé + cover letter',
       '📚📚 study 4 midterm 😭', 'a b c d e f', 'x'.repeat(300), 'prototype tostring valueof hasownproperty length name',
+      'constructor __proto__ toString isPrototypeOf', '📚 🧺 📚', '数学の宿題', 'Домашка по матану', 'hw #3 #thesis', 'CS 101 / cs50 / hw12',
     ];
     for (const d of messy) {
       const t = tokens(d);
@@ -120,6 +167,7 @@ describe('tokens()', () => {
       ['prep', 'prepare'], ['rev', 'review'], ['revise', 'review'], ['rdg', 'reading'], ['quizzes', 'quiz'], ['wk', 'week'],
       ['msg', 'message'], ['emails', 'email'], ['mail', 'email'], ['inbox', 'email'], ['asgn', 'assignment'],
       ['prob', 'problem'], ['ppt', 'presentation'], ['slides', 'presentation'],
+      ['math', 'mathematics'], ['maths', 'mathematics'], ['maths', 'math'], ['theses', 'thesis'], ['ochem', 'orgo'],
     ];
     for (const [a, b] of pairs) sameTokens(a, b);
   });
@@ -134,6 +182,17 @@ describe('tokens()', () => {
     sameTokens('study guide', 'study-guides');
     sameTokens('to-do', 'todo');
     assert.equal(tokens('lab report').length, 1);
+  });
+
+  test('"work out" is the workout, not two filler words', () => {
+    assert.deepEqual(tokens('work out'), ['workout']);
+    sameTokens('work out', 'workout');
+    sameTokens('working out', 'workout');
+    sameTokens('Work-out', 'workouts');
+    sameTokens('work out at the gym', 'gym workout');
+    // On its own "work" is still filler.
+    sameTokens('work on essay', 'essay');
+    sameTokens('working on essay', 'essay');
   });
 
   test('folds plurals and verb endings', () => {
@@ -156,6 +215,14 @@ describe('tokens()', () => {
     sameTokens('week3', 'wk 10');
     sameTokens('lab 2', 'lab');
     sameTokens('11/18 lecture notes', 'lecture notes');
+    // Two digits after an instance word are still an instance number.
+    for (const [d, bare] of [['hw12', 'hw'], ['ps10', 'ps'], ['ch12', 'chapter'], ['lab10', 'lab'], ['week12', 'week'], ['quiz10', 'quiz'], ['lec12', 'lecture'], ['exam2', 'exam']]) sameTokens(d, bare);
+    // So are three or four after a space: homework 101 is not a course.
+    sameTokens('hw 101', 'hw');
+    sameTokens('lab 204 writeup', 'lab writeup');
+    // One digit after any word is dropped.
+    sameTokens('calc2 hw', 'calc hw');
+    sameTokens('calc 2 hw', 'calc hw');
   });
 
   test('keeps an unspaced course code whole', () => {
@@ -163,6 +230,10 @@ describe('tokens()', () => {
     assert.ok(tokens('MATH2210').includes('math2210'));
     assert.ok(tokens('finish cs106a pset').includes('cs106a'));
     assert.notDeepEqual(sorted('CS101 hw'), sorted('CS102 hw'));
+    // Two digits are enough when the word is not an instance word.
+    assert.deepEqual(tokens('CS50'), ['cs50']);
+    assert.deepEqual(tokens('cs61a'), ['cs61a']);
+    assert.deepEqual(tokens('EECS16A'), ['eecs16a']);
   });
 
   test('keeps hashtags whole and lowercased', () => {
@@ -171,6 +242,10 @@ describe('tokens()', () => {
     assert.ok(tokens('draft (#thesis), part 2').includes('#thesis'));
     assert.deepEqual(tokens('#'), []);
     assert.ok(!tokens('thesis').includes('#thesis'));
+    // A tag is "#" and a letter, in any script.
+    assert.deepEqual(tokens('#数学'), ['#数学']);
+    assert.deepEqual(tokens('#3'), []);
+    assert.deepEqual(tokens('#3d print'), ['print']);
   });
 
   test('strips accents and compatibility forms', () => {
@@ -187,6 +262,24 @@ describe('tokens()', () => {
     sameTokens('📚 read bio', 'read bio');
     sameTokens('read📚bio', 'read bio');
     sameTokens('👩‍💻 code', 'code');
+    sameTokens('study 📚📚 midterm 😭', 'study midterm');
+  });
+
+  test('a description made only of emoji keeps them', () => {
+    assert.deepEqual(tokens('📚'), ['📚']);
+    assert.deepEqual(tokens('📚 😭'), ['📚', '😭']);
+    assert.deepEqual(tokens('📚 📚'), ['📚']);
+    assert.notDeepEqual(tokens('📚'), tokens('🧺'));
+    // Numbers and filler beside it are still dropped; a real word takes over.
+    assert.deepEqual(tokens('🧺 3'), ['🧺']);
+    assert.deepEqual(tokens('the 🧺'), ['🧺']);
+    assert.deepEqual(tokens('🧺 laundry'), tokens('laundry'));
+  });
+
+  test('a single Latin letter says nothing; a single character of another script can be a word', () => {
+    assert.deepEqual(tokens('x'), []);
+    assert.deepEqual(tokens('q 3'), []);
+    assert.deepEqual(tokens('数'), ['数']);
   });
 
   test('apostrophes do not split a word', () => {
@@ -205,28 +298,51 @@ describe('tokens()', () => {
     assert.ok(ms < 3000, `took ${ms.toFixed(0)} ms`);
   });
 
-  test('the word "constructor" is an ordinary word', { todo: 'BUG: ALIAS is a plain object, so ALIAS["constructor"] is Object and tokens() returns a function' }, () => {
+  // ------------------------------------- once defects, now ordinary behaviour
+
+  test('"constructor" and the other names on Object.prototype are ordinary words', () => {
     for (const t of tokens('write copy constructor')) assert.equal(typeof t, 'string');
     assert.equal(tokens('write copy constructor').length, 3);
+    assert.deepEqual(tokens('constructor'), ['constructor']);
+    for (const w of ['toString', 'valueOf', 'hasOwnProperty', '__proto__', 'isPrototypeOf', 'toLocaleString', 'propertyIsEnumerable']) {
+      const t = tokens(w);
+      assert.equal(t.length, 1, w);
+      assert.equal(typeof t[0], 'string', w);
+    }
   });
 
-  test('"#3" is an instance number, not a hashtag', { todo: 'BUG: "hw #3" keeps a "#3" token with hashtag weight 3; "HW#3" and "hw 3" drop the number' }, () => {
+  test('"#3" is an instance number, not a hashtag', () => {
     sameTokens('hw #3', 'hw 3');
+    sameTokens('hw #3', 'hw');
     sameTokens('Problem set #5', 'problem set');
     sameTokens('Lab #4 writeup', 'lab writeup');
+    sameTokens('#thesis ch #2', '#thesis chapter');
   });
 
-  test('a course code keeps its number when typed with a space or with two digits', { todo: 'BUG: "CS 101 hw" and "CS 201 hw" (and "CS50", "CS61A") reduce to the same stems' }, () => {
+  test('a course code keeps its number when typed with a space or with two digits', () => {
     assert.notDeepEqual(sorted('CS 101 hw'), sorted('CS 201 hw'));
     assert.notDeepEqual(sorted('MATH 2210 hw'), sorted('MATH 1920 hw'));
     assert.notDeepEqual(sorted('CS50 pset'), sorted('CS61A pset'));
     sameTokens('CS 101 hw', 'CS101 hw');
+    sameTokens('math 2210 hw', 'MATH2210 homework');
+    sameTokens('cs 106a pset', 'CS106A problem set');
   });
 
-  test('a description in another script still has tokens', { todo: 'BUG: normalize() keeps only a-z and 0-9, so non-Latin text reduces to nothing' }, () => {
+  test('a description in another script still has tokens', () => {
     assert.ok(tokens('数学の宿題').length > 0);
     assert.ok(tokens('Домашка по матану').length > 0);
     assert.notDeepEqual(sorted('中文 homework'), sorted('日本語 homework'));
+    sameTokens('ДОМАШКА по матану!', 'домашка по матану');
+  });
+
+  // ------------------------------------------------------------ known bugs
+
+  test('marks that belong to a script are kept: Hindi vowel signs, Japanese voiced kana', () => {
+    assert.equal(tokens('गणित होमवर्क').length, 2);
+    assert.equal(tokens('バイト').length, 1);
+    assert.notDeepEqual(sorted('दिन'), sorted('दान'));
+    assert.notDeepEqual(sorted('バス'), sorted('パス'));
+    assert.deepEqual(matching([['गणित होमवर्क', 'हिंदी होमवर्क']]), []);
   });
 });
 
@@ -238,6 +354,26 @@ describe('similarity()', () => {
     for (const a of trio) for (const b of trio) assert.ok(similarity(a, b) >= STRONG_MATCH, `${a} / ${b}: ${similarity(a, b)}`);
   });
 
+  test('the examples in the file header that must stay apart do', () => {
+    assert.deepEqual(matching([['read bio chapter', 'read email'], ['chem hw', 'bio hw'], ['CS101 hw', 'CS201 hw']]), []);
+  });
+
+  test('where the line falls: one shared word of two is not enough, two of three is', () => {
+    assert.equal(MIN_SIMILAR, 0.4);
+    assert.ok(MIN_SIMILAR < STRONG_MATCH && STRONG_MATCH < 1);
+    assert.ok(similarity('chem hw', 'bio hw') < MIN_SIMILAR);
+    assert.ok(similarity('english essay', 'english quiz') < MIN_SIMILAR);
+    assert.ok(similarity('calc hw limits', 'calc hw residues') >= MIN_SIMILAR);
+    assert.ok(similarity('calc hw limits', 'calc hw residues') < STRONG_MATCH);
+    // One description wholly inside the other is a strong match when what
+    // they share says what the task is about.
+    assert.ok(similarity('calc hw', 'calc hw review') >= STRONG_MATCH);
+    assert.ok(similarity('calc hw', 'calc hw review') < 1);
+    // A bare "hw" is similar to any homework, but not closely.
+    assert.ok(similarity('hw', 'chem hw') >= MIN_SIMILAR);
+    assert.ok(similarity('hw', 'chem hw') < STRONG_MATCH);
+  });
+
   test('the same task worded differently scores 1', () => {
     assert.equal(similarity('calc hw', 'calc hw'), 1);
     assert.equal(similarity('Calc HW!', 'hw, calc'), 1);
@@ -246,6 +382,14 @@ describe('similarity()', () => {
     assert.equal(similarity('clean room', 'cleaning my room'), 1);
     assert.equal(similarity('laundry', 'do the laundry'), 1);
     assert.ok(similarity('work on my essay', 'essay') >= STRONG_MATCH);
+  });
+
+  test('an abbreviation is an exact synonym of what it stands for: score 1, no discount', () => {
+    const pairs = [
+      ['math hw', 'mathematics homework'], ['maths hw', 'math hw'], ['maths revision', 'math review'], ['thesis', 'theses'],
+      ['stats pset', 'statistics problem set'], ['work out', 'workout'], ['work out', 'working out'], ['orgo ch 3', 'ochem chapter'],
+    ];
+    for (const [a, b] of pairs) assert.equal(similarity(a, b), 1, `${a} / ${b}`);
   });
 
   test('stays within 0..1', () => {
@@ -261,16 +405,58 @@ describe('similarity()', () => {
     }
   });
 
-  test('typos and clipped words still match, at a discount', () => {
+  test('typos still match, at a discount', () => {
     const pairs = [
       ['calclus hw', 'calculus hw'], ['calculsu hw', 'calculus hw'], ['chemsitry lab', 'chemistry lab'], ['biolgy quiz', 'biology quiz'],
-      ['homwork calc', 'homework calc'], ['vocab quiz', 'vocabulary quiz'], ['math hw', 'mathematics homework'], ['thesis', 'theses'],
+      ['homwork calc', 'homework calc'], ['laundy', 'laundry'], ['presentaton', 'presentation'],
     ];
     for (const [a, b] of pairs) {
       const s = similarity(a, b);
       assert.ok(s >= MIN_SIMILAR, `${a} / ${b}: ${s}`);
       assert.ok(s < 1, `${a} / ${b} should not be a perfect match: ${s}`);
     }
+  });
+
+  test('a typing slip is one letter dropped, added, or swapped with its neighbour', () => {
+    const dropped = [['laundry', 'laundy'], ['calculus', 'calclus'], ['chapter', 'chaptr'], ['physics', 'physcs']];
+    const added = [['laundry', 'laundryy'], ['groceries', 'grocceries'], ['history', 'hisstory']];
+    const swapped = [['laundry', 'luandry'], ['calculus', 'calculsu'], ['email', 'emial'], ['history', 'histroy'], ['spanish', 'spansih']];
+    const all = [...dropped, ...added, ...swapped];
+    assert.deepEqual(notMatching(all), []);
+    // A near match is worth the same fixed share of an exact one, whichever kind it is.
+    const scores = new Set(all.map(([a, b]) => similarity(a, b)));
+    assert.equal(scores.size, 1, [...scores].join(', '));
+    assert.ok([...scores][0] < 1);
+  });
+
+  test('a changed letter is never a slip, however long the word', () => {
+    const pairs = [
+      ['micro', 'macro'], ['essay', 'assay'], ['minor', 'miner'], ['affect', 'effect'], ['collage', 'college'], ['homework', 'homewerk'],
+      ['history', 'histary'], ['biology', 'biolegy'], ['microeconomics', 'macroeconomics'], ['astronomy', 'astrology'], ['genetics', 'generics'],
+    ];
+    for (const [a, b] of pairs) assert.equal(similarity(a, b), 0, `${a} / ${b}`);
+  });
+
+  test('a slip needs the same first letter; two slips are a different word', () => {
+    for (const [a, b] of [['calculus', 'alculus'], ['calculus', 'aclculus'], ['laundry', 'aundry'], ['laundry', 'landy'], ['chemistry', 'chmistr']]) {
+      assert.equal(similarity(a, b), 0, `${a} / ${b}`);
+    }
+  });
+
+  test('short words are exact or nothing: no slip and no clipped form under five letters', () => {
+    for (const [a, b] of [['quiz', 'quzi'], ['exam', 'eaxm'], ['exam', 'examples'], ['plan', 'planner'], ['gym', 'gymnastics'], ['art', 'article']]) {
+      assert.equal(similarity(a, b), 0, `${a} / ${b}`);
+    }
+  });
+
+  test('a code or a tag is exact or nothing', () => {
+    // A stem with a digit in it never matches as a slip or a clipped form.
+    for (const [a, b] of [['CS101', 'CS1010'], ['CS101', 'CS011'], ['math2210', 'math221'], ['cs106a', 'cs106'], ['CS101', 'CS102']]) {
+      assert.equal(similarity(a, b), 0, `${a} / ${b}`);
+    }
+    assert.ok(similarity('CS101 hw', 'CS1010 hw') < MIN_SIMILAR);
+    // Neither does a tag, against another tag or against the plain word.
+    for (const [a, b] of [['#thesis', '#thesi'], ['#thesis', '#thesiss'], ['#thesis', 'thesis']]) assert.equal(similarity(a, b), 0, `${a} / ${b}`);
   });
 
   test('a shared verb is not enough', () => {
@@ -296,12 +482,39 @@ describe('similarity()', () => {
     assert.equal(similarity('42', '43'), 0);
     assert.equal(similarity('do it', 'go'), 0);
     assert.equal(similarity('do it', 'essay'), 0);
+    assert.equal(similarity('x', 'x'), 1);
+    assert.equal(similarity('x', 'y'), 0);
+  });
+
+  test('text with no letter or digit at all is compared as it was typed', () => {
+    assert.equal(similarity('!!!', '!!!'), 1);
+    assert.equal(similarity(' ?? ', '??'), 1);
+    assert.equal(similarity('!!!', '?'), 0);
+    assert.equal(similarity('!!!', 'essay'), 0);
+    assert.equal(similarity('!!!', ''), 0);
+    // A flag is not a pictograph to the regular expression, so it takes this path too.
+    assert.equal(similarity('🇫🇷', '🇫🇷'), 1);
+    assert.equal(similarity('🇫🇷', '🇩🇪'), 0);
+  });
+
+  test('emoji: a description of only emoji matches itself and nothing with words in it', () => {
+    assert.equal(similarity('📚', '📚'), 1);
+    assert.equal(similarity('📚 😭', '😭 📚'), 1);
+    assert.equal(similarity('📚', '🧺'), 0);
+    assert.equal(similarity('📚', '📚 study'), 0);
+    // Beside words it changes nothing.
+    assert.equal(similarity('📚 study bio', 'study bio'), 1);
+    assert.equal(similarity('📚 study bio', '🧺 laundry'), 0);
   });
 
   test('a shared hashtag is a strong match; different hashtags are none', () => {
     assert.ok(similarity('#thesis lit review', '#thesis figures') >= STRONG_MATCH);
     assert.equal(similarity('#thesis', '#taxes'), 0);
     assert.equal(similarity('#bio101', '#bio102'), 0);
+    // The tag outweighs the words beside it, both ways.
+    assert.ok(similarity('#thesis outline', '#thesis glossary') >= MIN_SIMILAR);
+    assert.ok(similarity('#thesis outline', '#taxes outline') < MIN_SIMILAR);
+    assert.ok(similarity('#thesis outline', 'thesis outline') < MIN_SIMILAR);
   });
 
   test('two 200-character descriptions are scored quickly', () => {
@@ -313,46 +526,155 @@ describe('similarity()', () => {
     assert.ok(ms < 2000, `took ${ms.toFixed(0)} ms`);
   });
 
-  test('numbering with "#" does not stop a match', { todo: 'BUG: "hw #3" / "hw #4" score 0.175 because "#3" and "#4" are weighted as hashtags' }, () => {
+  // ------------------------------------- once defects, now ordinary behaviour
+
+  test('numbering with "#" does not stop a match', () => {
     for (const [a, b] of [['hw #3', 'hw #4'], ['Problem set #5', 'Problem set #6'], ['Essay #2', 'Essay #3'], ['Pset #4 calc', 'Pset #5 calc'], ['Lab #4 writeup', 'Lab #5 writeup']]) {
-      assert.ok(similarity(a, b) >= STRONG_MATCH, `${a} / ${b}: ${similarity(a, b)}`);
+      assert.equal(similarity(a, b), 1, `${a} / ${b}: ${similarity(a, b)}`);
     }
+    // With or without the "#", and whatever the number.
+    assert.equal(similarity('hw #3', 'hw 4'), 1);
+    assert.equal(similarity('HW#12', 'hw'), 1);
   });
 
-  test('different course codes do not match', { todo: 'BUG: "CS101"/"CS102" score 0.707 (fuzzy typo rule), "CS 101"/"CS 201" and "CS50"/"CS61A" score 1' }, () => {
+  test('different course codes do not match', () => {
     for (const [a, b] of [['CS101', 'CS102'], ['CS101', 'CS201'], ['math2210', 'math2220'], ['CS 101', 'CS 201'], ['MATH 2210', 'MATH 1920'], ['CS50', 'CS61A'], ['EECS16A', 'EECS16B']]) {
-      assert.ok(similarity(a, b) < MIN_SIMILAR, `${a} / ${b}: ${similarity(a, b)}`);
+      assert.equal(similarity(a, b), 0, `${a} / ${b}: ${similarity(a, b)}`);
     }
+    // With a shared word beside the code they still stay apart.
+    assert.deepEqual(matching([['CS101 hw', 'CS102 hw'], ['CS 101 hw', 'CS 201 hw'], ['MATH 2210 pset', 'MATH 1920 pset'], ['CS50 pset', 'CS61A pset'], ['ECON101 reading', 'ECON102 reading']]), []);
   });
 
-  test('the same course code typed with and without a space matches', { todo: 'BUG: "CS101 hw" / "CS 101 hw" score 0.383, below "CS101 hw" / "CS201 hw" at 0.843' }, () => {
-    assert.ok(similarity('CS101 hw', 'CS 101 hw') >= STRONG_MATCH, `same course: ${similarity('CS101 hw', 'CS 101 hw')}`);
+  test('the same course code typed with and without a space matches', () => {
+    assert.equal(similarity('CS101 hw', 'CS 101 hw'), 1);
     assert.ok(similarity('CS101 hw', 'CS 101 hw') > similarity('CS101 hw', 'CS201 hw'));
-    assert.ok(similarity('ECON101 reading', 'econ 101 reading') >= STRONG_MATCH);
+    assert.equal(similarity('ECON101 reading', 'econ 101 reading'), 1);
+    assert.equal(similarity('math 2210 hw', 'MATH2210 homework'), 1);
   });
 
-  test('different real words are not treated as typos of each other', { todo: 'BUG: "micro"/"macro" 0.707, "essay"/"assay" 0.707, "exam"/"examples" 0.707, "state machine hw"/"stats hw" 0.664' }, () => {
+  test('different real words are not treated as typos of each other', () => {
     for (const [a, b] of [['micro', 'macro'], ['microeconomics', 'macroeconomics'], ['essay', 'assay'], ['exam', 'examples'], ['state machine hw', 'stats hw'], ['astronomy', 'astrology']]) {
       assert.ok(similarity(a, b) < MIN_SIMILAR, `${a} / ${b}: ${similarity(a, b)}`);
     }
+    assert.deepEqual(matching([['micro hw', 'macro hw'], ['statics hw', 'statistics hw'], ['bio essay', 'bio assay'], ['minor paperwork', 'miner paperwork']]), []);
   });
 
-  test('homework for different subjects is not the same kind of task', { todo: 'BUG: any two two-word descriptions sharing one noun score 0.383, above MIN_SIMILAR 0.34' }, () => {
-    for (const [a, b] of [['bio hw', 'chem hw'], ['calc hw', 'french hw'], ['bio quiz', 'chem quiz'], ['bio essay', 'history essay']]) {
+  test('homework for different subjects is not the same kind of task', () => {
+    for (const [a, b] of [['bio hw', 'chem hw'], ['calc hw', 'french hw'], ['bio quiz', 'chem quiz'], ['bio essay', 'history essay'], ['bio lab report', 'chem lab report'], ['spanish vocab', 'french vocab']]) {
       assert.ok(similarity(a, b) < MIN_SIMILAR, `${a} / ${b}: ${similarity(a, b)}`);
     }
+    // Nor are two kinds of work for one subject.
+    assert.deepEqual(matching([['bio hw', 'bio lab report'], ['calc quiz', 'calc pset'], ['english essay', 'english vocab']]), []);
   });
 
-  test('is symmetric', { todo: 'BUG: greedy matching lets a fuzzy match take the partner of a later exact match; "study the study guide"/"study guide" is 0.253 one way and 0.767 the other' }, () => {
+  test('is symmetric', () => {
     for (const [a, b] of [['study the study guide', 'study guide'], ['write writeup', 'writeup'], ['check off checklist', 'checklist'], ['plan week in planner', 'planner'], ['write lab writeup', 'lab writeup']]) {
       assert.equal(similarity(a, b), similarity(b, a), `${a} / ${b}`);
     }
   });
 
-  test('identical text always matches itself', { todo: 'BUG: text with no a-z or 0-9 normalizes to "" and scores 0 against itself; "work out" / "workout" / "working out" score 0' }, () => {
+  test('an exact word is matched before a near one can take its partner', () => {
+    // "calclus" is a slip of "calculus", but the exact "calculus" must take the pairing.
+    assert.ok(similarity('study the study guide', 'study guide') >= STRONG_MATCH);
+    assert.ok(similarity('study guide', 'study the study guide') >= STRONG_MATCH);
+    assert.equal(similarity('calclus calculus quiz', 'calculus quiz'), similarity('extra calculus quiz', 'calculus quiz'));
+    assert.equal(similarity('calculus quiz', 'calclus calculus quiz'), similarity('calculus quiz', 'extra calculus quiz'));
+  });
+
+  test('is symmetric and within 0..1 over every pair of a mixed list', () => {
+    const all = [
+      'calc hw', 'calclus homework', 'calculus pset 4', 'study the study guide', 'study guide', 'vocab quiz', 'vocabulary', 'vocab vocabulary quiz',
+      'write lab writeup', 'lab writeup', 'check off checklist', 'CS 101 hw', 'CS101 homework', 'cs50 pset', '#thesis ch 2', '#thesis figures', 'thesis',
+      'read email', 'reading emails', 'intro to psych', 'introduction psychology notes', 'work out', 'gym workout', '📚', '📚 study', '数学の宿題', '!!!', 'do it', '',
+    ];
+    for (const a of all) {
+      for (const b of all) {
+        const s = similarity(a, b);
+        assert.equal(s, similarity(b, a), `${a} / ${b}`);
+        assert.ok(s >= 0 && s <= 1, `${a} / ${b}: ${s}`);
+      }
+      if (a) assert.equal(similarity(a, a), 1, a);
+    }
+  });
+
+  test('identical text always matches itself', () => {
     for (const d of ['数学の宿題', 'Домашка по матану', '📚', '🧺']) assert.equal(similarity(d, d), 1, d);
     assert.ok(similarity('work out', 'workout') >= MIN_SIMILAR);
     assert.ok(similarity('work out', 'working out') >= MIN_SIMILAR);
+  });
+
+  // ------------------------------------------------------------ known bugs
+
+  test('different subjects stay apart when both descriptions carry the same third word', () => {
+    assert.deepEqual(matching([
+      ['AP calc hw', 'AP bio hw'], ['chem hw ch 5', 'bio hw ch 3'], ['bio lecture notes', 'chem lecture notes'],
+      ['read bio chapter', 'read chem chapter'], ['study for bio midterm', 'study for chem midterm'],
+    ]), []);
+  });
+
+  test('a shared subject is not enough when the other word of one task is a verb', () => {
+    assert.deepEqual(matching([['study bio', 'bio hw'], ['review calc', 'calc hw'], ['email prof', 'read email'], ['group meeting', 'group project']]), []);
+  });
+
+  test('a course code typed with a hyphen is the same code', () => {
+    sameTokens('CS-101 hw', 'CS 101 hw');
+    assert.deepEqual(matching([['CS-101 hw', 'CS-201 hw'], ['MATH-2210 hw', 'MATH-1920 hw']]), []);
+  });
+
+  test('a department written in full keeps its course number', () => {
+    sameTokens('Physics 101 hw', 'Physics101 hw');
+    assert.deepEqual(matching([['Physics 101 hw', 'Physics 201 hw'], ['Spanish 101 quiz', 'Spanish 102 quiz'], ['English 101 essay', 'English 102 essay']]), []);
+  });
+
+  test('a two-digit course code typed with a space is the same code', () => {
+    sameTokens('CS61A hw', 'CS 61A hw');
+    sameTokens('EECS16A hw', 'EECS 16A hw');
+    assert.deepEqual(matching([['CS 61A hw', 'CS 61B hw'], ['EECS 16A hw', 'EECS 16B hw']]), []);
+  });
+
+  test('a count after an ordinary word is not a course code', () => {
+    for (const d of ['write 500 words', 'read 100 pages', 'read pages 100-120', 'study for 120 min', 'do 2019 past paper']) {
+      assert.deepEqual(tokens(d).filter((t) => /\d/.test(t)), [], d);
+    }
+    assert.deepEqual(notMatching([['write 500 words', 'write 800 words'], ['read 100 pages', 'read 120 pages'], ['read pages 100-120', 'read pages 130-150']]), []);
+  });
+
+  test('the short forms a student types for people and subjects match the full word', () => {
+    assert.deepEqual(notMatching([['email prof', 'email professor'], ['hist hw', 'history hw'], ['sci hw', 'science hw'], ['job app', 'job application'], ['comp sci hw', 'computer science hw']]), []);
+  });
+
+  test('a compound typed with and without its hyphen or space is the same word', () => {
+    assert.deepEqual(notMatching([['pre-lab quiz', 'prelab quiz'], ['post-lab questions', 'postlab questions'], ['pre-calc hw', 'precalc hw'], ['mid-term review', 'midterm review'], ['warm up', 'warmup']]), []);
+  });
+
+  test('a slip is judged on the word as typed, not on what is left after stemming', () => {
+    assert.deepEqual(notMatching([['bio notes', 'bio ntoes'], ['calc notes', 'calc noets'], ['file taxes', 'file taxse'], ['wash dishes', 'wash dihses'], ['reading', 'raeding']]), []);
+  });
+
+  test('one word starting with another is not a short form of it', () => {
+    assert.deepEqual(matching([['paper', 'paperwork'], ['present for mom', 'presentation'], ['class reading', 'classics reading']]), []);
+  });
+
+  test('clipped words people really type are synonyms of the full word', () => {
+    for (const [a, b] of [['vocab quiz', 'vocabulary quiz'], ['intro to psych', 'introduction to psychology'], ['biochem notes', 'biochemistry notes'], ['job apps', 'job applications'], ['email profs', 'email professors']]) {
+      assert.equal(similarity(a, b), 1, `${a} / ${b}`);
+    }
+    // A word that only looks like the plural of a short form is left alone.
+    assert.ok(!tokens('state machine').includes(tokens('stats')[0]));
+  });
+
+  // Known limit: without a dictionary, one letter added to a real word can
+  // give another real word ("ethics", "ethnic"). The two are joined until
+  // the log shows that both are words the person uses.
+  test('two real words one letter apart are joined only until both recur in the log', () => {
+    assert.ok(similarity('ethics essay', 'ethnic studies essay') >= MIN_SIMILAR);
+    const { list, add } = log();
+    add('ethics essay', 9);
+    add('ethics essay', 6);
+    add('ethnic studies essay', 5);
+    add('ethnic studies essay', 2);
+    assert.deepEqual(similarTo('ethics essay', list).map((x) => x.task.desc), ['ethics essay', 'ethics essay']);
+    assert.deepEqual(similarTo('ethnic studies essay', list).map((x) => x.task.desc), ['ethnic studies essay', 'ethnic studies essay']);
   });
 });
 
@@ -418,6 +740,9 @@ describe('similarTo()', () => {
     assert.deepEqual(descs(similarTo('calc hw', list, { min: 0.95 })), ['calc hw']);
     assert.deepEqual(descs(similarTo('calc hw', list, { min: 1.01 })), []);
     for (const x of similarTo('calc hw', list)) assert.ok(x.score >= MIN_SIMILAR);
+    // At the default cut-off homework for another subject is left out.
+    assert.deepEqual(descs(similarTo('calc hw', list)), ['calc hw', 'calc hw review']);
+    assert.deepEqual(descs(similarTo('calc hw', list, { min: MIN_SIMILAR })), ['calc hw', 'calc hw review']);
     // With min 0 every task is returned, unrelated ones scoring 0.
     const all = similarTo('calc hw', list, { min: 0 });
     assert.equal(all.length, 4);
@@ -478,6 +803,17 @@ describe('similarTo()', () => {
     add('go', 1);
     add('essay', 0);
     assert.deepEqual(descs(similarTo('do it', list)), ['Do it!', 'do it']);
+  });
+
+  test('a description with no letter or digit finds its own text only', () => {
+    const { list, add } = log();
+    add('!!!', 4);
+    add('?', 3);
+    add('essay', 2);
+    add('', 1);
+    assert.deepEqual(descs(similarTo('!!!', list)), ['!!!']);
+    assert.deepEqual(descs(similarTo(' ? ', list)), ['?']);
+    assert.deepEqual(similarTo('...', list), []);
   });
 
   test('a routine semester: each task finds its own kind', () => {
@@ -544,15 +880,43 @@ describe('similarTo()', () => {
     assert.ok(out.every((x) => x.task.desc.startsWith('calc hw ')));
   });
 
-  test('a routine task named with a changing topic still finds its earlier runs 12 weeks in', { todo: 'BUG: weight() boosts rare words by 1 + ln(n + 1) with no ceiling; from week 10 (110 tasks) "calc hw residues" finds none of the 30 earlier "calc hw <topic>" tasks (each scores 0.337) and the target falls back to basis "first"' }, () => {
+  test('a routine task named with a changing topic still finds its earlier runs 12 weeks in', () => {
     for (const weeks of [9, 10, 12]) {
-      const out = similarTo('calc hw residues', topicLog(weeks));
+      const list = topicLog(weeks);
+      const out = similarTo('calc hw residues', list);
       assert.equal(out.length, Math.min(30, weeks * 3), `after ${weeks} weeks`);
       assert.ok(out.every((x) => x.task.desc.startsWith('calc hw ')));
+      // All of them, not only the 30 that fit the default limit, and nothing else.
+      const all = similarTo('calc hw residues', list, { limit: list.length });
+      assert.equal(all.length, weeks * 3, `after ${weeks} weeks`);
+      assert.ok(all.every((x) => x.task.desc.startsWith('calc hw ')));
     }
   });
 
-  test('a shared hashtag groups tasks in a real log, not only in a pair on its own', { todo: 'BUG: a hashtag weighs a fixed 3 while plain words grow with the log; in a 40-task log "#thesis glossary" scores 0.307 against every earlier "#thesis ..." task (0.645 without a log)' }, () => {
+  test('weights stay put as the log grows: a one-off word is capped, a verb stays light, a tag stays heavy', () => {
+    const topicScores = [];
+    const tagScores = [];
+    for (const size of [10, 100, 1000, 5000]) {
+      const { list, add } = log();
+      for (let i = 0; i < size; i++) add(madeUp(i), 30 + i / 100);
+      add('calc hw limits', 9);
+      add('study bio', 8);
+      add('#thesis outline', 7);
+      const topic = similarTo('calc hw residues', list);
+      assert.deepEqual(descs(topic), ['calc hw limits'], `${size} other tasks`);
+      const tag = similarTo('#thesis glossary', list);
+      assert.deepEqual(descs(tag), ['#thesis outline'], `${size} other tasks`);
+      // However rare "study" is in this log, it does not carry a match by itself.
+      assert.deepEqual(similarTo('study chem', list), [], `${size} other tasks`);
+      topicScores.push(topic[0].score);
+      tagScores.push(tag[0].score);
+    }
+    // Every word here is already at the cap in the smallest log, so the score does not move.
+    assert.equal(new Set(topicScores).size, 1, topicScores.join(', '));
+    assert.equal(new Set(tagScores).size, 1, tagScores.join(', '));
+  });
+
+  test('a shared hashtag groups tasks in a real log, not only in a pair on its own', () => {
     const parts = ['outline', 'intro', 'methods', 'figures'];
     const { list, add } = log();
     for (let w = 4; w >= 1; w--) {
@@ -619,19 +983,54 @@ describe('similarTo()', () => {
     assert.notEqual(unlikeKey('do it', '42'), unlikeKey('do it', '43'));
   });
 
-  // ------------------------------------------------------------ known bugs
+  test('unlikeKey is null when the two descriptions reduce to the same stems', () => {
+    const same = [
+      ['calc hw', 'calc hw'], ['calc hw', 'Calculus homework 3'], ['calc hw', 'hw, calc!'], ['hw #3', 'hw #4'], ['CS 101 hw', 'cs101 homework'],
+      ['math hw', 'mathematics homework'], ['work out', 'workout'], ['📚 study', 'study'], ['📚', '📚'], ['do it', 'Do it!'], ['!!!', ' !!! '],
+      ['', ''], [null, undefined],
+    ];
+    for (const [a, b] of same) assert.equal(unlikeKey(a, b), null, `${JSON.stringify(a)} / ${JSON.stringify(b)}`);
+    // Anything that can be told apart has a key, the same whichever way round.
+    const apart = [['CS 101 hw', 'CS 201 hw'], ['calc hw', 'calc hw review'], ['calclus hw', 'calculus hw'], ['42', '43'], ['!!!', '?'], ['📚', '🧺'], ['', 'essay']];
+    for (const [a, b] of apart) {
+      assert.equal(typeof unlikeKey(a, b), 'string', `${JSON.stringify(a)} / ${JSON.stringify(b)}`);
+      assert.equal(unlikeKey(a, b), unlikeKey(b, a));
+    }
+  });
 
-  test('one task containing "constructor" does not break every later lookup', { todo: 'BUG: TypeError "tok.startsWith is not a function" from weight() for every query once such a task is in the log' }, () => {
+  test('unlike: a task is never cut off from tasks with its own stems', () => {
+    const { list, add } = log();
+    add('calc hw', 15);
+    add('Calculus homework 3', 14);
+    add('calc hw review', 8);
+    const everything = ['Calculus homework 3', 'calc hw', 'calc hw review'];
+    assert.deepEqual(descs(similarTo('calc hw', list)), everything);
+    // unlikeKey gives null for such a pair, and a set holding null changes nothing.
+    assert.deepEqual(descs(similarTo('calc hw', list, { unlike: new Set([unlikeKey('calc hw', 'Calculus homework 3')]) })), everything);
+    // Nor does a same-stems pair saved by an earlier version of unlikeKey.
+    assert.deepEqual(descs(similarTo('calc hw', list, { unlike: new Set(['calculus homework|calculus homework']) })), everything);
+    // A real pair in the same set still applies.
+    const unlike = new Set(['calculus homework|calculus homework', unlikeKey('calc hw', 'calc hw review')]);
+    assert.deepEqual(descs(similarTo('calc hw', list, { unlike })), ['Calculus homework 3', 'calc hw']);
+  });
+
+  // ------------------------------------- once defects, now ordinary behaviour
+
+  test('one task containing "constructor" does not break every later lookup', () => {
     const { list, add } = log();
     add('calc hw', 3);
     add('write copy constructor', 2);
     add('calc hw', 1);
     assert.deepEqual(descs(similarTo('calc hw', list)), ['calc hw', 'calc hw']);
     assert.deepEqual(descs(similarTo('read email', list)), []);
-    assert.deepEqual(descs(similarTo('constructor for Stack class', list)), ['write copy constructor']);
+    // The word is found like any other word.
+    assert.deepEqual(descs(similarTo('constructor', list)), ['write copy constructor']);
+    assert.deepEqual(descs(similarTo('copy constructors', list)), ['write copy constructor']);
+    // One shared word of three on each side is not the same kind of task, whatever the word.
+    assert.deepEqual(descs(similarTo('constructor for Stack class', list)), []);
   });
 
-  test('"Lab #3" is compared with earlier labs, not with other things numbered 3', { todo: 'BUG: similarTo("Lab #3") returns "Reading #3" (0.611) and "Quiz #3" (0.526) and neither "Lab #1" nor "Lab #2"' }, () => {
+  test('"Lab #3" is compared with earlier labs, not with other things numbered 3', () => {
     const { list, add } = log();
     add('Lab #1', 14);
     add('Lab #2', 7);
@@ -640,14 +1039,14 @@ describe('similarTo()', () => {
     assert.deepEqual(descs(similarTo('Lab #3', list)), ['Lab #2', 'Lab #1']);
   });
 
-  test('"hw #3" finds "hw #1" and "hw #2"', { todo: 'BUG: returns nothing; the same log typed as "hw 1", "hw 2" matches at 1' }, () => {
+  test('"hw #3" finds "hw #1" and "hw #2"', () => {
     const { list, add } = log();
     add('hw #1', 14);
     add('hw #2', 7);
     assert.deepEqual(descs(similarTo('hw #3', list)), ['hw #2', 'hw #1']);
   });
 
-  test('two courses in one department are kept apart', { todo: 'BUG: "CS 101 hw" returns every "CS 201 hw" at score 1; "ECON101 reading" returns "ECON102 reading" at 0.77' }, () => {
+  test('two courses in one department are kept apart', () => {
     const { list, add } = log();
     for (let w = 6; w >= 1; w--) {
       add('CS 101 hw', w * 7, 40 * MIN);
@@ -658,9 +1057,13 @@ describe('similarTo()', () => {
     }
     assert.ok(!descs(similarTo('CS 101 hw', list)).includes('CS 201 hw'));
     assert.ok(!descs(similarTo('ECON101 reading', list)).includes('ECON102 reading'));
+    // Each finds all six of its own, and only those.
+    assert.deepEqual(descs(similarTo('CS 101 hw', list)), Array(6).fill('CS 101 hw'));
+    assert.deepEqual(descs(similarTo('cs201 homework 7', list)), Array(6).fill('CS 201 hw'));
+    assert.deepEqual(descs(similarTo('ECON101 reading', list)), Array(6).fill('ECON101 reading'));
   });
 
-  test('a course code typed with a space finds the same code typed without', { todo: 'BUG: "econ 101 reading" finds no "ECON101 reading" at all' }, () => {
+  test('a course code typed with a space finds the same code typed without', () => {
     const { list, add } = log();
     for (let w = 6; w >= 1; w--) {
       add('ECON101 reading', w * 7);
@@ -670,7 +1073,7 @@ describe('similarTo()', () => {
     assert.equal(similarTo('econ 101 reading', list).filter((x) => x.task.desc === 'ECON101 reading').length, 6);
   });
 
-  test('a verb used once before does not make two subjects similar', { todo: 'BUG: after 4 weeks (29 tasks) "study chem" returns "study bio" at 0.352: the rare-word boost outgrows the 0.5 discount on generic verbs' }, () => {
+  test('a verb used once before does not make two subjects similar', () => {
     const { list, add } = log();
     for (let w = 4; w >= 1; w--) {
       for (const d of ['bio hw', 'bio lab report', 'chem hw', 'chem lab report', 'calc pset', 'laundry', 'email prof']) add(d, w * 7);
@@ -679,7 +1082,7 @@ describe('similarTo()', () => {
     assert.ok(!descs(similarTo('study chem', list)).includes('study bio'));
   });
 
-  test('"read email" is not compared with "read bio"', { todo: 'BUG: in a 17-task log "read email" returns "read bio" at 0.35, the pairing the file header says must not happen' }, () => {
+  test('"read email" is not compared with "read bio"', () => {
     const { list, add } = log();
     for (let w = 2; w >= 1; w--) {
       for (const d of ['bio hw', 'bio notes', 'bio lab report', 'email prof', 'answer emails', 'email TA', 'calc pset', 'laundry']) add(d, w * 7);
@@ -688,7 +1091,7 @@ describe('similarTo()', () => {
     assert.ok(!descs(similarTo('read email', list)).includes('read bio'));
   });
 
-  test('"Not the same kind" on two tasks with the same stems keeps each task\'s own history', { todo: 'BUG: unlikeKey("CS 101 hw", "CS 201 hw") is "cs homework|cs homework"; with it set, "CS 101 hw" finds nothing, not even earlier "CS 101 hw"' }, () => {
+  test('"Not the same kind" on two courses keeps each course\'s own history', () => {
     const { list, add } = log();
     add('CS 101 hw', 15);
     add('CS 201 hw', 14);
@@ -696,9 +1099,10 @@ describe('similarTo()', () => {
     add('CS 201 hw', 7);
     const unlike = new Set([unlikeKey('CS 101 hw', 'CS 201 hw')]);
     assert.deepEqual(descs(similarTo('CS 101 hw', list, { unlike })), ['CS 101 hw', 'CS 101 hw']);
+    assert.deepEqual(descs(similarTo('CS 201 hw', list, { unlike })), ['CS 201 hw', 'CS 201 hw']);
   });
 
-  test('a description in another script, or only an emoji, finds its own earlier runs', { todo: 'BUG: similarTo() returns [] whenever the description has no a-z or 0-9' }, () => {
+  test('a description in another script, or only an emoji, finds its own earlier runs', () => {
     const { list, add } = log();
     add('数学の宿題', 8);
     add('数学の宿題', 1);
@@ -707,15 +1111,50 @@ describe('similarTo()', () => {
     assert.equal(similarTo('数学の宿題', list).length, 2);
     assert.equal(similarTo('Домашка по матану', list).length, 1);
     assert.equal(similarTo('🧺', list).length, 1);
+    assert.deepEqual(similarTo('📚', list), []);
+    assert.deepEqual(similarTo('英語の宿題', list), []);
   });
 
-  test('in the first days, homework for another subject is not offered as the comparison', { todo: 'BUG: with a 4-task log, "chem hw" returns "bio hw" at 0.358' }, () => {
+  test('in the first days, homework for another subject is not offered as the comparison', () => {
     const { list, add } = log();
     add('bio hw', 3, 120 * MIN);
     add('laundry', 2);
     add('groceries', 1);
     add('read email', 1);
     assert.deepEqual(similarTo('chem hw', list), []);
+  });
+
+  // ------------------------------------------------------------ known bugs
+
+  test('a routine semester: no weekly task is compared with a different weekly task', () => {
+    const list = semester();
+    const crossed = [];
+    for (const kind of new Set(list.map((t) => t.desc))) {
+      const others = new Map();
+      for (const x of similarTo(kind, list, { limit: list.length })) if (x.task.desc !== kind && !others.has(x.task.desc)) others.set(x.task.desc, x.score);
+      for (const [desc, score] of others) crossed.push(`${kind} -> ${desc} (${score})`);
+    }
+    assert.deepEqual(crossed, []);
+  });
+
+  test('a log that holds nothing but one routine task with a changing topic', () => {
+    const topics = ['limits', 'derivatives', 'integrals', 'implicit', 'optimization', 'series', 'taylor', 'polar'];
+    for (const runs of [1, 2, 3, 4, 6, 8]) {
+      const { list, add } = log();
+      for (let i = 0; i < runs; i++) add(`calc hw ${topics[i]}`, 2 * (runs - i));
+      assert.equal(similarTo('calc hw residues', list).length, runs, `after ${runs} runs`);
+    }
+  });
+
+  test('a shared hashtag still groups tasks that each have a few other words', () => {
+    const thesis = ['#thesis fix figure captions', '#thesis rewrite related work', '#thesis methods section draft', '#thesis lit review notes'];
+    const { list, add } = log();
+    for (let w = 4; w >= 1; w--) {
+      add(thesis[4 - w], w * 7);
+      for (const d of ['calc hw', 'bio lab report', 'read chem chapter', 'email prof', 'laundry', 'english essay', 'groceries', 'chem hw', 'clean room']) add(d, w * 7 - 3);
+    }
+    assert.deepEqual(notMatching(thesis.map((d) => ['#thesis proofread abstract', d])), []);
+    assert.deepEqual(descs(similarTo('#thesis proofread abstract', list)).sort(), [...thesis].sort());
   });
 });
 
@@ -761,6 +1200,23 @@ describe('suggestions()', () => {
     assert.deepEqual(list[1].steps.map((x) => x.name), ['Outline', 'Draft', 'Edit']);
   });
 
+  test('steps and lastId come from the same run: the most recent of that kind, wherever it is in the list', () => {
+    const old = { id: 'old', desc: 'lab report', end: NOW - 8 * DAY, ms: 50 * MIN, steps: [{ name: 'Figures', ms: 10 * MIN }, { name: 'Text', ms: 30 * MIN }, { name: 'Proofread', ms: 10 * MIN }] };
+    const latest = { id: 'latest', desc: 'Lab report 2', end: NOW - DAY, ms: 20 * MIN, steps: [{ name: 'Draft', ms: 20 * MIN }, { name: 'Check', ms: null, skip: 1 }] };
+    for (const list of [[old, latest], [latest, old]]) {
+      const out = suggestions('lab', list, 6, NOW);
+      assert.equal(out.length, 1);
+      assert.equal(out[0].desc, 'Lab report 2');
+      assert.equal(out[0].count, 2);
+      assert.equal(out[0].lastId, 'latest');
+      assert.equal(out[0].lastEnd, latest.end);
+      assert.deepEqual(out[0].steps, ['Draft', 'Check']);
+    }
+    // The names are a new list, not the task's own step records.
+    assert.equal(latest.steps.length, 2);
+    assert.equal(typeof latest.steps[0], 'object');
+  });
+
   test('median of an even count is the mean of the middle two; one record is its own median', () => {
     const { list, add } = log();
     add('calc hw', 4, 10 * MIN);
@@ -793,6 +1249,21 @@ describe('suggestions()', () => {
     add('gym', 2);
     add('calc hw', 9);
     assert.deepEqual(suggestions('', list, 6, NOW).map((x) => x.desc), ['gym', 'calc hw', 'laundry']);
+  });
+
+  test('each use counts 0.9 to the power of its age in days', () => {
+    const list = [];
+    const use = (desc, times, daysAgo) => {
+      for (let i = 0; i < times; i++) list.push({ id: `${desc}-${i}`, desc, end: NOW - daysAgo * DAY, ms: MIN });
+    };
+    use('ten last month', 10, 30); // 10 x 0.9^30 = 0.42
+    use('three last week', 3, 7); // 3 x 0.9^7 = 1.43
+    use('once today', 1, 0); // 1
+    use('twice yesterday', 2, 1); // 2 x 0.9 = 1.8
+    const out = suggestions('', list, 6, NOW);
+    assert.deepEqual(out.map((x) => x.desc), ['twice yesterday', 'three last week', 'once today', 'ten last month']);
+    // The count is still the plain number of uses.
+    assert.deepEqual(out.map((x) => x.count), [2, 3, 1, 10]);
   });
 
   test('recency is measured across a year boundary', () => {
@@ -882,6 +1353,19 @@ describe('suggestions()', () => {
     assert.deepEqual(out.map((x) => [x.desc, x.count]), [['Do it!', 2], ['42', 1]]);
   });
 
+  test('emoji beside words do not split a group; a task of only emoji, or only punctuation, is its own', () => {
+    const { list, add } = log();
+    add('study bio', 5);
+    add('📚 study bio', 4);
+    add('🧺', 3);
+    add('🧺', 2);
+    add('!!!', 1);
+    const out = suggestions('', list, 6, NOW);
+    assert.deepEqual(out.map((x) => [x.desc, x.count]), [['🧺', 2], ['📚 study bio', 2], ['!!!', 1]]);
+    assert.deepEqual(suggestions('st', list, 6, NOW).map((x) => x.desc), ['📚 study bio']);
+    assert.deepEqual(suggestions('📚', list, 6, NOW).map((x) => x.desc), ['📚 study bio']);
+  });
+
   test('does not change the list, and the order of the list does not matter', () => {
     const { list, add } = log();
     add('calc hw', 1, 20 * MIN);
@@ -908,16 +1392,18 @@ describe('suggestions()', () => {
     assert.ok(ms < 2000, `took ${ms.toFixed(0)} ms`);
   });
 
-  // ------------------------------------------------------------ known bugs
+  // ------------------------------------- once defects, now ordinary behaviour
 
-  test('typing does not throw when the log holds a task with "constructor" in it', { todo: 'BUG: TypeError "t.startsWith is not a function" for any prefix that task does not match' }, () => {
+  test('typing does not throw when the log holds a task with "constructor" in it', () => {
     const { list, add } = log();
     add('calc hw', 2);
     add('write copy constructor', 1);
     assert.deepEqual(suggestions('ca', list, 4, NOW).map((x) => x.desc), ['calc hw']);
+    assert.deepEqual(suggestions('con', list, 4, NOW).map((x) => x.desc), ['write copy constructor']);
+    assert.deepEqual(suggestions('', list, 4, NOW).map((x) => x.desc), ['write copy constructor', 'calc hw']);
   });
 
-  test('a suggestion stays while a two-word name is being typed', { todo: 'BUG: "Lab report 3" is offered for "lab" and "lab report" but not for "lab r" .. "lab repor"; the same for "problem s", "study g", "flash c", "to d"' }, () => {
+  test('a suggestion stays while a two-word name is being typed', () => {
     const { list, add } = log();
     add('Lab report 3', 3);
     add('Calc problem set 5', 2);
@@ -930,9 +1416,30 @@ describe('suggestions()', () => {
     assert.deepEqual(got('report'), ['Lab report 3']);
     assert.deepEqual(got('set'), ['Calc problem set 5']);
     assert.deepEqual(got('guide'), ['study guide bio']);
+    // So does the name typed as one word, or by its abbreviation.
+    assert.deepEqual(got('labreport'), ['Lab report 3']);
+    assert.deepEqual(got('pset'), ['Calc problem set 5']);
+    assert.deepEqual(got('ps calc'), ['Calc problem set 5']);
   });
 
-  test('an abbreviation finds a task last typed in full, and a longer prefix does not lose it', { todo: 'BUG: "hw" finds nothing when the latest wording is "Homework calc" (typed "hw calc" twice before); "stat" finds "Statistics reading" but "stats" does not' }, () => {
+  test('every prefix of a description, typed letter by letter, keeps offering it', () => {
+    const typed = [
+      'Lab report 3', 'Calc problem set 5', 'study guide bio', 'hw calc', '#thesis ch 2', 'CS 101 hw', 'work out', 'to-do list', 'read 100 pages',
+      "prof's e-mail", 'Résumé + cover letter', '📚 study 4 midterm 😭', '数学の宿題', 'Домашка по матану', 'calc hw #3', 'p-set 3', 'ＣＳ１０１ hw',
+    ];
+    for (const desc of typed) {
+      const list = [{ id: 'a', desc, end: NOW - DAY, ms: MIN }, { id: 'b', desc: 'zzz', end: NOW - 2 * DAY, ms: MIN }];
+      const chars = [...desc];
+      for (let i = 1; i < chars.length; i++) {
+        const prefix = chars.slice(0, i).join('');
+        // Until a letter or digit has been typed there is nothing to filter on.
+        if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(prefix)) continue;
+        assert.deepEqual(suggestions(prefix, list, 6, NOW).map((x) => x.desc), [desc], `typed ${JSON.stringify(prefix)}`);
+      }
+    }
+  });
+
+  test('an abbreviation finds a task last typed in full, and a longer prefix does not lose it', () => {
     const { list, add } = log();
     add('hw calc', 9);
     add('hw calc', 5);
@@ -942,9 +1449,12 @@ describe('suggestions()', () => {
     assert.deepEqual(got('hw'), ['Homework calc']);
     assert.deepEqual(got('stat'), ['Statistics reading']);
     assert.deepEqual(got('stats'), ['Statistics reading']);
+    assert.deepEqual(got('statistics'), ['Statistics reading']);
+    assert.deepEqual(got('homework c'), ['Homework calc']);
+    assert.deepEqual(got('calculus hw'), ['Homework calc']);
   });
 
-  test('tasks numbered with "#" are one suggestion, as they are when numbered without it', { todo: 'BUG: "Problem set #1" .. "#8" give eight suggestions with count 1; "Problem set 1" .. "8" give one with count 8' }, () => {
+  test('tasks numbered with "#" are one suggestion, as they are when numbered without it', () => {
     const plain = [];
     const hashed = [];
     for (let i = 1; i <= 8; i++) {
@@ -955,7 +1465,7 @@ describe('suggestions()', () => {
     assert.deepEqual(suggestions('', hashed, 6, NOW).map((x) => [x.desc, x.count]), [['Problem set #8', 8]]);
   });
 
-  test('two courses in one department are two suggestions', { todo: 'BUG: "CS 101 hw" (40 min) and "CS 201 hw" (3 h) are one suggestion, "CS 201 hw" count 2, median 1 h 50' }, () => {
+  test('two courses in one department are two suggestions', () => {
     const list = [
       { id: 'a', desc: 'CS 101 hw', end: NOW - 2 * DAY, ms: 40 * MIN },
       { id: 'b', desc: 'CS 201 hw', end: NOW - DAY, ms: 180 * MIN },
@@ -963,7 +1473,7 @@ describe('suggestions()', () => {
     assert.deepEqual(suggestions('', list, 6, NOW).map((x) => [x.desc, x.count, x.medianMs]), [['CS 201 hw', 1, 180 * MIN], ['CS 101 hw', 1, 40 * MIN]]);
   });
 
-  test('"most-used recent": this week\'s tasks are offered ahead of last term\'s', { todo: 'BUG: counts never age. A month after term ends all four chips are last term\'s tasks; a task done 3 times this week ranks fifth' }, () => {
+  test('"most-used recent": this week\'s tasks are offered ahead of last term\'s', () => {
     const { list, add } = log();
     // Last term: 15 weeks that ended 38 days ago.
     for (let w = 0; w < 15; w++) {
@@ -983,14 +1493,39 @@ describe('suggestions()', () => {
     const top4 = suggestions('', list, 4, NOW).map((x) => x.desc);
     assert.ok(top4.includes('physics pset'), `top four: ${top4.join(', ')}`);
     assert.ok(top4.includes('stats reading'), `top four: ${top4.join(', ')}`);
+    assert.deepEqual(top4.slice(0, 2), ['physics pset', 'stats reading']);
+    // Last term's tasks are still there, with their full counts, behind this term's.
+    assert.equal(suggestions('', list, 6, NOW).find((x) => x.desc === 'calc hw').count, 45);
   });
 
-  test('tasks written in another script are offered, and such a prefix filters', { todo: 'BUG: tasks with no a-z or 0-9 are skipped entirely; a prefix like "数" is treated as empty and returns everything' }, () => {
+  test('tasks written in another script are offered, and such a prefix filters', () => {
     const { list, add } = log();
     add('数学の宿題', 2);
     add('数学の宿題', 1);
     add('calc hw', 1);
+    add('Домашка по матану', 3);
     assert.ok(suggestions('', list, 6, NOW).some((x) => x.desc === '数学の宿題' && x.count === 2));
     assert.deepEqual(suggestions('数', list, 6, NOW).map((x) => x.desc), ['数学の宿題']);
+    assert.deepEqual(suggestions('дом', list, 6, NOW).map((x) => x.desc), ['Домашка по матану']);
+    assert.deepEqual(suggestions('МАТ', list, 6, NOW).map((x) => x.desc), ['Домашка по матану']);
+  });
+
+  // ------------------------------------------------------------ known bugs
+
+  test('a suggestion found by a prefix and by the finished word is found by everything typed in between', () => {
+    const { list, add } = log();
+    add('pset 4 physics', 3);
+    add('write essay', 2);
+    add('clean room', 1);
+    const typing = [
+      ['pset 4 physics', ['problem', 'problem s', 'problem se', 'problem set']],
+      ['write essay', ['writ', 'writi', 'writin', 'writing', 'writing e']],
+      ['clean room', ['clean', 'cleani', 'cleanin', 'cleaning', 'cleaning r']],
+    ];
+    const lost = [];
+    for (const [desc, prefixes] of typing) {
+      for (const p of prefixes) if (!suggestions(p, list, 6, NOW).some((x) => x.desc === desc)) lost.push(p);
+    }
+    assert.deepEqual(lost, []);
   });
 });
