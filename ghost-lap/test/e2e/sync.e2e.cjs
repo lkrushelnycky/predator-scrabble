@@ -25,15 +25,18 @@
 // { optimistic: true } the mock also does what the capability's contract
 // describes for a page's own writes: they show up at once in its listeners
 // (hasPendingWrites: true) and are taken back if the store refuses them.
-// Only check 7i uses that mode, and says so.
+// Only check 7i uses that mode.
 //
 // OUTPUT. One line per check:
 //   PASS   the behaviour is right
 //   FAIL   a required behaviour is wrong (the script exits 1)
-//   BUG    a known defect in the code, reproduced here. These do not fail
-//          the script; each line says what is wrong. When one starts passing
-//          it prints FIXED and should be promoted to a required check. A
-//          probe that cannot run at all prints SKIP.
+//   BUG    a known defect in the code, reproduced here (written with bug()
+//          instead of check()). These do not fail the script; each line says
+//          what is wrong and, in brackets, what was seen. When one starts
+//          passing it prints FIXED: change its bug( to check( and drop the
+//          description. A probe that cannot run at all prints SKIP.
+//
+// ONLY=7h,9d node test/e2e/sync.e2e.cjs runs just those checks.
 
 const { chromium } = require('playwright');
 const http = require('http');
@@ -354,7 +357,8 @@ function installMock(cfg) {
     save(req) {
       mock.saved.push({ filename: req.filename, data: String(req.data) });
       return new Promise((resolve, reject) => {
-        setTimeout(() => (cfg.downloads === 'declined' ? reject({ code: 'declined', message: 'mock: declined' }) : resolve({ status: 'saved' })), 5);
+        // cfg.downloads is 'saved', or the error code the save ends with.
+        setTimeout(() => (cfg.downloads === 'saved' ? resolve({ status: 'saved' }) : reject({ code: cfg.downloads, message: `mock: ${cfg.downloads}` })), 5);
       });
     },
   });
@@ -475,6 +479,23 @@ async function open(ctx, cfg, { clock = false } = {}) {
   await page.goto(BASE);
   await page.waitForFunction(() => window.ghostLap);
   return page;
+}
+
+/**
+ * A plain page (no account) whose local copy holds `value` when the app
+ * starts. Writing the key from a running page does not work: the page saves
+ * its own state over it as it unloads.
+ */
+async function openWithStoredCopy(value) {
+  const ctx = await newContext();
+  await ctx.addInitScript((value) => {
+    if (!window.sessionStorage.getItem('planted')) {
+      window.localStorage.setItem('ghost-lap:v1:data', value);
+      window.sessionStorage.setItem('planted', '1');
+    }
+  }, value);
+  const page = await open(ctx, null);
+  return { ctx, page };
 }
 
 const until = (page, fn, arg, timeout = 8000) => page.waitForFunction(fn, arg, { timeout });
@@ -606,19 +627,24 @@ async function localOnly() {
   });
 
   await check('1c. no account: a damaged local copy does not stop the page from starting', async () => {
-    const ctx = await newContext();
-    const page = await open(ctx, null);
-    await page.evaluate(() => window.localStorage.setItem('ghost-lap:v1:data', '{"app":"ghost-lap","docs":{"log-w1":{"items":[{"id":7},null,"x"]},"meta":{"habits":"no","flags":[1]},"active":{"task":{"id":3},"taskU":"x"}'));
-    await page.reload();
-    await page.waitForFunction(() => window.ghostLap);
-    await page.evaluate(() => window.localStorage.setItem('ghost-lap:v1:data', JSON.stringify({ app: 'ghost-lap', docs: { 'log-w1': { items: [{ id: 7 }, null, 'x'] }, meta: { habits: 'no', flags: [1] }, active: { task: { id: 3 }, taskU: 'x' }, 'checks-2026-11': 5 } })));
-    await page.reload();
-    await page.waitForFunction(() => window.ghostLap);
-    const id = await addTask(page, 'After the damage');
-    ok(await hasRec(page, id), 'a task can be saved after a damaged copy was read');
-    ok(await page.locator('#task-desc').count(), 'the start screen is drawn');
-    same(page.errors, [], 'console errors');
-    await ctx.close();
+    const copies = [
+      '{"app":"ghost-lap","docs":{"log-w1":{"items":[{"id":7},null,"x"]},"meta":{"habits":"no","fl', // cut off mid-write
+      JSON.stringify({ app: 'ghost-lap', docs: { 'log-w1': { items: [{ id: 7 }, null, 'x', { id: 't', kind: 'task', start: 'x' }] }, meta: { habits: 'no', flags: [1], settings: 5, plan: 'x', planU: 'y' }, active: { task: { id: 3 }, taskU: 'x', focus: 'f', focusU: 9e15 }, 'checks-2026-11': 5, '../x': {} } }),
+      'null',
+      '[]',
+      '"ghost-lap"',
+    ];
+    for (const copy of copies) {
+      const { ctx, page } = await openWithStoredCopy(copy);
+      ok(await page.locator('#task-desc').count(), `the start screen is drawn with the stored copy ${copy.slice(0, 40)}`);
+      const id = await addTask(page, 'After the damage');
+      await wait(400);
+      await page.reload();
+      await page.waitForFunction(() => window.ghostLap);
+      ok(await hasRec(page, id), 'a task saved after the damaged copy was read is there after a reload');
+      same(page.errors, [], 'console errors');
+      await ctx.close();
+    }
   });
 
   await check('1d. no account: two tabs of one browser stay in step (a timer started in one is stopped in the other)', async () => {
@@ -1048,23 +1074,35 @@ async function ownerWindow() {
   });
 
   await bug(
-    '6f. after sign-out, the last signed-in person\'s data must not be drawn for whoever opens the page',
-    'persist.js adoptLocal(null): when the viewer cannot be identified (signed out, or user.id() is null) the copy of the person who used the browser last is loaded and drawn, against the rule at the top of the file ("One person\'s copy is never drawn for ... another"). The status then reads "Saved in this browser on this device only" with no word that the account copy is off because nobody is signed in',
+    '6f. after sign-out, the last signed-in person\'s data must not be drawn for, or changed by, whoever opens the page',
+    'persist.js adoptLocal(null): when the viewer cannot be identified (signed out, or user.id() is null) the copy of the person who used the browser last is loaded, drawn and saved to, against the rule at the top of the file ("One person\'s copy is never drawn for ... another"). The status reads "Saved in this browser on this device only" with no word that nobody is signed in. Whatever the unidentified visitor does goes into that person\'s copy and is uploaded the next time they sign in here, "Erase everything" included',
     async () => {
       const ctx = await newContext();
       const alice = await open(ctx, { device: 'shared', uid: ALICE });
       await addHabit(alice, "Alice's habit");
-      await addTask(alice, "Alice's private task");
+      const t = await addTask(alice, "Alice's private task");
       await saved(alice);
       await wait(400);
       await alice.close();
+      // Alice has signed out. Somebody opens the page.
       const visitor = await open(ctx, { device: 'shared', signedOut: true });
       await until(visitor, () => !window.ghostLap.store.loading && window.ghostLap.store.status.state !== 'starting', null, 12000);
       await wait(300);
-      const text = await visitor.locator('body').innerText();
+      const shown = /Alice's habit/.test(await visitor.locator('body').innerText());
       const st = await status(visitor);
+      await visitor.evaluate(() => window.ghostLap.actions.eraseAll());
+      await wait(500);
+      await visitor.close();
+      // Alice signs in again on this browser.
+      const back = await open(ctx, { device: 'shared', uid: ALICE });
+      await saved(back);
+      await wait(1500);
+      const kept = (await serverItems(back, ALICE)).some((r) => r.id === t);
       await ctx.close();
-      ok(!/Alice's habit/.test(text), `a signed-out visitor is shown Alice's habit and tasks; status ${JSON.stringify(st)}`);
+      const problems = [];
+      if (shown) problems.push(`a signed-out visitor is shown Alice's habit and tasks (status ${JSON.stringify(st)})`);
+      if (!kept) problems.push("the visitor's \"Erase everything\" emptied Alice's account store when she signed in again");
+      ok(problems.length === 0, problems.join('; '));
     },
   );
 }
@@ -1455,7 +1493,10 @@ async function staleDevice() {
       await laptop.close();
       // The phone wakes. Writes go through at once; its listener needs 4 s to
       // catch up. Within the first second the person finishes a short task.
-      await phone.evaluate(() => window.__mock.setDown(false, 4000));
+      await phone.evaluate(() => {
+        window.__mock.setDown(false, 4000);
+        window.dispatchEvent(new Event('online'));
+      });
       const onPhone = await addTask(phone, 'Done on the phone', 5, 0);
       await wait(6500);
       const items = await serverItems(phone, ALICE);
@@ -1467,6 +1508,77 @@ async function staleDevice() {
       if (!active.focus) lost.push('the focus run still running on the laptop');
       ok(items.some((r) => r.id === onPhone), "precondition: the phone's task reached the account store");
       ok(lost.length === 0, `gone from the account store: ${lost.join(' and ')}; the phone shows ${s.tasks.length} of 3 tasks and ${s.active.focus ? 'the' : 'no'} running focus timer`);
+    },
+  );
+
+  await bug(
+    '9e. account mode, browser storage blocked: an ordinary change that reaches the account must not raise "Saving problem"',
+    'persist.js refreshStatus(): with no usable local storage (the usual case for a framed page when the browser blocks third-party storage) every change is "unsent" for the moment its write is in flight, so the status goes to "problem" and the red "Saving problem" chip flashes in the header on every tap, although the write succeeds a moment later',
+    async () => {
+      const ctx = await newContext();
+      const page = await open(ctx, { device: 'dA', uid: ALICE, lsFail: true, latency: 150 });
+      await until(page, () => window.ghostLap.store.status.state === 'saved');
+      await page.evaluate(() => {
+        const log = (window.__statusLog = []);
+        let last = null;
+        setInterval(() => {
+          const st = window.ghostLap.store.status;
+          if (st !== last) {
+            last = st;
+            log.push(`${st.mode}/${st.state}`);
+          }
+        }, 2);
+      });
+      await page.click('#focus-start');
+      await wait(1200);
+      await addHabit(page, 'Gym');
+      await wait(1200);
+      const log = await page.evaluate(() => window.__statusLog);
+      const stored = (await serverDocs(page, ALICE)).active;
+      await ctx.close();
+      ok(stored && stored.focus, 'precondition: the change reached the account store');
+      ok(!log.includes('account/problem'), `status during two ordinary changes that both reached the account: ${log.join(' -> ')}`);
+    },
+  );
+
+  await bug(
+    '9f. signed in: the check made on opening (should targets be eased?) must look at the person\'s data',
+    'ui/app.jsx runs dipChange() once, when the app is first drawn. Inside the viewer the signed-in person\'s copy is now loaded only after claude.use() and user.id() answer (persist.js: loading), so that one check sees an empty state and the "dip:on" flag is not set on opening; it is set only after the first finished timer or habit tick. The same page opened outside the viewer sets it on opening',
+    async () => {
+      // Six ordinary weeks, then a week with one active day and no habit ticks.
+      const thin = () => {
+        const { store, actions } = window.ghostLap;
+        actions.loadDemo();
+        const st = store.state;
+        const now = Date.now();
+        const DAY = 86_400_000;
+        for (const [id, r] of st.log) {
+          const age = now - r.end;
+          if (!r.del && age > 1.6 * DAY && age < 7.5 * DAY) st.log.set(id, { id, kind: r.kind, start: r.start, u: r.u + 1, del: 1 });
+        }
+        for (const [id, c] of st.checks) if (now - (c.at || c.u) < 7.5 * DAY) st.checks.set(id, { ...c, v: 0, u: c.u + 1 });
+        st.rev++;
+        store.commit(Object.keys(store.backup().docs));
+      };
+      const flagAfterReopening = async (cfg) => {
+        const ctx = await newContext();
+        let page = await open(ctx, cfg);
+        if (cfg.uid) await saved(page);
+        await page.evaluate(thin);
+        await wait(cfg.uid ? 2500 : 600);
+        await page.close({ runBeforeUnload: true });
+        page = await open(ctx, cfg);
+        await until(page, () => !window.ghostLap.store.loading && window.ghostLap.store.status.state === 'saved', null, 10000);
+        await wait(1500);
+        const on = await page.evaluate(() => Boolean(window.ghostLap.store.state.flags['dip:on']));
+        await ctx.close();
+        return on;
+      };
+      const outside = await flagAfterReopening({ device: 'd', uid: null });
+      // The host takes 400 ms to hand over the capabilities.
+      const inside = await flagAfterReopening({ device: 'd', uid: ALICE, useDelay: 400 });
+      ok(outside, 'precondition: with this history the flag is set on opening the standalone page');
+      ok(inside, 'opened signed in with the same history, "dip:on" is not set: the check ran before the data was loaded');
     },
   );
 }
@@ -1641,6 +1753,47 @@ async function backups() {
       await ctx2.close();
       ok(marked && before.length === 1, 'precondition: one separation was stored and exported');
       same(after, before, 'separations after import');
+    },
+  );
+
+  await bug(
+    '8g. one malformed entry in a backup file, the local copy or the account store must not stop the app from drawing',
+    'model.js validLog(), validTimer() and validHabit() check only a few top-level fields, so an entry whose inner list holds a null (steps of a task or of the running timer, sched of a habit) is taken in, saved and sent to the account. The screens then throw on it and, with no error boundary, the page stays empty on every load on every device that receives it. The comment above the validators says an unusable record is ignored "so that one bad entry cannot break saving"',
+    async () => {
+      const now = Date.now();
+      const week = (r) => `log-w${Math.floor((r.start + 3 * 86_400_000) / (7 * 86_400_000))}`;
+      const done = { id: 't_bad', kind: 'task', desc: 'PCR setup', start: now - 90 * MIN, end: now - 60 * MIN, ms: 30 * MIN, pausedMs: 0, target: null, u: now - 60 * MIN, steps: [null, { name: 'Label tubes', ms: 60_000 }] };
+      const cases = {
+        'a finished task whose steps hold a null': { [week(done)]: { v: 1, items: [done] } },
+        'a running task whose steps hold a null': { active: { v: 1, task: { id: 't_run', desc: 'PCR setup', start: now - 10 * MIN, pausedAt: null, pausedMs: 0, target: null, steps: [null], lapAt: 0 }, taskU: now, focus: null, focusU: 0 } },
+        'a habit whose schedule holds a null': { meta: { v: 1, habits: [{ id: 'h_x', name: 'Gym', days: [true, true, true, true, true, true, true], created: now - 20 * 86_400_000, order: 0, archived: false, sched: [null], u: now }], settings: {}, settingsU: 0, flags: {}, plan: null, planU: 0 } },
+      };
+      const broken = [];
+      for (const [name, docs] of Object.entries(cases)) {
+        const { ctx, page } = await openWithStoredCopy(JSON.stringify({ app: 'ghost-lap', v: 1, docs }));
+        await wait(800);
+        const taken = await page.evaluate(() => { const st = window.ghostLap.store.state; return st.log.size + st.habits.size + (st.active.task ? 1 : 0); });
+        const drawn = (await page.locator('#task-desc, #task-finish, #step-next').count()) > 0;
+        if (taken && !drawn) broken.push(`${name} (${[...new Set(page.errors)][0] || 'no page error'})`);
+        await ctx.close();
+      }
+      ok(broken.length === 0, `the Run screen is empty on every load after the stored copy held: ${broken.join('; ')}`);
+    },
+  );
+
+  await bug(
+    '8h. backup inside the artifact: "a save prompt is already open" must not be reported as "this view cannot save files"',
+    'files.js saveTextFile() turns every downloads error except "declined" into "unavailable", and progress.jsx then copies the whole backup to the clipboard (or fails to) and says the view cannot save files. rate_limited is what a second tap on Export gets while the host\'s confirmation from the first tap is still open',
+    async () => {
+      const ctx = await newContext();
+      const page = await open(ctx, { device: 'dA', uid: ALICE, downloads: 'rate_limited' });
+      await saved(page);
+      await page.getByRole('button', { name: 'Progress', exact: true }).click();
+      await page.click('#data-export');
+      await page.waitForFunction(() => document.querySelector('.toasts').textContent.trim().length > 0);
+      const toast = (await page.locator('.toasts').innerText()).replace(/\s+/g, ' ').trim();
+      await ctx.close();
+      ok(!/cannot save files/.test(toast), `toast after downloads.save() rejected with rate_limited: "${toast}"`);
     },
   );
 

@@ -1,0 +1,2274 @@
+// The screens test.
+//
+// Drives the built page in Chromium the way a person would: the first run,
+// the task timer, the focus timer, both at once, a timer left running, the
+// boards, the habit grid, the progress page, the keyboard, and the layout at
+// phone (390x844), small phone (320x568) and laptop (1280x860) sizes in the
+// light and dark colour schemes.
+//
+// Run: npm run build && node test/e2e/flows.e2e.cjs
+// Needs Playwright (require('playwright')) and a Chromium it can launch.
+//
+// TIME. Every page runs on Playwright's page clock, set to Wednesday
+// 18 November 2026, 14:00 in America/New_York, so the weekday (Class is due
+// Mon/Wed/Fri), the 04:00 day rollover and the dates on screen do not depend
+// on when or where the test runs. Time passes in two ways: clock.fastForward
+// (the page really sees the minutes go by), and age() below, which moves a
+// running timer's start earlier through window.ghostLap, as the app's own
+// console hook allows.
+//
+// OUTPUT. One line per check:
+//   PASS   the behaviour is right
+//   FAIL   a required behaviour is wrong (the script exits 1)
+//   BUG    a known defect in the code, reproduced here. These do not fail
+//          the script; each line says what is wrong. When one starts passing
+//          it prints FIXED and should be promoted to a required check. A
+//          probe whose set-up could not be reached prints SKIP.
+//
+// Screenshots go to test/e2e/shots/ (ignored by git). Those named bug-*.png
+// show the known defects.
+//
+// The scenarios run four at a time, each in its own browser context, and
+// print in a fixed order. FLOWS_JOBS=1 runs them one after another.
+
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const URL = 'file://' + path.resolve(__dirname, '../../dist/index.html');
+const SHOTS = path.resolve(__dirname, 'shots');
+const TZ = 'America/New_York';
+const NOW = '2026-11-18T14:00:00-05:00'; // a Wednesday
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+
+const ENV = {
+  phoneLight: { name: 'phone light', file: 'phone-light', vp: { width: 390, height: 844 }, scheme: 'light' },
+  phoneDark: { name: 'phone dark', file: 'phone-dark', vp: { width: 390, height: 844 }, scheme: 'dark' },
+  laptopLight: { name: 'laptop light', file: 'laptop-light', vp: { width: 1280, height: 860 }, scheme: 'light' },
+  laptopDark: { name: 'laptop dark', file: 'laptop-dark', vp: { width: 1280, height: 860 }, scheme: 'dark' },
+  smallLight: { name: '320px light', file: 'w320-light', vp: { width: 320, height: 568 }, scheme: 'light' },
+};
+
+// ---------------------------------------------------------------- reporting
+
+const tally = { pass: 0, fail: 0, bug: 0, fixed: 0, skip: 0 };
+
+// Scenarios run a few at a time; each one's lines are held back and printed
+// together, in the order the scenarios are listed at the bottom of the file.
+const sink = new AsyncLocalStorage();
+const say = (line) => {
+  const lines = sink.getStore();
+  if (lines) lines.push(line);
+  else console.log(line);
+};
+const short = (e) => {
+  let text = String((e && e.message) || e).split('\n').slice(0, 3).join(' ');
+  // node:assert prints its own diff over several lines; say it in one.
+  if (e && e.code === 'ERR_ASSERTION' && e.generatedMessage && 'actual' in e) text = `got ${JSON.stringify(e.actual)}, wanted ${e.operator} ${e.expected instanceof RegExp ? e.expected : JSON.stringify(e.expected)}`;
+  return text.replace(/\s+/g, ' ').slice(0, 420);
+};
+
+class Skip extends Error {}
+
+/** A required behaviour. */
+async function check(name, fn) {
+  try {
+    await fn();
+    tally.pass++;
+    say(`PASS   ${name}`);
+    return true;
+  } catch (e) {
+    tally.fail++;
+    say(`FAIL   ${name}\n         ${short(e)}`);
+    return false;
+  }
+}
+
+/** A known defect: `fn` asserts the RIGHT behaviour, so it throws today. */
+async function known(name, bug, fn) {
+  try {
+    await fn();
+    tally.fixed++;
+    say(`FIXED  ${name}\n         was: ${bug}. Promote this to a required check.`);
+  } catch (e) {
+    if (e instanceof Skip) {
+      tally.skip++;
+      say(`SKIP   ${name}\n         ${short(e)}`);
+      return;
+    }
+    tally.bug++;
+    say(`BUG    ${name}\n         ${bug}\n         seen: ${short(e)}`);
+  }
+}
+
+// ---------------------------------------------------------------- page helpers
+
+async function open(browser, env, opts = {}) {
+  const ctx = await browser.newContext({
+    viewport: env.vp,
+    colorScheme: env.scheme,
+    timezoneId: TZ,
+    locale: 'en-US',
+    acceptDownloads: true,
+    reducedMotion: opts.reducedMotion || 'no-preference',
+  });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(`uncaught: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    const where = (m.location() && m.location().url) || '';
+    // The web fonts come from the network; a blocked font is not an app error.
+    if (/fonts\.(googleapis|gstatic)\.com/.test(where + m.text())) return;
+    errors.push(`console.error: ${m.text()}`);
+  });
+  await page.clock.install({ time: new Date(opts.time || NOW) });
+  await page.goto(URL + (opts.hash || ''));
+  await ready(page);
+  return { ctx, page, errors };
+}
+
+async function ready(page) {
+  await page.waitForFunction(() => window.ghostLap && !document.getElementById('loading'));
+  await page.waitForTimeout(150);
+}
+
+async function reload(page) {
+  await page.reload();
+  await ready(page);
+}
+
+/** Close the app, let `duration` pass, open it again. */
+async function leaveFor(page, duration) {
+  await page.goto('about:blank');
+  await page.clock.fastForward(duration);
+  await page.goto(URL);
+  await ready(page);
+}
+
+/** Visible text of the first match of a selector (or of a locator), on one line. */
+const txt = async (page, sel = 'main') => (await (typeof sel === 'string' ? page.locator(sel) : sel).first().innerText()).replace(/\s+/g, ' ').trim();
+const count = (page, sel) => page.locator(sel).count();
+const toasts = async (page) => (await page.locator('.toast').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+const shot = (page, name, fullPage = false) => page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage });
+
+async function tab(page, name) {
+  await page.locator('.tab', { hasText: name }).click();
+  await page.waitForTimeout(150);
+}
+
+/** Seconds on a stopwatch, from its aria-label ("Task time: 1:02:33"). */
+async function timerSecs(page, label) {
+  const loc = page.locator(`[role="timer"][aria-label^="${label}"]`);
+  const text = (await loc.getAttribute('aria-label')).split(': ')[1];
+  return clockSecs(text);
+}
+const clockSecs = (text) => String(text).trim().split(':').map(Number).reduce((a, b) => a * 60 + b, 0);
+const asClock = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+const near = (got, want, slack = 4) => got >= want && got <= want + slack;
+
+/** Wait for a result card to finish filling in. */
+async function card(page) {
+  await page.waitForSelector('#result .result-rest.in', { timeout: 8000 });
+  await page.waitForTimeout(450);
+}
+const cardSecs = async (page) => clockSecs(await page.locator('#result .result-clock').getAttribute('aria-label'));
+
+/** Close whatever sheet is open, if one is. */
+async function closeSheet(page) {
+  if (!(await count(page, '.scrim'))) return;
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.scrim', { state: 'detached' });
+}
+
+/** The toast button with this label inside the toast that mentions `text`. */
+const toastAction = (page, text, label) => page.locator('.toast', { hasText: text }).getByRole('button', { name: label });
+
+/** Move a running timer's start earlier (the hook the page offers for this). */
+const age = async (page, slot, minutes) => {
+  await page.evaluate(
+    ([slot, ms]) => {
+      const { store } = window.ghostLap;
+      const a = store.state.active;
+      store.state.active = { ...a, [slot]: { ...a[slot], start: a[slot].start - ms }, [slot + 'U']: Date.now() };
+      store.state.rev++;
+      store.commit(['active']);
+    },
+    [slot, minutes * MIN],
+  );
+  await page.waitForTimeout(400);
+};
+
+/** A plain copy of what is stored, for checking that the screen and the data agree. */
+const snap = (page) =>
+  page.evaluate(() => {
+    const s = window.ghostLap.store.state;
+    return {
+      log: [...s.log.values()].filter((r) => !r.del).map((r) => ({ ...r })),
+      habits: [...s.habits.values()].filter((h) => !h.del).map((h) => ({ ...h })),
+      checks: [...s.checks.values()].filter((c) => c.v).map((c) => ({ ...c })),
+      active: JSON.parse(JSON.stringify(s.active)),
+      settings: { ...s.settings },
+    };
+  });
+
+const loadDemo = async (page) => {
+  await page.evaluate(() => window.ghostLap.actions.loadDemo());
+  await page.waitForTimeout(300);
+};
+
+const focused = (page) =>
+  page.evaluate(() => {
+    const e = document.activeElement;
+    if (!e || e === document.body) return 'BODY';
+    const label = (e.getAttribute('aria-label') || e.innerText || e.value || e.placeholder || '').replace(/\s+/g, ' ').trim().slice(0, 32);
+    return `${e.tagName.toLowerCase()}${e.id ? '#' + e.id : ''}[${label}]`;
+  });
+
+/** Wait (briefly) for keyboard focus to land on the control described by `want`. */
+async function expectFocus(page, want, why = '') {
+  const ok = (got) => (want instanceof RegExp ? want.test(got) : got === want);
+  let got = '';
+  for (let i = 0; i < 30; i++) {
+    got = await focused(page);
+    if (ok(got)) return;
+    await page.waitForTimeout(100);
+  }
+  assert.fail(`focus is on ${got}, expected ${want}${why ? ` (${why})` : ''}`);
+}
+
+// ---------------------------------------------------------------- layout audits (run in the page)
+
+/* eslint-disable no-undef */
+
+// Looks at the open sheet if there is one, else at the whole app. Returns
+// lists of problems: horizontal scroll, boxes past the viewport edge, text
+// under 4.5:1 contrast (3:1 for large text), controls that overlap.
+function AUDIT() {
+  const vw = document.documentElement.clientWidth;
+  const out = { scroll: [], offscreen: [], contrast: [], overlap: [] };
+  const de = document.documentElement;
+  if (de.scrollWidth > de.clientWidth + 1) out.scroll.push(`the page is ${de.scrollWidth}px wide in a ${de.clientWidth}px viewport`);
+  const sheet = document.querySelector('.sheet');
+  if (sheet && sheet.scrollWidth > sheet.clientWidth + 1) out.scroll.push(`the sheet is ${sheet.scrollWidth}px wide inside ${sheet.clientWidth}px`);
+  const root = document.querySelector('.scrim') || document.querySelector('.app');
+  const say = (el) => {
+    const cls = typeof el.className === 'string' ? el.className.trim().replace(/\s+/g, '.') : '';
+    const words = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 36);
+    return `<${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${cls ? '.' + cls : ''}> "${words}"`;
+  };
+  const inScroller = (el) => {
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth && !p.classList.contains('sheet')) return true;
+    }
+    return false;
+  };
+  const shown = (el) => {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none';
+  };
+  const all = [...root.querySelectorAll('*')].filter((el) => !el.closest('.toasts') && !el.closest('.sr') && !el.closest('svg') && shown(el));
+
+  for (const el of all) {
+    const r = el.getBoundingClientRect();
+    if ((r.right > vw + 1 || r.left < -1) && !inScroller(el)) out.offscreen.push(`${say(el)} spans ${Math.round(r.left)}..${Math.round(r.right)}px of ${vw}px`);
+  }
+
+  const parse = (s) => {
+    const m = s.match(/rgba?\(([^)]+)\)/);
+    if (!m) return null;
+    const p = m[1].split(/[, /]+/).map(Number);
+    return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+  };
+  const lum = ({ r, g, b }) => {
+    const f = (v) => {
+      v /= 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const over = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1 });
+  const backdrop = (el) => {
+    const stack = [];
+    for (let p = el; p; p = p.parentElement) {
+      const c = parse(getComputedStyle(p).backgroundColor);
+      if (c && c.a > 0) {
+        stack.push(c);
+        if (c.a === 1) break;
+      }
+    }
+    let base = { r: 255, g: 255, b: 255, a: 1 };
+    for (let i = stack.length - 1; i >= 0; i--) base = over(stack[i], base);
+    return base;
+  };
+  const seen = new Set();
+  for (const el of all) {
+    if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+    if (el.closest('[disabled]')) continue;
+    let opacity = 1;
+    for (let p = el; p; p = p.parentElement) opacity *= parseFloat(getComputedStyle(p).opacity);
+    if (opacity < 0.05) continue;
+    const cs = getComputedStyle(el);
+    const ink = parse(cs.color);
+    if (!ink) continue;
+    const bg = backdrop(el);
+    const fg = over({ ...ink, a: ink.a * opacity }, bg);
+    const a = lum(fg);
+    const b = lum(bg);
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    const size = parseFloat(cs.fontSize);
+    const large = size >= 24 || (size >= 18.66 && parseInt(cs.fontWeight, 10) >= 700);
+    if (ratio < (large ? 3 : 4.5)) {
+      const key = `${cs.color}|${Math.round(bg.r)},${Math.round(bg.g)},${Math.round(bg.b)}|${el.className}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.contrast.push(`${ratio.toFixed(2)}:1 for ${say(el)}`);
+    }
+  }
+
+  // The header and the tab bar are left out: the page scrolls under them.
+  const controls = all.filter((el) => /^(BUTTON|INPUT|TEXTAREA|SELECT|A)$/.test(el.tagName) && el.type !== 'file' && !el.closest('header'));
+  for (let i = 0; i < controls.length; i++) {
+    for (let j = i + 1; j < controls.length; j++) {
+      const p = controls[i];
+      const q = controls[j];
+      if (p.contains(q) || q.contains(p)) continue;
+      if (p.closest('label') && p.closest('label') === q.closest('label')) continue;
+      const a = p.getBoundingClientRect();
+      const b = q.getBoundingClientRect();
+      const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+      const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+      if (w > 2 && h > 2) out.overlap.push(`${say(p)} overlaps ${say(q)} by ${Math.round(w)}x${Math.round(h)}px`);
+    }
+  }
+  return out;
+}
+
+// Scrolls to the bottom and reports whether the lowest control in <main>
+// clears the fixed tab bar.
+function BOTTOM() {
+  window.scrollTo(0, document.documentElement.scrollHeight);
+  const tabs = document.querySelector('.tabs');
+  const fixed = getComputedStyle(tabs).position === 'fixed';
+  const limit = fixed ? tabs.getBoundingClientRect().top : window.innerHeight;
+  const ctrls = [...document.querySelectorAll('main button, main input, main a, main textarea')].filter((e) => e.getBoundingClientRect().height > 0 && e.type !== 'file');
+  if (!ctrls.length) return { ok: true };
+  const last = ctrls.sort((a, b) => a.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom).pop();
+  const r = last.getBoundingClientRect();
+  return { ok: r.bottom <= limit + 0.5, what: (last.innerText || last.id || '').replace(/\s+/g, ' ').slice(0, 40), bottom: Math.round(r.bottom), limit: Math.round(limit) };
+}
+
+// For each tab button and the brand: what a tap at its centre would land on.
+function HITS() {
+  const out = {};
+  const probe = (el) => {
+    const b = el.getBoundingClientRect();
+    const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    return at && (el === at || el.contains(at)) ? 'ok' : at ? `<${at.tagName.toLowerCase()}.${String(at.className).trim().replace(/\s+/g, '.')}>` : 'nothing';
+  };
+  for (const t of document.querySelectorAll('.tab')) out[t.innerText.trim()] = probe(t);
+  out.brand = probe(document.querySelector('.brand'));
+  return out;
+}
+
+// Every control a Tab press should be able to reach.
+function CONTROLS() {
+  return [...document.querySelectorAll('.app button, .app input, .app textarea, .app select, .app a[href], .app [tabindex]')]
+    .filter((e) => !e.disabled && e.tabIndex >= 0 && e.getBoundingClientRect().width > 0 && e.type !== 'file')
+    .map((e) => {
+      const label = (e.getAttribute('aria-label') || e.innerText || e.value || e.placeholder || '').replace(/\s+/g, ' ').trim().slice(0, 32);
+      return `${e.tagName.toLowerCase()}${e.id ? '#' + e.id : ''}[${label}]`;
+    });
+}
+
+/* eslint-enable no-undef */
+
+/** Assert that the current screen has no layout problem of the given kinds. */
+async function assertClean(page, kinds = ['scroll', 'offscreen', 'contrast', 'overlap']) {
+  // A sheet fades and slides in; measure it once it has arrived.
+  await page.waitForFunction(() => {
+    const still = (el) => !el || (getComputedStyle(el).opacity === '1' && el.getAnimations().every((a) => a.playState !== 'running'));
+    return still(document.querySelector('.scrim')) && still(document.querySelector('.sheet'));
+  });
+  const a = await page.evaluate(AUDIT);
+  const probs = kinds.flatMap((k) => a[k].map((p) => `${k}: ${p}`));
+  assert.equal(probs.length, 0, probs.slice(0, 4).join(' | '));
+}
+
+/** Assert that the lowest control on the page clears the tab bar. */
+async function assertBottomClear(page) {
+  const b = await page.evaluate(BOTTOM);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  assert.ok(b.ok, `"${b.what}" ends at ${b.bottom}px, the tab bar starts at ${b.limit}px`);
+}
+
+/** Press Tab until focus comes back round; the stops along the way. */
+async function tabStops(page, max = 220) {
+  const seq = [];
+  for (let i = 0; i < max; i++) {
+    await page.keyboard.press('Tab');
+    const d = await focused(page);
+    if (seq.length > 2 && d === seq[0]) break;
+    seq.push(d);
+  }
+  return seq;
+}
+
+// ---------------------------------------------------------------- scenarios
+
+// 1. First run: what is on screen, one tap to a timer, adding habits.
+async function firstRun(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `first run (${env.name})`;
+
+  await check(`${tag}: one line of text, the task box, the focus button, the week and the habit starter are on screen`, async () => {
+    assert.match(await txt(page, '#status-line'), /Nothing logged yet/);
+    assert.equal(await page.getAttribute('#task-desc', 'placeholder'), 'What are you starting?');
+    assert.ok(await page.isDisabled('#task-start'), 'Start is disabled while the box is empty');
+    assert.match(await txt(page, '#focus-start'), /start focus/i);
+    assert.match(await txt(page, '#focus-start'), /target 5 min/i);
+    assert.equal(await count(page, '.dot-day'), 7);
+    for (const name of ['Class', 'Gym', 'Something else']) assert.equal(await page.locator('.empty .chip', { hasText: name }).count(), 1, `${name} chip`);
+    assert.equal(await count(page, '.scrim'), 0, 'nothing stands in front of the start controls');
+  });
+  await shot(page, `first-run-${env.file}`);
+  await check(`${tag}: no horizontal scroll, nothing past the edge, text readable, tab bar clear`, async () => {
+    await assertClean(page);
+    await assertBottomClear(page);
+  });
+
+  await check(`${tag}: one tap starts a focus run`, async () => {
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    assert.ok(near(await timerSecs(page, 'Focus time'), 0, 2));
+    await page.waitForFunction(() => /^0:0\d · Ghost Lap$/.test(document.title), null, { timeout: 3000 });
+    assert.ok((await snap(page)).active.focus, 'a focus run is stored as running');
+    await page.click('#focus-stop'); // under 2 minutes: not saved
+    await page.waitForSelector('#focus-start');
+    assert.equal((await snap(page)).log.length, 0);
+    await page.waitForFunction(() => document.title === 'Ghost Lap', null, { timeout: 3000 });
+  });
+
+  await check(`${tag}: typing enables Start, and one tap starts the task`, async () => {
+    await page.fill('#task-desc', 'Read chapter 4');
+    assert.ok(!(await page.isDisabled('#task-start')));
+    await page.click('#task-start');
+    await page.waitForSelector('#task-finish');
+    assert.equal(await txt(page, '.race-title'), 'Read chapter 4');
+    await page.locator('button', { hasText: 'Discard this timer' }).click();
+    await page.waitForSelector('#task-desc');
+    assert.equal((await snap(page)).active.task, null);
+  });
+
+  await check(`${tag}: the Class starter opens a filled-in sheet, and adding it puts a box under Today`, async () => {
+    await page.locator('.empty .chip', { hasText: 'Class' }).click();
+    await page.waitForSelector('#habit');
+    assert.equal(await page.inputValue('#habit-name'), 'Class');
+    const pressed = await page.locator('#habit .chip.day[aria-pressed="true"]').allInnerTexts();
+    assert.deepEqual(pressed.map((s) => s.trim()), ['Mon', 'Wed', 'Fri']);
+    await page.locator('#habit button', { hasText: 'Add habit' }).click();
+    await page.waitForSelector('.box');
+    assert.ok((await toasts(page)).some((t) => /Class added/.test(t)), 'a toast confirms it');
+    assert.equal(await txt(page, '.box'), 'Class');
+    assert.equal(await page.getAttribute('.box', 'aria-checked'), 'false');
+  });
+
+  if (env === ENV.phoneLight) {
+    await known(
+      `${tag}: after Class is added from the starter, Gym is still one tap away on Run`,
+      'the starter (Class / Gym / Something else) is shown only while there are no habits at all, so using one chip removes the other two; the second habit has to be typed in from the Habits tab',
+      async () => {
+        assert.ok((await page.locator('main .chip', { hasText: 'Gym' }).count()) >= 1, `Run now reads: "${(await txt(page)).slice(-150)}"`);
+      },
+    );
+  }
+
+  await check(`${tag}: Gym is added from Habits and gets its own box under Today`, async () => {
+    await page.locator('button', { hasText: 'All habits' }).click();
+    await page.click('#habit-add');
+    await page.fill('#habit-name', 'Gym');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    assert.equal(await count(page, '.habit'), 2);
+    await tab(page, 'Run');
+    assert.deepEqual((await page.locator('.box').allInnerTexts()).map((s) => s.trim()), ['Class', 'Gym']);
+  });
+
+  await check(`${tag}: a Today box ticks and unticks`, async () => {
+    const box = page.locator('.box', { hasText: 'Class' });
+    await box.click();
+    assert.equal(await box.getAttribute('aria-checked'), 'true');
+    assert.match(await box.getAttribute('class'), /done/);
+    assert.ok((await toasts(page)).some((t) => /Class checked/.test(t)));
+    assert.equal((await snap(page)).checks.length, 1);
+    await box.click();
+    assert.equal(await box.getAttribute('aria-checked'), 'false');
+    assert.ok((await toasts(page)).some((t) => /Class: cleared/.test(t)));
+    assert.equal((await snap(page)).checks.length, 0);
+  });
+  await shot(page, `first-run-habits-${env.file}`);
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 2. The task timer from typing to the corrections on the result card.
+async function taskFlow(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `task (${env.name})`;
+  const DESC = 'Write lab report intro';
+
+  await check(`${tag}: typing a description shows where its target will come from`, async () => {
+    await page.fill('#task-desc', DESC);
+    await page.waitForSelector('#task-target');
+    assert.match(await txt(page, '#task-target'), /No similar task yet\. This one sets the first time to beat\./);
+  });
+
+  await check(`${tag}: Start shows a running stopwatch with the description`, async () => {
+    await page.click('#task-start');
+    await page.waitForSelector('#task-finish');
+    assert.equal(await txt(page, '.race-title'), DESC);
+    assert.ok(near(await timerSecs(page, 'Task time'), 0, 2));
+    await page.waitForTimeout(1300);
+    assert.ok((await timerSecs(page, 'Task time')) >= 1, 'the stopwatch moves');
+    assert.match(await page.title(), /^0:0\d · Ghost Lap$/, 'the tab title carries the time');
+  });
+  await shot(page, `task-running-${env.file}`);
+
+  await check(`${tag}: Pause freezes the stopwatch and Resume carries on from there`, async () => {
+    await page.clock.fastForward('04:00');
+    await page.waitForTimeout(400);
+    await page.click('#task-pause');
+    await page.waitForSelector('#task-resume');
+    assert.match(await txt(page, '#task-mark'), /^Paused at 14:04\.$/);
+    const before = await timerSecs(page, 'Task time');
+    await page.clock.fastForward('05:00');
+    await page.waitForTimeout(600);
+    assert.equal(await timerSecs(page, 'Task time'), before, 'no time passes on the stopwatch while paused');
+    await page.click('#task-resume');
+    await page.waitForSelector('#task-pause');
+    await page.waitForTimeout(1300);
+    const after = await timerSecs(page, 'Task time');
+    assert.ok(after > before && after <= before + 4, `resumed at ${after}s from ${before}s`);
+  });
+
+  await check(`${tag}: the description can be changed while the timer runs`, async () => {
+    const before = await timerSecs(page, 'Task time');
+    await page.click('.race-title');
+    await page.waitForSelector('#task-rename');
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'task-rename', null, { timeout: 3000 }); // the box takes the cursor
+    assert.equal(await page.inputValue('#task-rename'), DESC);
+    await page.fill('#task-rename', 'Write lab report introduction');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.race-title');
+    assert.equal(await txt(page, '.race-title'), 'Write lab report introduction');
+    assert.equal((await snap(page)).active.task.desc, 'Write lab report introduction');
+    assert.ok((await timerSecs(page, 'Task time')) >= before, 'renaming does not reset the stopwatch');
+  });
+
+  await check(`${tag}: Finish shows the result card: time, comparison, a find, what is next`, async () => {
+    await page.clock.fastForward('08:00');
+    await page.waitForTimeout(400);
+    await page.click('#task-finish');
+    await card(page);
+    assert.match(await txt(page, '#result-title'), /^write lab report introduction$/i);
+    assert.ok(near(await cardSecs(page), 12 * 60, 6), `card shows ${await cardSecs(page)}s`);
+    assert.equal(await txt(page, '#result-compare'), 'Nothing similar logged before.');
+    assert.match(await txt(page, '#result-find'), /First task finished\./);
+    assert.match(await txt(page, '#result-next'), /Next target for this kind: \d+ min\./);
+    for (const id of ['#result-start-focus', '#result-new-task', '#result-done', '#queue-next', '#result-more']) assert.equal(await count(page, id), 1, id);
+    const s = await snap(page);
+    assert.equal(s.log.length, 1);
+    assert.equal(s.active.task, null);
+    assert.ok(near(Math.floor(s.log[0].ms / 1000), 12 * 60, 6));
+    assert.ok(Math.abs(s.log[0].pausedMs - 5 * MIN) < 3000, 'the five paused minutes are recorded as paused');
+  });
+  await shot(page, `task-result-first-${env.file}`);
+
+  await check(`${tag}: Details lists start, end and the pause`, async () => {
+    await page.click('#result-more');
+    await page.waitForSelector('.details');
+    const facts = await txt(page, '.facts');
+    assert.match(facts, /Started today, 14:00/);
+    assert.match(facts, /Ended 14:17/);
+    assert.match(facts, /Paused for 5 min/);
+    await page.click('#result-done');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+  });
+
+  await check(`${tag}: the same task typed again gets a target with its source, and a one-tap chip`, async () => {
+    assert.equal(await page.locator('.chips.scroll .chip', { hasText: 'Write lab report introduction' }).count(), 1);
+    await page.fill('#task-desc', 'Write lab report introduction');
+    await page.waitForSelector('#task-target strong');
+    const line = await txt(page, '#task-target');
+    assert.match(line, /Target \d+:\d\d · .*Write lab report introduction.*today/);
+    await page.click('#task-start');
+    await page.waitForSelector('#task-finish');
+    assert.match(await txt(page, '#task-mark'), /^Target \d+:\d\d\. /);
+  });
+
+  await check(`${tag}: the second result is compared with the first, with a chart of both`, async () => {
+    await page.clock.fastForward('10:00');
+    await page.waitForTimeout(400);
+    await page.click('#task-finish');
+    await card(page);
+    assert.match(await txt(page, '#result-compare'), /^\d+:\d\d under the target \(\d+:\d\d\)/);
+    assert.equal(await count(page, '#result .chart circle[tabindex]'), 2, 'one dot per similar task');
+    assert.match(await txt(page, '#result'), /1 similar task since 18 Nov/);
+  });
+  await shot(page, `task-result-second-${env.file}`);
+
+  await known(
+    `${tag}: the numbers on the comparison line add up`,
+    'the time, the target and the difference are each cut to whole seconds on their own, so the card reads e.g. "3:48 under the target (13:49)" beside a time of 10:00 (a focus card: 31:00, "Target 27:55 passed by 3:04")',
+    async () => {
+      const line = await txt(page, '#result-compare');
+      const m = line.match(/^(\d+:\d\d) under the target \((\d+:\d\d)\)/);
+      if (!m) throw new Skip(`set-up: the line reads "${line}"`);
+      const shown = await cardSecs(page);
+      assert.equal(asClock(clockSecs(m[2]) - shown), m[1], `the card shows ${asClock(shown)} and "${line}"`);
+    },
+  );
+
+  const id2 = (await snap(page)).log.find((r) => near(Math.floor(r.ms / 1000), 600, 6)).id;
+  const rec = async () => (await snap(page)).log.find((r) => r.id === id2);
+
+  await check(`${tag}: Details > Rename changes the entry and the card title`, async () => {
+    await page.click('#result-more');
+    await page.waitForSelector('#edit-desc');
+    assert.equal(await count(page, '#similar-list .row'), 1, 'the earlier run is listed');
+    await page.fill('#edit-desc', 'Write lab report methods');
+    await page.locator('.details button', { hasText: 'Rename' }).click();
+    await page.waitForTimeout(250);
+    assert.ok((await toasts(page)).includes('Description changed.'));
+    assert.match(await txt(page, '#result-title'), /^write lab report methods$/i);
+    assert.equal((await rec()).desc, 'Write lab report methods');
+  });
+
+  await check(`${tag}: Details > Shorten moves the end earlier and tags the entry as edited`, async () => {
+    const before = await rec();
+    await page.fill('#edit-cut', '4');
+    await page.locator('.details button', { hasText: 'Shorten' }).click();
+    await page.waitForTimeout(300);
+    const after = await rec();
+    assert.equal(after.ms, before.ms - 4 * MIN);
+    assert.equal(after.end, before.end - 4 * MIN);
+    assert.equal(after.start, before.start);
+    assert.equal(after.edited, 1);
+    assert.ok(near(await cardSecs(page), 6 * 60, 6));
+    assert.match(await txt(page, '#result .result-time'), /edited/i);
+    assert.ok((await toasts(page)).some((t) => /End time moved earlier/.test(t)));
+  });
+
+  await check(`${tag}: Details > Shorten will not take off more minutes than the entry has`, async () => {
+    const before = await rec();
+    assert.equal(await page.getAttribute('#edit-cut', 'max'), '5');
+    await page.fill('#edit-cut', '99');
+    await page.locator('.details button', { hasText: 'Shorten' }).click();
+    await page.waitForTimeout(250);
+    assert.equal((await rec()).ms, before.ms);
+    await page.fill('#edit-cut', '');
+  });
+  await page.locator('#edit-delete').scrollIntoViewIfNeeded();
+  await shot(page, `task-details-${env.file}`);
+
+  await check(`${tag}: Details > Delete asks twice, closes the card, and Undo brings the entry back`, async () => {
+    const before = await rec();
+    await page.click('#edit-delete');
+    assert.equal(await txt(page, '#edit-delete'), 'Tap again to delete');
+    assert.ok(await rec(), 'one tap does not delete');
+    await page.click('#edit-delete');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    assert.equal(await rec(), undefined);
+    assert.equal((await snap(page)).log.length, 1);
+    await toastAction(page, 'Entry deleted.', 'Undo').click();
+    await page.waitForTimeout(300);
+    const back = await rec();
+    assert.ok(back, 'the entry is back');
+    assert.equal(back.desc, before.desc);
+    assert.equal(back.ms, before.ms);
+    assert.equal(back.edited, 1);
+    assert.equal(await page.locator('.chips.scroll .chip', { hasText: 'Write lab report methods' }).count(), 1, 'and it is offered as a chip again');
+  });
+
+  await check(`${tag}: a task under 20 seconds is not saved, and says so`, async () => {
+    await page.fill('#task-desc', 'Quick thing');
+    await page.click('#task-start');
+    await page.waitForSelector('#task-finish');
+    await page.clock.fastForward('00:05');
+    await page.waitForTimeout(300);
+    await page.click('#task-finish');
+    await page.waitForSelector('#task-desc');
+    assert.ok((await toasts(page)).some((t) => /^Under 20 seconds, so it was not saved\./.test(t)));
+    const s = await snap(page);
+    assert.equal(s.log.length, 2);
+    assert.equal(s.active.task, null);
+    assert.equal(await count(page, '.scrim'), 0, 'no result card for an unsaved timer');
+  });
+
+  await check(`${tag}: "Save anyway" saves the short task and opens its card`, async () => {
+    await toastAction(page, 'Under 20 seconds', 'Save anyway').click();
+    await card(page);
+    assert.match(await txt(page, '#result-title'), /^quick thing$/i);
+    assert.ok(near(await cardSecs(page), 5, 3));
+    const s = await snap(page);
+    assert.equal(s.log.length, 3);
+    assert.ok(s.log.some((r) => r.desc === 'Quick thing' && r.ms < 20_000));
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+  });
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 3. The focus timer.
+async function focusFlow(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `focus (${env.name})`;
+
+  await check(`${tag}: Start shows the running stopwatch, when it began and the next mark`, async () => {
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    assert.match(await txt(page, '.race.focus .race-head'), /since 14:00/);
+    assert.match(await txt(page, '#focus-mark'), /^Next mark: \d+:\d\d, /);
+    assert.equal(await count(page, '#focus-start'), 0, 'the start button is replaced by the running timer');
+  });
+  await shot(page, `focus-running-${env.file}`);
+
+  await check(`${tag}: stopping under 2 minutes does not save, and says so`, async () => {
+    await page.clock.fastForward('01:00');
+    await page.waitForTimeout(400);
+    await page.click('#focus-stop');
+    await page.waitForSelector('#focus-start');
+    assert.ok((await toasts(page)).some((t) => /^Under 2 minutes, so it was not saved\./.test(t)));
+    const s = await snap(page);
+    assert.equal(s.log.length, 0);
+    assert.equal(s.active.focus, null);
+    assert.equal(await count(page, '.scrim'), 0);
+  });
+
+  await check(`${tag}: "Save anyway" saves the short run and opens its card`, async () => {
+    await toastAction(page, 'Under 2 minutes', 'Save anyway').click();
+    await card(page);
+    assert.ok(near(await cardSecs(page), 60, 4));
+    assert.match(await txt(page, '#result-compare'), /^Logged\./);
+    assert.equal(await count(page, '#result .why'), 0, 'a run this short is not asked what ended it');
+    const s = await snap(page);
+    assert.equal(s.log.length, 1);
+    assert.equal(s.log[0].kind, 'focus');
+    await page.click('#result-done');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+  });
+
+  await check(`${tag}: a run stopped after 27 minutes gets a card with the target line and its place`, async () => {
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await age(page, 'focus', 27);
+    assert.ok(near(await timerSecs(page, 'Focus time'), 27 * 60, 4));
+    assert.match(await txt(page, '#focus-mark'), /Next mark: 30:00, 30 minutes\./);
+    await page.click('#focus-stop');
+    await card(page);
+    assert.match(await txt(page, '#result-title'), /^stopped$/i);
+    assert.ok(near(await cardSecs(page), 27 * 60, 4));
+    assert.match(await txt(page, '#result-compare'), /^Target \d+:\d\d passed by \d+:\d\d\.$/);
+    assert.match(await txt(page, '#result-placing'), /^Longest of 2 /);
+    assert.match(await txt(page, '#result-next'), /Next target: \d+ min\./);
+    const s = await snap(page);
+    assert.equal(s.log.length, 2);
+    assert.ok(s.log.some((r) => near(Math.floor(r.ms / 1000), 27 * 60, 4)));
+  });
+  await shot(page, `focus-result-${env.file}`);
+
+  await check(`${tag}: "What ended it?" offers five reasons; one tap stores it, a second tap clears it`, async () => {
+    const chips = page.locator('#result .why .chip');
+    assert.deepEqual((await chips.allInnerTexts()).map((s) => s.trim()), ['Phone', 'Someone interrupted', 'Hungry or tired', 'Got stuck', 'The work was done']);
+    const why = async () => (await snap(page)).log.find((r) => r.ms > 20 * MIN).why;
+    await chips.nth(0).click();
+    assert.equal(await chips.nth(0).getAttribute('aria-pressed'), 'true');
+    assert.equal(await why(), 'phone');
+    await chips.nth(0).click();
+    assert.equal(await chips.nth(0).getAttribute('aria-pressed'), 'false');
+    assert.equal(await why(), '');
+    await chips.nth(3).click();
+    assert.equal(await why(), 'stuck');
+    assert.equal(await page.locator('#result .why .chip[aria-pressed="true"]').count(), 1);
+  });
+
+  await check(`${tag}: "Start another" closes the card and starts a new run at the target it named`, async () => {
+    const label = await txt(page, '#result-start-focus');
+    const m = label.match(/^Start another · (\d+) min$/);
+    assert.ok(m, `button reads "${label}"`);
+    await page.click('#result-start-focus');
+    await page.waitForSelector('#focus-stop');
+    assert.equal(await count(page, '.scrim'), 0);
+    const s = await snap(page);
+    assert.ok(s.active.focus, 'a new run is going');
+    assert.equal(Math.round(s.active.focus.target.ms / MIN), Number(m[1]));
+    assert.ok(near(await timerSecs(page, 'Focus time'), 0, 2));
+    assert.equal(s.log.length, 2, 'nothing else was logged');
+  });
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 4. Both timers at once, across a reload.
+async function bothTimers(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `both timers (${env.name})`;
+
+  await check(`${tag}: a focus run starts while a task runs, and both stopwatches show`, async () => {
+    await page.fill('#task-desc', 'Essay outline');
+    await page.click('#task-start');
+    await page.waitForSelector('#task-finish');
+    await page.clock.fastForward('03:00');
+    assert.match(await txt(page, '#focus-h'), /on ‘Essay outline’/i);
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await page.waitForTimeout(400);
+    assert.equal(await count(page, '[role="timer"]'), 2);
+    assert.ok(near(await timerSecs(page, 'Task time'), 180, 3));
+    assert.ok(near(await timerSecs(page, 'Focus time'), 0, 3));
+  });
+  await shot(page, `both-running-${env.file}`);
+  await check(`${tag}: with both running nothing overlaps or leaves the screen`, async () => {
+    await assertClean(page);
+    await assertBottomClear(page);
+  });
+
+  await check(`${tag}: a reload keeps both running with the right elapsed time`, async () => {
+    await page.clock.fastForward('10:00');
+    await page.waitForTimeout(400);
+    await reload(page);
+    await page.waitForTimeout(400);
+    assert.ok(near(await timerSecs(page, 'Task time'), 13 * 60, 5), `task at ${await timerSecs(page, 'Task time')}s`);
+    assert.ok(near(await timerSecs(page, 'Focus time'), 10 * 60, 5), `focus at ${await timerSecs(page, 'Focus time')}s`);
+    const before = await timerSecs(page, 'Focus time');
+    await page.waitForTimeout(1300);
+    assert.ok((await timerSecs(page, 'Focus time')) > before, 'and they keep counting');
+    assert.match(await page.title(), /^10:0\d · Ghost Lap$/, 'the tab title carries the focus run');
+  });
+
+  await check(`${tag}: a reload keeps a paused task paused at the same time`, async () => {
+    await page.click('#task-pause');
+    await page.waitForSelector('#task-resume');
+    const before = await timerSecs(page, 'Task time');
+    await page.clock.fastForward('20:00');
+    await reload(page);
+    assert.equal(await count(page, '#task-resume'), 1);
+    assert.equal(await timerSecs(page, 'Task time'), before);
+    await page.click('#task-resume');
+    await page.waitForSelector('#task-pause');
+  });
+
+  await check(`${tag}: stopping the focus run leaves the task running and notes what it was on`, async () => {
+    await page.click('#focus-stop');
+    await card(page);
+    assert.ok(near(await cardSecs(page), 30 * 60, 8));
+    assert.equal(await count(page, '#result-new-task'), 0, 'no "New task" while a task is running');
+    await page.click('#result-more');
+    assert.match(await txt(page, '.facts'), /While on Essay outline/);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    assert.equal(await count(page, '#task-finish'), 1);
+    assert.ok((await snap(page)).active.task);
+  });
+
+  await check(`${tag}: finishing the task while a focus run is going offers no second focus run`, async () => {
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await page.click('#task-finish');
+    await card(page);
+    assert.equal(await count(page, '#result-start-focus'), 0);
+    await page.click('#result-done');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    assert.equal(await count(page, '#focus-stop'), 1, 'the focus run is still going');
+  });
+
+  await check(`${tag}: "Discard this timer" logs nothing and Undo puts the timer back`, async () => {
+    await page.fill('#task-desc', 'To discard');
+    await page.click('#task-start');
+    await page.waitForSelector('#task-finish');
+    await page.clock.fastForward('02:00');
+    const n = (await snap(page)).log.length;
+    await page.locator('button', { hasText: 'Discard this timer' }).click();
+    await page.waitForSelector('#task-desc');
+    assert.equal((await snap(page)).log.length, n);
+    await toastAction(page, 'Timer discarded', 'Undo').click();
+    await page.waitForSelector('#task-finish');
+    assert.ok(near(await timerSecs(page, 'Task time'), 120, 4));
+  });
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 5. A timer left running.
+async function staleTimers(browser, env, full) {
+  const tag = `left running (${env.name})`;
+  const allErrors = [];
+  const fresh = async (slot) => {
+    const o = await open(browser, env);
+    allErrors.push(o.errors);
+    if (slot === 'task') {
+      await o.page.fill('#task-desc', 'Essay outline');
+      await o.page.click('#task-start');
+      await o.page.waitForSelector('#task-finish');
+    } else {
+      await o.page.click('#focus-start');
+      await o.page.waitForSelector('#focus-stop');
+    }
+    return o;
+  };
+
+  {
+    const { ctx, page } = await fresh('task');
+    await check(`${tag}: a task aged 9 hours becomes a "when did it end?" row under the start controls`, async () => {
+      await age(page, 'task', 9 * 60);
+      await page.waitForSelector('#stale-task');
+      const row = await txt(page, '#stale-task');
+      assert.match(row, /‘Essay outline’ has been running since 05:00\. When did it end\?/);
+      for (const label of ['Pick a time', 'Still going', 'Discard']) assert.equal(await page.locator('#stale-task .chip', { hasText: label }).count(), 1, label);
+      assert.equal(await count(page, '#task-finish'), 0, 'it is no longer shown as the running timer');
+      assert.ok(await page.isVisible('#task-desc'));
+      assert.ok(await page.isVisible('#focus-start'));
+    });
+    await shot(page, `stale-row-${env.file}`);
+    await check(`${tag}: the row does not block starting another task; the old one is closed and tagged as edited`, async () => {
+      await page.fill('#task-desc', 'New thing');
+      await page.click('#task-start');
+      await page.waitForSelector('#task-finish');
+      const s = await snap(page);
+      assert.equal(s.active.task.desc, 'New thing');
+      assert.equal(s.log.length, 1);
+      assert.equal(s.log[0].desc, 'Essay outline');
+      assert.equal(s.log[0].edited, 1);
+      assert.equal(await count(page, '#stale-task'), 0);
+    });
+    await ctx.close();
+  }
+
+  {
+    const { ctx, page } = await fresh('focus');
+    await check(`${tag}: a focus run aged 9 hours becomes a row too, and a new run can start over it`, async () => {
+      await age(page, 'focus', 9 * 60);
+      await page.waitForSelector('#stale-focus');
+      assert.match(await txt(page, '#stale-focus'), /A focus run has been running since 05:00\. When did it end\?/);
+      await page.click('#focus-start');
+      await page.waitForSelector('#focus-stop');
+      const s = await snap(page);
+      assert.ok(near(await timerSecs(page, 'Focus time'), 0, 3));
+      assert.equal(s.log.length, 1);
+      assert.equal(s.log[0].edited, 1);
+    });
+    await ctx.close();
+  }
+
+  if (!full) return allErrors;
+
+  {
+    const { ctx, page } = await fresh('task');
+    await check(`${tag}: "Still going" puts the timer back on screen with its full time, and it stays so after a reload`, async () => {
+      await age(page, 'task', 9 * 60);
+      await page.locator('#stale-task .chip', { hasText: 'Still going' }).click();
+      await page.waitForSelector('#task-finish');
+      assert.equal(await count(page, '#stale-task'), 0);
+      assert.ok(near(await timerSecs(page, 'Task time'), 9 * 3600, 6));
+      await reload(page);
+      assert.equal(await count(page, '#stale-task'), 0);
+      assert.equal(await count(page, '#task-finish'), 1);
+    });
+    await shot(page, `stale-still-going-${env.file}`);
+    await check(`${tag}: a nine-hour stopwatch fits the screen`, async () => assertClean(page, ['scroll', 'offscreen', 'overlap']));
+    await ctx.close();
+  }
+
+  {
+    const { ctx, page } = await fresh('task');
+    await check(`${tag}: "Discard" drops the timer and logs nothing`, async () => {
+      await age(page, 'task', 9 * 60);
+      await page.locator('#stale-task .chip', { hasText: 'Discard' }).click();
+      await page.waitForSelector('#stale-task', { state: 'detached' });
+      const s = await snap(page);
+      assert.equal(s.log.length, 0);
+      assert.equal(s.active.task, null);
+    });
+    await ctx.close();
+  }
+
+  {
+    const { ctx, page } = await fresh('task');
+    await age(page, 'task', 9 * 60);
+    await check(`${tag}: "Pick a time" refuses a time before the start`, async () => {
+      await page.locator('#stale-task .chip', { hasText: 'Pick a time' }).click();
+      await page.waitForSelector('#stale-end-task');
+      assert.equal(await page.getAttribute('#stale-end-task', 'min'), '2026-11-18T05:00');
+      assert.equal(await page.getAttribute('#stale-end-task', 'max'), '2026-11-18T14:00');
+      await page.fill('#stale-end-task', '2026-11-18T04:30');
+      await page.locator('#stale-task button', { hasText: 'Set' }).click();
+      await page.waitForTimeout(250);
+      assert.equal((await snap(page)).log.length, 0);
+      assert.equal(await count(page, '#stale-task'), 1);
+    });
+    await shot(page, `stale-pick-${env.file}`);
+    await check(`${tag}: "Pick a time" logs the task as ending then, tagged as edited`, async () => {
+      await page.fill('#stale-end-task', '2026-11-18T06:30');
+      await page.locator('#stale-task button', { hasText: 'Set' }).click();
+      await page.waitForSelector('#stale-task', { state: 'detached' });
+      const s = await snap(page);
+      assert.equal(s.log.length, 1);
+      assert.equal(s.active.task, null);
+      assert.equal(new Date(s.log[0].end).toISOString(), '2026-11-18T11:30:00.000Z');
+      assert.ok(Math.abs(s.log[0].ms - 90 * MIN) < MIN);
+      assert.equal(s.log[0].edited, 1);
+    });
+    await ctx.close();
+  }
+
+  {
+    const { ctx, page } = await fresh('task');
+    await check(`${tag}: after the app was closed for 9 hours the row offers the time it was last open, and that option logs it`, async () => {
+      await page.clock.fastForward('13:00');
+      await page.waitForTimeout(300);
+      await leaveFor(page, '09:00:00');
+      await page.waitForSelector('#stale-task');
+      const chip = page.locator('#stale-task .chip', { hasText: 'when this was last open' });
+      assert.match(await chip.innerText(), /^14:13, when this was last open$/);
+      await chip.click();
+      await page.waitForSelector('#stale-task', { state: 'detached' });
+      const s = await snap(page);
+      assert.equal(s.log.length, 1);
+      assert.ok(Math.abs(s.log[0].ms - 13 * MIN) < 5000, `logged ${Math.round(s.log[0].ms / 1000)}s`);
+      assert.equal(s.log[0].edited, 1);
+    });
+    await ctx.close();
+  }
+
+  {
+    const { ctx, page } = await fresh('focus');
+    await known(
+      `${tag}: a stale focus run seen on two visits is not logged as a nine-hour run when the next run starts`,
+      'the suggested end is always "when this was last open", so on a second visit it is the first visit (when the row was already asking); starting a new run then closes the old one there and a 9 h run tops the all-time board',
+      async () => {
+        await page.clock.fastForward('13:00');
+        await page.waitForTimeout(300);
+        await leaveFor(page, '09:00:00'); // 23:13: the row is shown; the person does nothing
+        await page.waitForSelector('#stale-focus');
+        await leaveFor(page, '09:00:00'); // 08:13 next day
+        await page.waitForSelector('#stale-focus');
+        const row = await txt(page, '#stale-focus');
+        await page.click('#focus-start');
+        await page.waitForSelector('#focus-stop');
+        const s = await snap(page);
+        assert.equal(s.log.length, 1);
+        await tab(page, 'Boards');
+        await page.locator('.seg button', { hasText: 'All time' }).click();
+        await shot(page, `bug-stale-second-visit-board-${env.file}`);
+        assert.ok(s.log[0].ms < 3 * HOUR, `the old run was logged as ${(s.log[0].ms / HOUR).toFixed(1)} h and the all-time board reads "${await txt(page, '#board')}"; the row had read "${row}"`);
+      },
+    );
+    await ctx.close();
+  }
+  return allErrors;
+}
+
+// 6. Boards.
+async function boardsFlow(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `boards (${env.name})`;
+  await tab(page, 'Boards');
+  const seg = (label) => page.locator('.seg button', { hasText: label });
+  const rowSecs = async () => (await page.locator('#board .board-time').allInnerTexts()).map(clockSecs);
+
+  await check(`${tag}: with no data each window and both board modes say what will fill them`, async () => {
+    assert.equal(await seg('This week').getAttribute('aria-pressed'), 'true', 'opens on This week');
+    assert.equal(await seg('Single runs').getAttribute('aria-pressed'), 'true');
+    assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /^No focus runs yet this week\. The next one is first\.$/);
+    await seg('30 days').click();
+    assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /^No focus runs in the last 30 days\./);
+    await seg('All time').click();
+    assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /^No focus runs yet\. Start one from Run/);
+    await seg('Whole days').click();
+    assert.equal(await count(page, 'section[aria-labelledby="board-h"] .empty'), 1);
+    assert.match(await txt(page, 'section[aria-labelledby="kinds-h"] .empty'), /^No tasks yet\./);
+    await seg('Single runs').click();
+    await seg('This week').click();
+  });
+  await shot(page, `boards-empty-${env.file}`);
+
+  await check(`${tag}: "Load example data" fills the boards`, async () => {
+    await page.locator('main button', { hasText: 'Load example data' }).click();
+    await page.waitForSelector('#board');
+    assert.ok((await count(page, '#board li')) >= 1);
+    assert.ok((await count(page, 'section[aria-labelledby="kinds-h"] button.row')) >= 5);
+  });
+
+  let week = 0;
+  await check(`${tag}: This week is ranked longest first, numbered from 1`, async () => {
+    const secs = await rowSecs();
+    week = secs.length;
+    assert.ok(week >= 1 && week <= 5);
+    assert.deepEqual(secs, [...secs].sort((a, b) => b - a));
+    assert.deepEqual((await page.locator('#board .rank').allInnerTexts()).map(Number), secs.map((_, i) => i + 1));
+  });
+  await shot(page, `boards-week-${env.file}`);
+
+  await check(`${tag}: 30 days and All time widen the window and stay ranked`, async () => {
+    await seg('30 days').click();
+    const d30 = await rowSecs();
+    await seg('All time').click();
+    const all = await rowSecs();
+    assert.equal(all.length, 5);
+    assert.deepEqual(d30, [...d30].sort((a, b) => b - a));
+    assert.deepEqual(all, [...all].sort((a, b) => b - a));
+    assert.ok(all[0] >= d30[0], 'the all-time best is at least the 30-day best');
+    const longest = Math.max(...(await snap(page)).log.filter((r) => r.kind === 'focus').map((r) => Math.floor(r.ms / 1000)));
+    assert.equal(all[0], longest, 'the top row is the longest run in the log');
+  });
+
+  await check(`${tag}: "Show the top 10" lists ten`, async () => {
+    await page.locator('main button', { hasText: 'Show the top 10' }).click();
+    assert.equal(await count(page, '#board li'), 10);
+    await page.locator('main button', { hasText: 'Show the top 5' }).click();
+    assert.equal(await count(page, '#board li'), 5);
+  });
+
+  await check(`${tag}: Whole days ranks days by total focus, with run counts`, async () => {
+    await seg('Whole days').click();
+    assert.equal(await seg('Whole days').getAttribute('aria-pressed'), 'true');
+    const subs = await page.locator('#board .sub').allInnerTexts();
+    assert.equal(subs.length, 5);
+    for (const s of subs) assert.match(s, / · \d+ runs?$/);
+    assert.match((await page.locator('#board .board-time').allInnerTexts())[0], /^\d+ h( \d+ min)?$|^\d+ min$/);
+    assert.equal(await count(page, '#board button.board-row'), 0, 'day rows are not entries to open');
+  });
+  await shot(page, `boards-days-${env.file}`);
+
+  await check(`${tag}: opening a focus entry shows its card; Escape closes it and focus returns to the row`, async () => {
+    await seg('Single runs').click();
+    const first = page.locator('#board button.board-row').first();
+    const secs = (await rowSecs())[0];
+    await first.click();
+    await card(page);
+    assert.equal(await cardSecs(page), secs);
+    assert.match(await txt(page, '#result'), /What ended it\?/);
+    assert.equal(await count(page, '#result-next'), 0, 'an old entry offers no "next" block');
+    await shot(page, `boards-entry-${env.file}`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    await expectFocus(page, /^button\[1 /);
+  });
+  await closeSheet(page);
+
+  await check(`${tag}: opening a task kind shows its latest run against the similar ones`, async () => {
+    await page.locator('section[aria-labelledby="kinds-h"] button.row', { hasText: 'Chem lab report' }).first().click();
+    await card(page);
+    assert.match(await txt(page, '#result-title'), /^chem lab report$/i);
+    assert.ok((await count(page, '#result .chart circle[tabindex]')) >= 5);
+    assert.match(await txt(page, '#result'), /\d+ similar tasks since/);
+    await page.click('#result-more');
+    assert.ok((await count(page, '#similar-list .row')) >= 5);
+    await shot(page, `boards-kind-${env.file}`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+  });
+  await closeSheet(page);
+
+  await check(`${tag}: the recent task log opens and closes`, async () => {
+    await page.locator('main button', { hasText: 'Show the recent task log' }).click();
+    assert.equal(await count(page, '#task-log button.row'), 12);
+    await page.locator('main button', { hasText: 'Hide the recent task log' }).click();
+    assert.equal(await count(page, '#task-log'), 0);
+  });
+
+  await check(`${tag}: deleting an entry from its card takes it off the board, and Undo puts it back`, async () => {
+    await seg('All time').click();
+    const before = await rowSecs();
+    await page.locator('#board button.board-row').first().click();
+    await card(page);
+    await page.click('#result-more');
+    await page.click('#edit-delete');
+    await page.click('#edit-delete');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    assert.deepEqual((await rowSecs()).slice(0, 4), before.slice(1, 5));
+    await toastAction(page, 'Entry deleted.', 'Undo').click();
+    await page.waitForTimeout(300);
+    assert.deepEqual(await rowSecs(), before);
+  });
+
+  await known(
+    `${tag}: Tasks by kind shows no "fastest" time for a task done in steps`,
+    'README: a task broken into steps gets "no fastest-time records", but the PCR setup row (7 steps) shows one; a run finished without its remaining steps becomes that "fastest"',
+    async () => {
+      const row = await txt(page, page.locator('section[aria-labelledby="kinds-h"] button.row', { hasText: 'PCR setup' }).first());
+      assert.match(row, /in \d+ steps/, 'set-up: the example data has a stepped task');
+      assert.doesNotMatch(row, /fastest/, `the row reads "${row}"`);
+    },
+  );
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 7. Habits.
+async function habitsFlow(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `habits (${env.name})`;
+  await tab(page, 'Habits');
+  const cell = (habit, i) => page.locator('.habit', { hasText: habit }).locator('.grid-row .cell').nth(i); // 0 = Monday
+  const label = async (habit, i) => cell(habit, i).getAttribute('aria-label');
+
+  await check(`${tag}: with no habits the page explains them and offers Class and Gym`, async () => {
+    assert.match(await txt(page, '.empty'), /^No habits yet\./);
+    assert.equal(await page.locator('.empty .chip').count(), 2);
+    assert.equal(await count(page, '#habits-earlier'), 0);
+  });
+
+  await check(`${tag}: adding Class gives a row of seven boxes, with today (Wed) open and Friday still to come`, async () => {
+    await page.locator('.empty .chip', { hasText: 'Class' }).click();
+    await page.waitForSelector('#habit');
+    await page.locator('#habit button', { hasText: 'Add habit' }).click();
+    await page.waitForSelector('.habit');
+    assert.equal(await page.locator('.habit .grid-row .cell').count(), 7);
+    assert.equal(await label('Class', 2), 'Class, today: due today, open');
+    assert.equal(await label('Class', 1), 'Class, Tue 17 Nov: not due');
+    assert.equal(await label('Class', 4), 'Class, Fri 20 Nov: coming up');
+    assert.ok(await cell('Class', 4).isDisabled(), 'a day that has not come cannot be ticked');
+    assert.match(await txt(page, '.habit-week'), /^Today and Fri are open this week\.$/);
+    assert.equal(await txt(page, '.col-h.today'), 'We');
+  });
+
+  await check(`${tag}: a box cycles done > did not apply > open, with a toast at each step`, async () => {
+    await cell('Class', 2).click();
+    assert.equal(await label('Class', 2), 'Class, today: done');
+    assert.ok((await toasts(page)).some((t) => /^Class checked\./.test(t)));
+    await cell('Class', 2).click();
+    assert.equal(await label('Class', 2), 'Class, today: did not apply');
+    assert.ok((await toasts(page)).some((t) => /^Class: marked as not applying that day\. It is left out of your count\.$/.test(t)));
+    assert.equal((await snap(page)).checks.find((c) => c.day === '2026-11-18').v, 2);
+    await cell('Class', 2).click();
+    assert.equal(await label('Class', 2), 'Class, today: due today, open');
+    assert.ok((await toasts(page)).some((t) => /^Class: cleared\.$/.test(t)));
+    assert.equal((await snap(page)).checks.length, 0);
+  });
+
+  await check(`${tag}: ticking today and Monday shows a rolling count and what is still open`, async () => {
+    await cell('Class', 2).click();
+    await cell('Class', 0).click();
+    assert.equal(await label('Class', 0), 'Class, Mon 16 Nov: done');
+    assert.equal(await txt(page, '.habit-count'), '2 of last 2');
+    assert.match(await txt(page, '.habit-week'), /^2 this week\. Fri is open\.$/);
+    await tab(page, 'Run');
+    assert.equal(await page.getAttribute('.box', 'aria-checked'), 'true', 'the tick shows on Run too');
+    await tab(page, 'Habits');
+  });
+  await shot(page, `habits-week-${env.file}`);
+
+  await check(`${tag}: Earlier weeks opens eight weeks, oldest first, and an earlier day can be ticked there`, async () => {
+    await page.click('#habits-earlier');
+    assert.equal(await page.getAttribute('#habits-earlier', 'aria-expanded'), 'true');
+    const labels = (await page.locator('.heat-label').allInnerTexts()).map((s) => s.trim());
+    assert.deepEqual(labels, ['21 Sep', '28 Sep', '5 Oct', '12 Oct', '19 Oct', '26 Oct', '2 Nov', '9 Nov']);
+    const lastFri = page.locator('.heat-row').nth(7).locator('.cell').nth(4);
+    assert.match(await lastFri.getAttribute('aria-label'), /^Class, Fri 13 Nov: /);
+    await lastFri.click();
+    assert.equal(await lastFri.getAttribute('aria-label'), 'Class, Fri 13 Nov: done');
+    assert.equal((await snap(page)).checks.length, 3);
+    await shot(page, `habits-earlier-${env.file}`);
+    await page.click('#habits-earlier');
+    assert.equal(await count(page, '.heat'), 0);
+  });
+
+  await check(`${tag}: a second habit is added with "Add habit"; the form will not save without a name or a day`, async () => {
+    await page.click('#habit-add');
+    await page.waitForSelector('#habit');
+    const add = page.locator('#habit button', { hasText: 'Add habit' });
+    assert.ok(await add.isDisabled(), 'no name yet');
+    await page.fill('#habit-name', 'Gym');
+    assert.ok(!(await add.isDisabled()));
+    for (const d of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']) await page.locator('#habit .chip.day', { hasText: d }).click();
+    assert.ok(await add.isDisabled(), 'no day chosen');
+    for (const d of ['Tue', 'Thu', 'Sat']) await page.locator('#habit .chip.day', { hasText: d }).click();
+    await add.click();
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    assert.equal(await count(page, '.habit'), 2);
+    assert.equal(await label('Gym', 1), 'Gym, Tue 17 Nov: not due', 'the day before it was added does not count as due');
+    assert.equal(await label('Gym', 3), 'Gym, Thu 19 Nov: coming up');
+  });
+
+  await check(`${tag}: editing renames a habit and changes its days from today on`, async () => {
+    await page.locator('.habit-name', { hasText: 'Gym' }).click();
+    await page.waitForSelector('#habit');
+    assert.match(await txt(page, '#habit-title'), /^edit habit$/i);
+    assert.equal(await page.inputValue('#habit-name'), 'Gym');
+    await page.fill('#habit-name', 'Climbing');
+    await page.locator('#habit .chip.day', { hasText: 'Wed' }).click();
+    await page.locator('#habit button', { hasText: /^Save$/ }).click();
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    assert.ok((await toasts(page)).includes('Habit saved.'));
+    assert.equal(await page.locator('.habit-name', { hasText: 'Climbing' }).count(), 1);
+    assert.equal(await label('Climbing', 2), 'Climbing, today: due today, open');
+    assert.equal((await snap(page)).checks.length, 3, 'the other habit keeps its ticks');
+  });
+
+  await check(`${tag}: pausing moves a habit to Paused and takes its box off Run; resuming brings both back`, async () => {
+    await page.locator('.habit-name', { hasText: 'Climbing' }).click();
+    await page.locator('#habit button', { hasText: 'Pause this habit' }).click();
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    assert.ok((await toasts(page)).some((t) => /^Climbing paused\. Its history is kept\.$/.test(t)));
+    assert.equal(await count(page, '.habit'), 1);
+    assert.match(await txt(page, 'section[aria-labelledby="paused-h"]'), /Climbing/);
+    await tab(page, 'Run');
+    assert.deepEqual((await page.locator('.box').allInnerTexts()).map((s) => s.trim()), ['Class']);
+    await tab(page, 'Habits');
+    await page.locator('section[aria-labelledby="paused-h"] button.row').click();
+    await page.locator('#habit button', { hasText: 'Resume this habit' }).click();
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    assert.equal(await count(page, '.habit'), 2);
+    assert.equal(await count(page, 'section[aria-labelledby="paused-h"]'), 0);
+    await tab(page, 'Run');
+    assert.deepEqual((await page.locator('.box').allInnerTexts()).map((s) => s.trim()), ['Class', 'Climbing']);
+    await tab(page, 'Habits');
+  });
+
+  await check(`${tag}: deleting a habit asks twice and removes it and its box`, async () => {
+    await page.locator('.habit-name', { hasText: 'Climbing' }).click();
+    const del = page.locator('#habit button', { hasText: 'Delete habit and its history' });
+    await del.click();
+    assert.equal(await count(page, '.habit'), 2, 'one tap does not delete');
+    await page.locator('#habit button', { hasText: 'Tap again to delete' }).click();
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    assert.ok((await toasts(page)).includes('Habit deleted.'));
+    assert.equal(await count(page, '.habit'), 1);
+    assert.equal((await snap(page)).habits.length, 1);
+  });
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 8. Progress.
+async function progressFlow(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `progress (${env.name})`;
+  const tile = (name) => txt(page, `.tile:has(.tile-label:text-is("${name}")) .tile-value`);
+
+  await tab(page, 'Progress');
+  await check(`${tag}: with no data the six tiles read zero and the chart says when it will appear`, async () => {
+    assert.equal(await count(page, '.tile'), 6);
+    assert.equal(await tile('Focus time'), 'None yet');
+    for (const name of ['Focus runs', 'Tasks finished', 'Habit checks', 'Active days', 'Weeks made']) assert.equal(await tile(name), '0', name);
+    assert.match(await txt(page, 'section[aria-labelledby="days-h"] .empty'), /once you have stopped your first focus run/);
+    assert.match(await txt(page, '#save-status'), /Saved in this browser on this device only/);
+  });
+  await shot(page, `progress-empty-${env.file}`);
+
+  // One 27-minute focus run, one 6-minute task, one habit tick.
+  await tab(page, 'Run');
+  await page.click('#focus-start');
+  await page.waitForSelector('#focus-stop');
+  await age(page, 'focus', 27);
+  await page.click('#focus-stop');
+  await card(page);
+  await page.click('#result-done');
+  await page.fill('#task-desc', 'Reply to emails');
+  await page.click('#task-start');
+  await page.waitForSelector('#task-finish');
+  await age(page, 'task', 6);
+  await page.click('#task-finish');
+  await card(page);
+  await page.click('#result-done');
+  await page.evaluate(() => window.ghostLap.actions.saveHabit({ name: 'Gym', days: [true, true, true, true, true, true, true] }));
+  await page.waitForSelector('.box');
+  await page.click('.box');
+  await tab(page, 'Progress');
+
+  await check(`${tag}: the tiles count the run, the task, the tick and the day`, async () => {
+    assert.equal(await tile('Focus time'), '27 min');
+    assert.equal(await tile('Focus runs'), '1');
+    assert.equal(await tile('Tasks finished'), '1');
+    assert.equal(await tile('Habit checks'), '1');
+    assert.equal(await tile('Active days'), '1');
+    assert.equal(await tile('Weeks made'), '0');
+    assert.match(await txt(page, '.total-chip'), /^27 min focus$/);
+  });
+
+  await check(`${tag}: the chart draws 14 days with today's column, and "Show as a table" gives the same numbers`, async () => {
+    assert.equal(await count(page, '.chart rect[tabindex]'), 14);
+    assert.equal(await count(page, '.chart path'), 1, 'one column: today');
+    assert.equal(await page.locator('.chart rect[tabindex]').nth(13).getAttribute('aria-label'), 'Wed 18 Nov: 27 min');
+    assert.match(await txt(page, 'section[aria-labelledby="days-h"]'), /This week so far: 27 min of focus, 1 task\./);
+    await page.locator('main button', { hasText: 'Show as a table' }).click();
+    assert.equal(await count(page, '#days-table tbody tr'), 14);
+    assert.equal(await txt(page, page.locator('#days-table tbody tr').first()), 'Today 27 min 1 1');
+    assert.equal(await txt(page, page.locator('#days-table tbody tr').nth(1)), 'Tue 17 Nov – – –');
+    await page.locator('main button', { hasText: 'Hide the table' }).click();
+    assert.equal(await count(page, '#days-table'), 0);
+  });
+  await shot(page, `progress-own-${env.file}`);
+
+  await check(`${tag}: "How targets are chosen" opens and closes`, async () => {
+    const btn = page.locator('section[aria-labelledby="how-h"] button');
+    await btn.click();
+    assert.match(await txt(page, '.prose'), /about seven times in ten/);
+    await btn.click();
+    assert.equal(await count(page, '.prose'), 0);
+  });
+
+  await check(`${tag}: the three feedback switches change the setting and keep it across a reload`, async () => {
+    assert.deepEqual((await snap(page)).settings, { sound: true, haptics: true, motion: true });
+    await page.click('label[for="set-sound"]');
+    await page.click('label[for="set-motion"]');
+    assert.deepEqual((await snap(page)).settings, { sound: false, haptics: true, motion: false });
+    await page.waitForTimeout(400);
+    await reload(page);
+    assert.match(await txt(page, '.tab[aria-current="page"]'), /Progress/, 'the reload stays on Progress');
+    assert.deepEqual((await snap(page)).settings, { sound: false, haptics: true, motion: false });
+    assert.equal(await page.isChecked('#set-sound'), false);
+    assert.equal(await page.isChecked('#set-haptics'), true);
+    assert.equal(await page.isChecked('#set-motion'), false);
+  });
+
+  await check(`${tag}: with Animation off a result card appears all at once`, async () => {
+    await tab(page, 'Run');
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await age(page, 'focus', 3);
+    await page.click('#focus-stop');
+    await page.waitForSelector('#result');
+    assert.equal(await count(page, '#result .result-rest.in'), 1, 'the card is not staged');
+    assert.ok(near(await cardSecs(page), 180, 4));
+    await page.click('#result-done');
+    await tab(page, 'Progress');
+    await page.click('label[for="set-sound"]');
+    await page.click('label[for="set-motion"]');
+    assert.deepEqual((await snap(page)).settings, { sound: true, haptics: true, motion: true });
+  });
+
+  await check(`${tag}: example data is added, then removed (asking twice) without touching own entries`, async () => {
+    await page.click('#demo-add');
+    await page.waitForSelector('#demo-remove');
+    assert.ok((await toasts(page)).includes('Six weeks of example data added.'));
+    assert.ok(Number(await tile('Focus runs')) > 40);
+    assert.ok(Number(await tile('Weeks made')) >= 6);
+    await shot(page, `progress-example-${env.file}`);
+    await page.click('#demo-remove');
+    assert.equal(await txt(page, '#demo-remove'), 'Tap again to remove it');
+    assert.ok(Number(await tile('Focus runs')) > 40, 'one tap does not remove');
+    await page.click('#demo-remove');
+    await page.waitForSelector('#demo-add');
+    assert.equal(await tile('Focus runs'), '2');
+    assert.equal(await tile('Tasks finished'), '1');
+    assert.equal(await tile('Habit checks'), '1');
+    assert.equal(await tile('Focus time'), '30 min');
+  });
+
+  let backup = null;
+  await check(`${tag}: "Export a backup" saves a dated JSON file`, async () => {
+    const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 8000 }), page.click('#data-export')]);
+    assert.equal(dl.suggestedFilename(), 'ghost-lap-backup-2026-11-18.json');
+    backup = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-lap-')), dl.suggestedFilename());
+    await dl.saveAs(backup);
+    JSON.parse(fs.readFileSync(backup, 'utf8'));
+    await page.waitForTimeout(300);
+    assert.ok((await toasts(page)).includes('Backup file saved.'));
+  });
+
+  await check(`${tag}: "Erase everything" asks twice, empties every count, and stays empty after a reload`, async () => {
+    await page.click('#data-erase');
+    assert.equal(await txt(page, '#data-erase'), 'Tap again: this cannot be undone');
+    assert.equal(await tile('Focus runs'), '2', 'one tap does not erase');
+    await page.click('#data-erase');
+    await page.waitForTimeout(400);
+    assert.ok((await toasts(page)).includes('Everything erased.'));
+    assert.equal(await tile('Focus time'), 'None yet');
+    for (const name of ['Focus runs', 'Tasks finished', 'Habit checks', 'Active days']) assert.equal(await tile(name), '0', name);
+    await reload(page);
+    const s = await snap(page);
+    assert.equal(s.log.length + s.habits.length + s.checks.length, 0);
+    await tab(page, 'Run');
+    assert.match(await txt(page, '#status-line'), /Nothing logged yet/);
+    assert.equal(await page.locator('.empty .chip', { hasText: 'Class' }).count(), 1, 'the first-run starter is back');
+    await tab(page, 'Progress');
+  });
+
+  await check(`${tag}: importing the backup brings the erased entries back; a file that is not a backup is refused`, async () => {
+    if (!backup) throw new Error('no backup file was exported');
+    await page.setInputFiles('#data-file', backup);
+    await page.waitForTimeout(600);
+    assert.ok((await toasts(page)).some((t) => /^Backup brought in\./.test(t)));
+    assert.equal(await tile('Focus runs'), '2');
+    assert.equal(await tile('Tasks finished'), '1');
+    assert.equal(await tile('Habit checks'), '1');
+    const junk = path.join(path.dirname(backup), 'junk.json');
+    fs.writeFileSync(junk, '{"hello":1}');
+    await page.setInputFiles('#data-file', junk);
+    await page.waitForTimeout(400);
+    assert.ok((await toasts(page)).includes('That file is not a Ghost Lap backup.'));
+    assert.equal(await tile('Focus runs'), '2');
+  });
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 8b. Progress, with example data: defects that need a fuller log to show.
+async function progressDefects(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `progress, example data (${env.name})`;
+  const phone = env.vp.width < 860;
+  await loadDemo(page);
+
+  if (phone) {
+    await known(
+      `${tag}: the tooltip for today's column stays on screen`,
+      'chart tooltips are centred on the mark with no edge check, so the one for the right-most column (today) is cut off by the screen edge; the same happens to the right-most dot on a result card',
+      async () => {
+        await tab(page, 'Progress');
+        const bar = page.locator('.chart rect[tabindex]').nth(13);
+        await bar.scrollIntoViewIfNeeded();
+        await bar.hover();
+        await page.waitForSelector('.tip');
+        await shot(page, `bug-tooltip-cut-off-${env.file}`);
+        const t = await page.evaluate(() => {
+          const r = document.querySelector('.tip').getBoundingClientRect();
+          return { right: Math.round(r.right), vw: document.documentElement.clientWidth };
+        });
+        await page.mouse.move(5, 5);
+        assert.ok(t.right <= t.vw, `the tooltip ends at ${t.right}px on a ${t.vw}px screen`);
+      },
+    );
+  }
+
+  // Finish one timer so the pattern that is ready is revealed and listed on Progress.
+  await tab(page, 'Run');
+  await page.click('#focus-start');
+  await page.waitForSelector('#focus-stop');
+  await age(page, 'focus', 45);
+  await page.click('#focus-stop');
+  await card(page);
+  const revealed = (await count(page, '#result-pattern')) === 1;
+  await shot(page, `result-with-pattern-${env.file}`);
+  await page.click('#result-done');
+  await page.waitForSelector('.scrim', { state: 'detached' });
+  await tab(page, 'Progress');
+
+  const tabsReachable = async () => {
+    if (!revealed || !(await count(page, '#patterns .row'))) throw new Skip('set-up: no pattern was revealed by the example data');
+    const max = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+    const blocked = [];
+    for (let y = 0; y <= max; y += 20) {
+      await page.evaluate((y) => window.scrollTo(0, y), y);
+      const hits = await page.evaluate(HITS);
+      const bad = Object.entries(hits).filter(([, v]) => v !== 'ok');
+      if (bad.length) blocked.push(`scrolled ${y}px: ${bad.map(([k, v]) => `${k} is under ${v}`).join(', ')}`);
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(3500); // let the toast and confetti clear
+    await shot(page, `${phone ? 'bug-pattern-row-over-tab-bar' : 'progress-with-pattern'}-${env.file}`);
+    const pos = await page.evaluate(() => getComputedStyle(document.querySelector('#patterns .row')).position);
+    assert.equal(blocked.length, 0, `${blocked.length} scroll positions blocked, e.g. ${blocked[0]} (the row is position: ${pos})`);
+  };
+  if (phone) {
+    await known(
+      `${tag}: with a pattern listed, the tab bar and the header can be tapped at every scroll position`,
+      'the pattern rows have class "row top", which also matches the header rule ".top" (position: sticky; z-index: 20; background), so a pattern row paints over the fixed tab bar and takes its taps; on a 390x844 phone that is the state Progress opens in',
+      tabsReachable,
+    );
+  } else {
+    // At this size the page is too short for a pattern row to reach the header.
+    await check(`${tag}: with a pattern listed, the header tabs can be clicked at every scroll position`, async () => {
+      try {
+        await tabsReachable();
+      } catch (e) {
+        if (!(e instanceof Skip)) throw e;
+      }
+    });
+  }
+
+  await check(`${tag}: revealed patterns are listed with what they are based on`, async () => {
+    if (!revealed) return;
+    assert.match(await txt(page, '#patterns'), /Based on .*, as of Wed 18 Nov\./);
+  });
+
+  await known(
+    `${tag}: after the example data is removed, Run is back to its first-run state`,
+    'emptiness is tested with state.log.size / state.habits.size, which count deleted entries too: after removing the example data (or deleting your only entry) Run hides the habit starter, shows the "cannot send reminders" tip meant for someone with three entries, and Boards stops offering example data',
+    async () => {
+      await page.click('#demo-remove');
+      await page.click('#demo-remove');
+      await page.waitForSelector('#demo-add');
+      const own = (await snap(page)).log;
+      for (const r of own) await page.evaluate((id) => window.ghostLap.actions.deleteRec(id), r.id);
+      await tab(page, 'Run');
+      await shot(page, `bug-empty-after-example-removed-${env.file}`);
+      const main = await txt(page);
+      assert.match(main, /Nothing logged yet/, 'set-up: the log is empty again');
+      assert.equal(await page.locator('.empty .chip', { hasText: 'Class' }).count(), 1, `Run reads: "${main.slice(-230)}"`);
+    },
+  );
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 9. Layout of every screen with a full log.
+async function layout(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `layout (${env.name})`;
+  const phone = env.vp.width < 860;
+  await loadDemo(page);
+
+  const screen = async (name, file) => {
+    await check(`${tag}: ${name}: no horizontal scroll, nothing past the edge or overlapping, text readable`, async () => assertClean(page));
+    if (!(await count(page, '.scrim'))) {
+      await check(`${tag}: ${name}: scrolled to the bottom, the last control clears the tab bar`, async () => assertBottomClear(page));
+    }
+    await shot(page, `layout-${file}-${env.file}`);
+  };
+
+  await screen('Run', 'run');
+  await page.fill('#task-desc', 'Econ reading ch 9');
+  await page.waitForSelector('#task-target strong');
+  await screen('Run with a description typed', 'run-typed');
+  await page.click('#task-start');
+  await page.waitForSelector('#task-finish');
+  await page.click('#focus-start');
+  await page.waitForSelector('#focus-stop');
+  await screen('Run with both timers going', 'run-both');
+
+  await age(page, 'focus', 31);
+  await page.click('#focus-stop');
+  await card(page);
+  await screen('focus result card', 'card-focus');
+  await page.click('#result-more');
+  await page.locator('#edit-delete').scrollIntoViewIfNeeded();
+  await screen('focus result card, details open', 'card-focus-details');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.scrim', { state: 'detached' });
+
+  await age(page, 'task', 70);
+  await page.click('#task-finish');
+  await card(page);
+  await screen('slow task result card', 'card-task');
+  await page.click('#result-more');
+  await page.locator('#edit-delete').scrollIntoViewIfNeeded();
+  await screen('task result card, details open', 'card-task-details');
+  await check(`${tag}: task result card: its last control can be scrolled fully into view inside the sheet`, async () => {
+    const r = await page.evaluate(() => {
+      const b = document.querySelector('#edit-delete').getBoundingClientRect();
+      const s = document.querySelector('.sheet').getBoundingClientRect();
+      return { bottom: b.bottom, sheetBottom: s.bottom, vh: window.innerHeight };
+    });
+    assert.ok(r.bottom <= r.sheetBottom && r.bottom <= r.vh, JSON.stringify(r));
+  });
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.scrim', { state: 'detached' });
+
+  await page.locator('.chips.scroll .chip', { hasText: 'PCR setup' }).click();
+  await page.waitForSelector('#steps-panel');
+  await page.click('#step-add');
+  await page.fill('#step-add-name', 'Spin down tubes');
+  await screen('Run with a task in steps and the add-step form', 'run-steps');
+  await page.locator('button', { hasText: 'Discard this timer' }).click();
+  await page.waitForSelector('#task-desc');
+
+  await tab(page, 'Boards');
+  await page.locator('main button', { hasText: 'Show the recent task log' }).click();
+  await screen('Boards with the task log open', 'boards');
+  await tab(page, 'Habits');
+  await page.click('#habits-earlier');
+  await screen('Habits with earlier weeks open', 'habits');
+  await page.click('#habit-add');
+  await page.waitForSelector('#habit');
+  await screen('habit sheet', 'habit-sheet');
+  await page.keyboard.press('Escape');
+  await tab(page, 'Progress');
+  await page.locator('main button', { hasText: 'Show as a table' }).click();
+  await page.locator('section[aria-labelledby="how-h"] button').click();
+  // The pattern rows on this page are the subject of a BUG probe in
+  // progressDefects(); overlap is checked there, not here.
+  await check(`${tag}: Progress with the table and the explainer open: no horizontal scroll, nothing past the edge, text readable`, async () => assertClean(page, ['scroll', 'offscreen', 'contrast']));
+  await check(`${tag}: Progress: scrolled to the bottom, the last control clears the tab bar`, async () => assertBottomClear(page));
+  await shot(page, `layout-progress-${env.file}`);
+
+  if (phone) {
+    await check(`${tag}: the tab bar is fixed to the bottom of the screen and stays there when the page scrolls`, async () => {
+      const at = async () => page.evaluate(() => Math.round(document.querySelector('.tabs').getBoundingClientRect().bottom));
+      const vh = env.vp.height;
+      assert.equal(await at(), vh);
+      await page.evaluate(() => window.scrollTo(0, 600));
+      assert.equal(await at(), vh);
+      await page.evaluate(() => window.scrollTo(0, 0));
+    });
+  } else {
+    await check(`${tag}: on a wide screen the tabs sit in the header and Run and Progress use two columns`, async () => {
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.tabs')).position), 'static');
+      const cols = await page.evaluate(() => getComputedStyle(document.querySelector('.cols')).gridTemplateColumns.split(' ').length);
+      assert.equal(cols, 2);
+    });
+  }
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 9b. A 150-character description with no spaces.
+async function longText(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `150 characters, no spaces (${env.name})`;
+  const LONG = 'Supercalifragilisticexpialidocious'.repeat(5).slice(0, 150);
+  const fits = async () => assertClean(page, ['scroll', 'offscreen', 'overlap']);
+  const BUG = 'no overflow-wrap on this text, so one long word (a pasted link, say) runs off the right edge and widens the page';
+
+  await page.fill('#task-desc', LONG);
+  await check(`${tag}: typed into the task box, the screen holds`, async () => {
+    assert.equal((await page.inputValue('#task-desc')).length, 150);
+    await fits();
+  });
+  await page.click('#task-start');
+  await page.waitForSelector('#task-finish');
+  await check(`${tag}: as the running task's title, and in its rename box, the screen holds`, async () => {
+    await fits();
+    await page.click('.race-title');
+    await page.waitForSelector('#task-rename');
+    await fits();
+  });
+  await shot(page, `long-running-${env.file}`);
+  if (await count(page, '#task-rename')) await page.keyboard.press('Enter');
+
+  await page.click('#focus-start');
+  await page.waitForSelector('#focus-stop');
+  await check(`${tag}: in the focus heading ("on ‘…’") the name is shortened`, async () => {
+    await page.click('#focus-stop'); // under 2 minutes: back to the start button
+    await page.waitForSelector('#focus-start');
+    assert.match(await txt(page, '#focus-h'), /on ‘Supercalifragilisticexpialidocious…’$/i);
+    await fits();
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+  });
+  await age(page, 'focus', 5);
+  await page.click('#focus-stop');
+  await card(page);
+  await page.click('#result-more');
+  await check(`${tag}: as a focus card's "While on" fact, the card holds`, fits);
+  await closeSheet(page);
+
+  await age(page, 'task', 10);
+  await page.click('#task-finish');
+  await card(page);
+  await shot(page, `bug-long-card-title-${env.file}`);
+  await known(
+    `${tag}: as a result card's title, the card holds`,
+    'the card title (h2 in .sheet-head) has no overflow-wrap and its flex parent no min-width: 0, so one long word makes the sheet scroll sideways, about 1600px wide, with the close button pushed off to the right',
+    async () => {
+      await fits();
+      const x = await page.evaluate(() => Math.round(document.querySelector('#result button[aria-label="Close"]').getBoundingClientRect().right));
+      assert.ok(x <= env.vp.width, `the close button ends at ${x}px`);
+    },
+  );
+  await closeSheet(page);
+
+  await page.waitForTimeout(4200); // toasts gone
+  await check(`${tag}: as a start chip the name is cut with an ellipsis`, async () => {
+    const chip = page.locator('.chips.scroll .chip').first();
+    assert.ok((await chip.boundingBox()).width <= 240);
+    await fits();
+  });
+  await tab(page, 'Boards');
+  await page.locator('main button', { hasText: 'Show the recent task log' }).click();
+  await check(`${tag}: on Boards (board row, kind row, task log) the screen holds`, fits);
+  await shot(page, `long-boards-${env.file}`);
+  await tab(page, 'Run');
+
+  await page.fill('#task-desc', LONG);
+  await page.waitForSelector('#task-target strong');
+  await shot(page, `bug-long-target-line-${env.file}`);
+  await known(`${tag}: the target line under the task box stays inside the screen`, BUG, fits);
+  await page.click('#task-start');
+  await page.waitForSelector('#task-finish');
+  await shot(page, `bug-long-mark-line-${env.file}`);
+  await known(`${tag}: the running timer's target line stays inside the screen`, BUG, fits);
+  await age(page, 'task', 9 * 60);
+  await page.waitForSelector('#stale-task');
+  await shot(page, `bug-long-stale-row-${env.file}`);
+  await known(`${tag}: the "when did it end?" row stays inside the screen`, BUG, fits);
+  await page.locator('#stale-task .chip', { hasText: 'Discard' }).click();
+
+  await tab(page, 'Habits');
+  await page.click('#habit-add');
+  await page.fill('#habit-name', LONG);
+  const kept = (await page.inputValue('#habit-name')).length;
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.habit');
+  await page.waitForSelector('.toast');
+  await shot(page, `bug-long-toast-${env.file}`);
+  await known(`${tag}: a toast that quotes a long name keeps the text inside its box`, 'the toast has a max-width but no overflow-wrap, so a long word runs out of it and is cut off at the screen edge', async () => {
+    const t = await page.evaluate(() => {
+      const el = [...document.querySelectorAll('.toast')].pop();
+      const inner = el.querySelector('span');
+      return { box: Math.round(el.getBoundingClientRect().right), text: Math.round(inner.getBoundingClientRect().left + inner.scrollWidth), vw: document.documentElement.clientWidth };
+    });
+    assert.ok(t.text <= t.box + 1 && t.box <= t.vw, `the text runs to ${t.text}px; the toast ends at ${t.box}px on a ${t.vw}px screen`);
+  });
+  await page.waitForTimeout(4200); // toast gone
+  await check(`${tag}: a habit name is cut at 60 characters and its row on Habits holds`, async () => {
+    assert.equal(kept, 60);
+    await fits();
+  });
+  await page.click('#habits-earlier');
+  await page.locator('.history').scrollIntoViewIfNeeded();
+  await shot(page, `bug-long-earlier-weeks-${env.file}`);
+  await known(`${tag}: the habit's name under Earlier weeks stays inside the screen`, BUG, fits);
+  await tab(page, 'Run');
+  await check(`${tag}: the habit's box under Today holds`, fits);
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 9c. Things that sit on top of other things.
+async function overlays(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `toasts and small print (${env.name})`;
+
+  await page.click('#focus-start');
+  await page.waitForSelector('#focus-stop');
+  await page.click('#focus-stop');
+  await page.waitForSelector('.toast');
+  await page.waitForTimeout(500); // the toast slides in
+  await shot(page, `toast-save-anyway-${env.file}`);
+
+  const toastContrast = async () => {
+    const bad = await page.evaluate(() => {
+      const parse = (s) => s.match(/[\d.]+/g).map(Number);
+      const lum = ([r, g, b]) => {
+        const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      };
+      const toast = document.querySelector('.toast');
+      const bg = lum(parse(getComputedStyle(toast).backgroundColor));
+      return [toast.querySelector('span'), toast.querySelector('button')].map((el) => {
+        const fg = lum(parse(getComputedStyle(el).color));
+        return { what: el.innerText, ratio: (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05) };
+      });
+    });
+    return bad;
+  };
+  await check(`${tag}: the toast's message is readable`, async () => {
+    const [msg] = await toastContrast();
+    assert.ok(msg.ratio >= 4.5, `${msg.ratio.toFixed(2)}:1`);
+  });
+  if (env.scheme === 'dark') {
+    await known(
+      `${tag}: the toast's action ("Save anyway", "Undo") is readable`,
+      'in the dark scheme the toast is near-white (var(--ink)) and its button is amber (var(--accent)): about 1.6:1. These buttons are the only way to save a short timer or undo a delete',
+      async () => {
+        const [, action] = await toastContrast();
+        assert.ok(action.ratio >= 4.5, `"${action.what}" is ${action.ratio.toFixed(2)}:1 against the toast`);
+      },
+    );
+  } else {
+    await check(`${tag}: the toast's action ("Save anyway") is readable`, async () => {
+      const [, action] = await toastContrast();
+      assert.ok(action.ratio >= 4.5, `${action.ratio.toFixed(2)}:1`);
+    });
+  }
+
+  await check(`${tag}: a toast sits above the tab bar, not on it`, async () => {
+    const r = await page.evaluate(() => {
+      const t = document.querySelector('.toast').getBoundingClientRect();
+      const tabs = document.querySelector('.tabs');
+      const fixed = getComputedStyle(tabs).position === 'fixed';
+      return { toastBottom: t.bottom, limit: fixed ? tabs.getBoundingClientRect().top : window.innerHeight };
+    });
+    assert.ok(r.toastBottom <= r.limit, JSON.stringify(r));
+  });
+
+  // A finished task, with its card's details open.
+  await page.fill('#task-desc', 'Stats pset 7');
+  await page.click('#task-start');
+  await page.waitForSelector('#task-finish');
+  await age(page, 'task', 12);
+  await page.click('#task-finish');
+  await card(page);
+  await page.click('#result-more');
+  await page.waitForSelector('#edit-cut');
+
+  if (env.vp.width < 860) {
+    await known(
+      `${tag}: the hint in the "minutes to take off" box can be read in full`,
+      'the placeholder "Left it running? Minutes to take off" is the only visible label for that box and is cut mid-word at 390px (and more so at 320px)',
+      async () => {
+        const r = await page.evaluate(() => {
+          const el = document.querySelector('#edit-cut');
+          const cs = getComputedStyle(el);
+          const probe = document.createElement('span');
+          probe.textContent = el.placeholder;
+          probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font:${cs.font}`;
+          document.body.appendChild(probe);
+          const need = probe.getBoundingClientRect().width;
+          probe.remove();
+          return { need: Math.round(need), room: Math.round(el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) };
+        });
+        assert.ok(r.need <= r.room, `the hint needs ${r.need}px and the box has ${r.room}px`);
+      },
+    );
+
+    await known(
+      `${tag}: a toast raised from a result card does not cover the card's controls`,
+      'toasts are placed just above where the tab bar would be even when a sheet is open, so "End time moved earlier…" lands on the boxes and buttons at the bottom of the card for four seconds',
+      async () => {
+        await page.evaluate(() => {
+          const sheet = document.querySelector('.sheet');
+          sheet.scrollTop = sheet.scrollHeight;
+        });
+        await page.fill('#edit-cut', '2');
+        await page.locator('.details button', { hasText: 'Shorten' }).click();
+        await page.waitForSelector('.toast >> text=End time moved earlier');
+        await page.waitForTimeout(300);
+        await shot(page, `bug-toast-over-card-controls-${env.file}`);
+        const covered = await page.evaluate(() => {
+          const t = [...document.querySelectorAll('.toast')].pop().getBoundingClientRect();
+          return [...document.querySelectorAll('#result input, #result button')]
+            .filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.height > 0 && Math.min(r.right, t.right) - Math.max(r.left, t.left) > 4 && Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top) > 4;
+            })
+            .map((el) => el.id || el.innerText.trim());
+        });
+        assert.deepEqual(covered, [], `the toast lies over: ${covered.join(', ')}`);
+      },
+    );
+  }
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 10. Keyboard.
+async function keyboard(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `keyboard (${env.name})`;
+
+  await check(`${tag}: on a wide screen the cursor starts in the task box`, async () => {
+    await expectFocus(page, 'input#task-desc[What are you starting?]');
+  });
+
+  await check(`${tag}: Enter in the task box starts the task, and Tab then goes to its controls`, async () => {
+    await page.keyboard.type('Read chapter 4');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#task-finish');
+    assert.equal((await snap(page)).active.task.desc, 'Read chapter 4');
+    const next = [];
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press('Tab');
+      next.push(await focused(page));
+    }
+    assert.deepEqual(next, ['button[Read chapter 4]', 'button#task-pause[Pause]', 'button#task-finish[FINISH]']);
+  });
+
+  await check(`${tag}: Enter on Finish opens the card; Escape closes it; typing then lands in the task box`, async () => {
+    await age(page, 'task', 30);
+    await page.keyboard.press('Enter');
+    await card(page);
+    await expectFocus(page, /^div#result\[/, 'focus moves into the card');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    await expectFocus(page, 'input#task-desc[What are you starting?]');
+  });
+  await closeSheet(page);
+
+  await loadDemo(page);
+  for (const name of ['Run', 'Boards', 'Habits', 'Progress']) {
+    await check(`${tag}: Tab reaches every control on ${name}`, async () => {
+      await tab(page, name);
+      if (name === 'Habits') await page.click('#habits-earlier');
+      await page.evaluate(() => {
+        if (document.activeElement) document.activeElement.blur();
+        window.scrollTo(0, 0);
+      });
+      const want = await page.evaluate(CONTROLS);
+      const got = await tabStops(page);
+      const missing = want.filter((w) => !got.includes(w));
+      assert.ok(want.length >= 10, `only ${want.length} controls found`);
+      assert.deepEqual(missing, []);
+    });
+  }
+
+  await check(`${tag}: the focused control is outlined`, async () => {
+    await tab(page, 'Boards');
+    await page.keyboard.press('Tab');
+    const o = await page.evaluate(() => {
+      const cs = getComputedStyle(document.activeElement);
+      return { style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) };
+    });
+    assert.equal(o.style, 'solid');
+    assert.ok(o.width >= 2);
+  });
+
+  await check(`${tag}: a habit box takes Enter and Space`, async () => {
+    await tab(page, 'Habits');
+    const box = page.locator('.habit .cell.today').first();
+    await box.focus();
+    await page.keyboard.press('Enter');
+    assert.match(await box.getAttribute('aria-label'), /: done$/);
+    await page.keyboard.press('Space');
+    assert.match(await box.getAttribute('aria-label'), /: did not apply$/);
+    assert.ok(await box.evaluate((el) => el === document.activeElement), 'focus stays on the box');
+  });
+
+  await check(`${tag}: a sheet opened with the keyboard takes focus, Tab stays inside it, Escape returns to the button`, async () => {
+    await page.locator('#habit-add').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#habit');
+    await expectFocus(page, 'input#habit-name[Stats lecture, gym, ...]');
+    const stops = await tabStops(page, 30);
+    assert.ok(stops.length >= 9, `${stops.length} stops`);
+    const outside = await page.evaluate(() => !document.querySelector('.sheet').contains(document.activeElement));
+    assert.ok(!outside, 'focus left the sheet');
+    for (const s of stops) assert.doesNotMatch(s, /habit-add|Show the last|Boards|Progress/, `Tab reached ${s} behind the sheet`);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    await expectFocus(page, 'button#habit-add[Add habit]');
+  });
+  await closeSheet(page);
+
+  await check(`${tag}: a board entry opened with Enter closes with Escape and focus returns to its row`, async () => {
+    await tab(page, 'Boards');
+    const row = page.locator('#board button.board-row').first();
+    await row.focus();
+    const before = await focused(page);
+    await page.keyboard.press('Enter');
+    await card(page);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    await expectFocus(page, before);
+  });
+  await closeSheet(page);
+
+  await check(`${tag}: a tap outside a sheet, and its X, close it`, async () => {
+    await page.locator('#board button.board-row').first().click();
+    await card(page);
+    await page.mouse.click(20, 400);
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    await page.locator('#board button.board-row').first().click();
+    await card(page);
+    await page.locator('#result button[aria-label="Close"]').click();
+    await page.waitForSelector('.scrim', { state: 'detached' });
+  });
+  await closeSheet(page);
+
+  await tab(page, 'Run');
+  await page.fill('#task-desc', 'Keyboard test');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#task-finish');
+  await age(page, 'task', 3);
+  await page.locator('#task-finish').focus();
+  await page.keyboard.press('Enter');
+  await card(page);
+
+  await check(`${tag}: Tab goes round inside a result card`, async () => {
+    const stops = await tabStops(page, 60);
+    assert.ok(stops.includes('button#result-done[Done for now]'));
+    assert.ok(await page.evaluate(() => document.querySelector('.sheet').contains(document.activeElement)), 'focus left the card');
+    await page.locator('#result').focus();
+  });
+
+  await known(
+    `${tag}: Shift+Tab on a card that has just opened stays inside the card`,
+    'the card itself holds focus when it opens, and the trap only wraps when focus is on its first control, so Shift+Tab walks out to the page behind the dimmed layer (aria-modal="true")',
+    async () => {
+      await page.keyboard.press('Shift+Tab');
+      const where = await focused(page);
+      const inside = await page.evaluate(() => document.querySelector('.sheet').contains(document.activeElement));
+      assert.ok(inside, `focus went to ${where}, behind the card`);
+    },
+  );
+
+  await check(`${tag}: "New task" on a result card closes it and puts the cursor in the task box`, async () => {
+    await page.click('#result-new-task');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    await expectFocus(page, 'input#task-desc[What are you starting?]');
+  });
+  await closeSheet(page);
+
+  await check(`${tag}: the address picks the tab: #habits opens Habits, nonsense opens Run, the brand goes to Run`, async () => {
+    await page.goto(URL + '#habits');
+    await reload(page);
+    assert.match(await txt(page, '.tab[aria-current="page"]'), /Habits/);
+    await page.evaluate(() => {
+      window.location.hash = '#boards';
+    });
+    await page.waitForTimeout(200);
+    assert.match(await txt(page, '.tab[aria-current="page"]'), /Boards/);
+    await page.click('.brand');
+    assert.match(await txt(page, '.tab[aria-current="page"]'), /Run/);
+    await page.goto(URL + '#nonsense');
+    await reload(page);
+    assert.match(await txt(page, '.tab[aria-current="page"]'), /Run/);
+  });
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 11. Days that are not this Wednesday afternoon.
+async function otherDays(browser, env) {
+  const tag = `other days (${env.name})`;
+  {
+    const { ctx, page, errors } = await open(browser, env, { time: '2026-11-17T10:00:00-05:00' });
+    await check(`${tag}: on a Tuesday the Class starter (Mon/Wed/Fri) adds the habit and Today says nothing is scheduled`, async () => {
+      await page.locator('.empty .chip', { hasText: 'Class' }).click();
+      await page.locator('#habit button', { hasText: 'Add habit' }).click();
+      await page.waitForSelector('#today-h');
+      assert.equal(await count(page, '.box'), 0);
+      assert.match(await txt(page, 'section[aria-labelledby="today-h"]'), /Nothing is scheduled for Tue\./);
+      assert.deepEqual(errors, []);
+    });
+    await ctx.close();
+  }
+  {
+    const { ctx, page, errors } = await open(browser, env, { time: '2026-11-19T03:57:00-05:00' });
+    await check(`${tag}: before 04:00 it is still yesterday; at 04:00 the open page moves to the new day`, async () => {
+      await page.evaluate(() => window.ghostLap.actions.saveHabit({ name: 'Gym', days: [true, true, true, true, true, true, true] }));
+      await page.waitForSelector('.box');
+      await page.click('.box');
+      assert.equal((await snap(page)).checks[0].day, '2026-11-18', 'a tick at 03:57 on Thursday belongs to Wednesday');
+      await tab(page, 'Habits');
+      assert.equal(await txt(page, '.col-h.today'), 'We');
+      await page.clock.fastForward('05:00');
+      await page.waitForTimeout(600);
+      assert.equal(await txt(page, '.col-h.today'), 'Th');
+      await tab(page, 'Run');
+      assert.equal(await page.getAttribute('.box', 'aria-checked'), 'false', "Thursday's box is open");
+      assert.deepEqual(errors, []);
+    });
+    await ctx.close();
+  }
+  {
+    const { ctx, page, errors } = await open(browser, env, { time: '2026-11-23T09:00:00-05:00' });
+    await check(`${tag}: on a Monday morning the week's board is empty and says the top spot is open`, async () => {
+      await loadDemo(page);
+      await tab(page, 'Boards');
+      assert.equal(await page.locator('.seg button', { hasText: 'This week' }).getAttribute('aria-pressed'), 'true');
+      assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /No focus runs yet this week\. The next one is first\./);
+      assert.deepEqual(errors, []);
+    });
+    await ctx.close();
+  }
+  {
+    const { ctx, page, errors } = await open(browser, env, { reducedMotion: 'reduce' });
+    await check(`${tag}: with the system set to reduce motion, a result card appears all at once`, async () => {
+      await page.click('#focus-start');
+      await page.waitForSelector('#focus-stop');
+      await age(page, 'focus', 6);
+      await page.click('#focus-stop');
+      await page.waitForSelector('#result');
+      assert.equal(await count(page, '#result .result-rest.in'), 1);
+      assert.equal(await page.locator('#result .result-line:not(.in)').count(), 0);
+      assert.ok(near(await cardSecs(page), 360, 4));
+      assert.deepEqual(errors, []);
+    });
+    await ctx.close();
+  }
+  {
+    const { ctx, page, errors } = await open(browser, env, { time: '2026-11-18T23:50:00-05:00' });
+    await check(`${tag}: a focus run across midnight is one run, filed under the day it started`, async () => {
+      await page.click('#focus-start');
+      await page.waitForSelector('#focus-stop');
+      await page.clock.fastForward('30:00');
+      await page.waitForTimeout(400);
+      assert.ok(near(await timerSecs(page, 'Focus time'), 1800, 4));
+      await page.click('#focus-stop');
+      await card(page);
+      await page.click('#result-done');
+      await tab(page, 'Boards');
+      assert.match(await txt(page, '#board'), /^1 30:0\d (new )?today$/i);
+      await tab(page, 'Progress');
+      assert.equal(await page.locator('.chart rect[tabindex]').nth(13).getAttribute('aria-label'), 'Wed 18 Nov: 30 min');
+      assert.deepEqual(errors, []);
+    });
+    await ctx.close();
+  }
+}
+
+// ---------------------------------------------------------------- run
+
+(async () => {
+  fs.mkdirSync(SHOTS, { recursive: true });
+  if (!fs.existsSync(path.resolve(__dirname, '../../dist/index.html'))) {
+    console.log('FAIL   dist/index.html is missing: run "npm run build" first');
+    process.exit(1);
+  }
+  const browser = await chromium.launch();
+  const jobs = [];
+  const run = (name, fn) => jobs.push({ name, fn });
+
+  for (const env of [ENV.phoneLight, ENV.phoneDark, ENV.laptopLight, ENV.laptopDark]) run(`first run (${env.name})`, () => firstRun(browser, env));
+  for (const env of [ENV.phoneLight, ENV.laptopDark]) {
+    run(`task (${env.name})`, () => taskFlow(browser, env));
+    run(`focus (${env.name})`, () => focusFlow(browser, env));
+    run(`both timers (${env.name})`, () => bothTimers(browser, env));
+  }
+  run('left running (phone light)', async () => {
+    const errs = (await staleTimers(browser, ENV.phoneLight, true)).flat();
+    await check('left running (phone light): no console errors or uncaught exceptions', async () => assert.deepEqual(errs, []));
+  });
+  run('left running (laptop dark)', async () => {
+    const errs = (await staleTimers(browser, ENV.laptopDark, false)).flat();
+    await check('left running (laptop dark): no console errors or uncaught exceptions', async () => assert.deepEqual(errs, []));
+  });
+  for (const env of [ENV.phoneDark, ENV.laptopLight]) {
+    run(`boards (${env.name})`, () => boardsFlow(browser, env));
+    run(`habits (${env.name})`, () => habitsFlow(browser, env));
+    run(`progress (${env.name})`, () => progressFlow(browser, env));
+  }
+  for (const env of [ENV.phoneLight, ENV.laptopLight]) run(`progress, example data (${env.name})`, () => progressDefects(browser, env));
+  for (const env of [ENV.smallLight, ENV.phoneLight, ENV.phoneDark, ENV.laptopLight, ENV.laptopDark]) run(`layout (${env.name})`, () => layout(browser, env));
+  for (const env of [ENV.smallLight, ENV.phoneLight]) run(`150 characters (${env.name})`, () => longText(browser, env));
+  for (const env of [ENV.phoneLight, ENV.phoneDark, ENV.laptopDark]) run(`toasts (${env.name})`, () => overlays(browser, env));
+  run('keyboard (laptop light)', () => keyboard(browser, ENV.laptopLight));
+  run('other days (phone light)', () => otherDays(browser, ENV.phoneLight));
+
+  // FLOWS_JOBS=1 runs the scenarios one after another.
+  const width = Math.max(1, Math.min(8, Number(process.env.FLOWS_JOBS) || 4));
+  const lines = jobs.map(() => []);
+  const done = jobs.map(() => false);
+  let next = 0;
+  let printed = 0;
+  const worker = async () => {
+    while (next < jobs.length) {
+      const i = next++;
+      await sink.run(lines[i], async () => {
+        try {
+          await jobs[i].fn();
+        } catch (e) {
+          tally.fail++;
+          say(`FAIL   ${jobs[i].name}: the scenario stopped part-way\n         ${short(e)}`);
+        }
+      });
+      done[i] = true;
+      while (printed < jobs.length && done[printed]) console.log(lines[printed++].join('\n'));
+    }
+  };
+  await Promise.all(Array.from({ length: width }, worker));
+
+  await browser.close();
+  console.log(
+    `\n${tally.fail ? 'FAIL' : 'PASS'} screens test: ${tally.pass} passed, ${tally.fail} failed, ${tally.bug} known defects reproduced` +
+      `${tally.fixed ? `, ${tally.fixed} known defects no longer reproduce` : ''}${tally.skip ? `, ${tally.skip} skipped` : ''}. Screenshots in test/e2e/shots/.`,
+  );
+  process.exit(tally.fail ? 1 : 0);
+})().catch((e) => {
+  console.error('FAIL screens test crashed:', e);
+  process.exit(1);
+});
