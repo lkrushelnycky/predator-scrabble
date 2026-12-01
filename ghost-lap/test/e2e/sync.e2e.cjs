@@ -11,6 +11,7 @@
 // THE MOCK. installMock() below runs in the page before the app. It gives
 // the page window.claude.use('db' | 'user' | 'downloads') with the call
 // shapes of the real capability (collection(path).doc(id).set(body),
+// doc(id).get() with metadata.fromCache, doc(id).acquire({ holder, ttlMs }),
 // collection.limit(n).onSnapshot(next, error), snapshots of frozen documents
 // where an unchanged document is the same object, set() replacing the whole
 // document, the documented error codes). The "account store" is the
@@ -20,6 +21,13 @@
 // The app's OWN local-storage keys are renamed per page ("dev:<device>:...")
 // so that two pages behave like two devices with separate caches rather
 // than two tabs of one browser.
+//
+// The store has a clock of its own: the real one, whatever a page's faked
+// clock (skewMs) says. acquire() answers with it, and a granted lease
+// leaves its document behind in the collection, as a listener would see it.
+// get() honours "down" and "latency" like every other call, and with
+// readsFromCache it answers from what this page last saw, marked
+// metadata.fromCache: a read the store has not confirmed.
 //
 // By default a listener only ever sees what the store holds. With
 // { optimistic: true } the mock also does what the capability's contract
@@ -35,6 +43,7 @@
 //          what is wrong and, in brackets, what was seen. When one starts
 //          passing it prints FIXED: change its bug( to check( and drop the
 //          description. A probe that cannot run at all prints SKIP.
+//          There are none at the moment.
 //
 // ONLY=7h,9d node test/e2e/sync.e2e.cjs runs just those checks.
 
@@ -51,6 +60,8 @@ const MIN = 60_000;
 
 /* eslint-disable no-undef */
 function installMock(cfg) {
+  // The store's clock: this page's clock before it is skewed.
+  const StoreDate = Date;
   // This device's clock is off by cfg.skewMs.
   if (cfg.skewMs) {
     const Real = Date;
@@ -72,6 +83,7 @@ function installMock(cfg) {
   const APP = 'ghost-lap:';
   const DEV = `dev:${cfg.device}:`;
   const DB = 'mockdb:';
+  const LEASE = 'mocklease:';
   const latency = cfg.latency == null ? 10 : cfg.latency;
 
   // --- each page is its own "device": the app's keys are renamed
@@ -105,13 +117,17 @@ function installMock(cfg) {
   const listeners = new Set();
   const pending = new Map(); // key -> json, own writes not yet confirmed (optimistic mode)
   const inflight = new Map(); // key -> set() calls not yet settled
+  const known = new Map(); // key -> json, what this page last saw of each document (its cache)
   const mock = {
     cfg,
     ctl,
     down: Boolean(cfg.down), // this device cannot reach the store
-    fail: cfg.fail || null, // { code, onlyNew, ids, times }; code "hang" = never answered, "slow" = answered after { ms }
+    readsFromCache: Boolean(cfg.readsFromCache), // get() answers from this page's cache, marked fromCache
+    fail: cfg.fail || null, // for set(): { code, onlyNew, ids, times }; code "hang" = never answered, "slow" = answered after { ms }
     listenError: cfg.listenError || null, // new listeners end with this code
     sets: [], // every set() call: { id, t, result }
+    gets: [], // every get() call: { id, t, result }
+    acquires: [], // every acquire() call: { id, result }
     overlaps: 0, // set() calls made while an earlier one for the same document was unsettled
     listens: 0, // onSnapshot calls so far
     saved: [], // downloads.save() calls
@@ -165,6 +181,7 @@ function installMock(cfg) {
     const ids = [...view.keys()].sort().slice(0, l.limit);
     const docs = ids.map((id) => {
       const json = view.get(id);
+      known.set(`${DB}${l.col}/${id}`, json);
       const pend = pending.has(`${DB}${l.col}/${id}`);
       const had = l.cache.get(id);
       if (had && had.json === json && had.pend === pend) return had.snap;
@@ -260,6 +277,7 @@ function installMock(cfg) {
               setTimeout(() => {
                 settled();
                 rawSet.call(window.localStorage, key, json);
+                known.set(key, json);
                 rec.result = 'ok, late';
                 notify(colPath, latency);
                 resolve();
@@ -275,6 +293,7 @@ function installMock(cfg) {
               return;
             }
             rawSet.call(window.localStorage, key, json);
+            known.set(key, json);
             rec.result = 'ok';
             notify(colPath, latency);
             resolve();
@@ -282,12 +301,57 @@ function installMock(cfg) {
         });
       },
       get() {
+        const rec = { id, t: Date.now(), result: 'pending' };
+        mock.gets.push(rec);
         return new Promise((resolve, reject) => {
           setTimeout(() => {
-            if (mock.down) return reject(err('unavailable'));
+            const answer = (json, fromCache) => {
+              const body = json == null ? undefined : freeze(JSON.parse(json));
+              rec.result = fromCache ? 'from cache' : 'ok';
+              resolve(Object.freeze({ id, exists: json != null, data: () => body, metadata: Object.freeze({ fromCache, hasPendingWrites: false }) }));
+            };
+            // Not confirmed by the store: whatever this page saw last.
+            if (mock.readsFromCache) return answer(known.get(key), true);
+            if (mock.down) {
+              rec.result = 'unavailable';
+              return reject(err('unavailable'));
+            }
             const json = rawGet.call(window.localStorage, key);
-            const body = json === null ? undefined : freeze(JSON.parse(json));
-            return resolve(Object.freeze({ id, exists: json !== null, data: () => body, metadata: Object.freeze({ fromCache: false, hasPendingWrites: false }) }));
+            if (json !== null) known.set(key, json);
+            return answer(json, false);
+          }, latency);
+        });
+      },
+      acquire(opts) {
+        const rec = { id, result: 'pending' };
+        mock.acquires.push(rec);
+        return new Promise((resolve, reject) => {
+          setTimeout(() => {
+            if (mock.down) {
+              rec.result = 'unavailable';
+              return reject(err('unavailable'));
+            }
+            if (!opts || typeof opts.holder !== 'string' || !opts.holder) {
+              rec.result = 'invalid_argument';
+              return reject(err('invalid_argument', 'mock: acquire needs a holder'));
+            }
+            // By the store's clock, not this page's.
+            const now = StoreDate.now();
+            const held = JSON.parse(rawGet.call(window.localStorage, LEASE + docPath) || 'null');
+            if (held && held.exp > now && held.holder !== opts.holder) {
+              rec.result = 'busy';
+              return resolve({ acquired: false, expiresAt: new StoreDate(held.exp).toISOString() });
+            }
+            const exp = now + Math.min(600_000, Math.max(1000, opts.ttlMs || 30_000));
+            rawSet.call(window.localStorage, LEASE + docPath, JSON.stringify({ holder: opts.holder, exp }));
+            // A granted lease leaves the document behind, with opts.data merged in.
+            const had = rawGet.call(window.localStorage, key);
+            if (had === null || opts.data) {
+              rawSet.call(window.localStorage, key, JSON.stringify({ ...(had === null ? {} : JSON.parse(had)), ...(opts.data || {}) }));
+              notify(colPath, latency);
+            }
+            rec.result = 'granted';
+            return resolve({ acquired: true, version: 1, expiresAt: new StoreDate(exp).toISOString(), holder: opts.holder });
           }, latency);
         });
       },
@@ -533,6 +597,12 @@ const statusText = async (page) => {
   return t;
 };
 const saved = (page) => until(page, () => window.ghostLap.store.status.state === 'saved');
+/** Calls this page has made to the store: reads and writes. */
+const calls = (page) => page.evaluate(() => window.__mock.gets.length + window.__mock.sets.length);
+/** This device has asked the store the time and worked out its clock offset. */
+const clockKnown = (page) => until(page, () => window.ghostLap.store.clockOffset !== null, null, 20000);
+/** A key of the app's own local storage on this page's device. */
+const appKey = (page, key) => page.evaluate((key) => window.localStorage.getItem(key), key);
 const serverDocs = (page, uid) => page.evaluate((col) => window.__mock.docs(col), `data/users/${uid}`);
 const serverItems = async (page, uid) => {
   const docs = await serverDocs(page, uid);
@@ -716,10 +786,11 @@ async function twoDevices() {
     await saved(A);
     await saved(B);
     await wait(1500); // let any echo writes settle
-    const before = await A.evaluate(() => window.__mock.sets.length) + await B.evaluate(() => window.__mock.sets.length);
+    const before = (await calls(A)) + (await calls(B));
     await wait(2500);
-    const after = await A.evaluate(() => window.__mock.sets.length) + await B.evaluate(() => window.__mock.sets.length);
-    same(after, before, 'set() calls while both devices are idle (a write loop would show here)');
+    const after = (await calls(A)) + (await calls(B));
+    same(after, before, 'get() and set() calls while both devices are idle (a write loop would show here)');
+    ok(Object.keys(await serverDocs(A, ALICE)).includes('clock'), 'precondition: the scratch document left by the clock check is in the collection');
   });
 
   await check('2c. account: changes made while a write is in flight are sent after it, one write at a time per document', async () => {
@@ -738,6 +809,18 @@ async function twoDevices() {
     same(await page.evaluate(() => window.__mock.overlaps), 0, 'overlapping set() calls to one document');
     const n = await page.evaluate(() => window.__mock.sets.filter((x) => x.id === 'active').length);
     ok(n <= 3, `four changes in half a second are sent in at most three writes (${n})`);
+    // Every write was preceded by a read of the same document, answered before the write was made.
+    const unread = await page.evaluate(() => {
+      const m = window.__mock;
+      const counted = {};
+      return m.sets.filter((w) => {
+        const before = m.gets.filter((g) => g.id === w.id && g.t <= w.t && g.result === 'ok').length;
+        const fresh = before > (counted[w.id] || 0);
+        counted[w.id] = before;
+        return !fresh;
+      }).length;
+    });
+    same(unread, 0, 'set() calls not preceded by a get() of their own');
     await slowCtx.close();
   });
 
@@ -785,25 +868,53 @@ async function twoDevices() {
     await saved(A);
   });
 
-  await bug(
-    '3c. account: a timer handed to a device whose clock differs must keep its length',
-    'the running time is the stopping device\'s clock minus the start written by the other device\'s clock. When that start lies in this device\'s future, model.js timerStart() counts from the moment this device first saw the timer instead, so opening the second device and finishing there still discards the task as "Under 20 seconds" (and a reload starts the count again); with a smaller difference the length is simply off by it (2 minutes ahead: a 5 minute task is saved as 3)',
-    async () => {
-      const skewCtx = await newContext();
-      const fast = await open(skewCtx, { device: 'dA', uid: ALICE, skewMs: 10 * MIN });
-      const right = await open(skewCtx, { device: 'dB', uid: ALICE });
-      await saved(fast);
-      await fast.evaluate(() => window.ghostLap.actions.startTask('Essay draft', {}, Date.now() - 5 * 60_000));
-      await until(right, () => Boolean(window.ghostLap.store.state.active.task));
-      await right.bringToFront();
-      await right.click('#task-finish');
+  // The store's clock is the same for every device (see the mock's acquire).
+  // Each device works out how far its own clock is from it, a started timer
+  // carries the starter's offset, and the device that stops it reads the
+  // start on its own clock (model.js timerStart).
+  await check('3c. account: a timer handed to a device whose clock differs by minutes keeps its length, whichever of the two is off', async () => {
+    const skewCtx = await newContext();
+    const fast = await open(skewCtx, { device: 'dA', uid: ALICE, skewMs: 10 * MIN });
+    const right = await open(skewCtx, { device: 'dB', uid: ALICE });
+    await saved(fast);
+    await saved(right);
+    // Both ask the store the time; the second waits for the first one's lease to run out.
+    await clockKnown(fast);
+    await clockKnown(right);
+    const offsets = [await fast.evaluate(() => window.ghostLap.store.clockOffset), await right.evaluate(() => window.ghostLap.store.clockOffset)];
+    ok(Math.abs(offsets[0] + 10 * MIN) < 1000 && Math.abs(offsets[1]) < 1000, `each device knows its clock offset: ${offsets.join(' and ')} ms`);
+    same(await calls(fast) + await calls(right), 0, 'reads and writes caused by asking the time (the scratch document is no data)');
+
+    const handOver = async (from, to, desc) => {
+      await from.evaluate((desc) => window.ghostLap.actions.startTask(desc, {}, Date.now() - 5 * 60_000), desc);
+      await until(to, () => Boolean(window.ghostLap.store.state.active.task));
+      const slot = await to.evaluate(() => window.ghostLap.store.state.active.task);
+      await to.bringToFront();
+      await to.waitForSelector('#task-finish');
+      await to.click('#task-finish');
       await wait(500);
-      const toast = (await right.locator('.toasts').innerText()).replace(/\s+/g, ' ').trim();
-      const recs = (await summary(right)).tasks;
-      await skewCtx.close();
-      ok(recs.length === 1 && Math.abs(recs[0].ms - 5 * MIN) < 30_000, `a task started 5 minutes ago on the other device: ${recs.length ? `saved as ${Math.round(recs[0].ms / 1000)} s` : `not saved, toast "${toast}"`}`);
-    },
-  );
+      const toast = (await to.locator('.toasts').innerText()).replace(/\s+/g, ' ').trim();
+      const rec = (await summary(to)).tasks.find((t) => t.desc === desc);
+      await to.keyboard.press('Escape');
+      return { slot, rec, toast };
+    };
+    // The starter's clock is ten minutes fast: the start it wrote is in the other device's future.
+    const a = await handOver(fast, right, 'Essay draft');
+    ok(Math.abs(a.slot.off + 10 * MIN) < 1000, `the running timer carries the starter's offset (${a.slot.off})`);
+    ok(a.rec && Math.abs(a.rec.ms - 5 * MIN) < 30_000, `started 5 minutes ago on the fast device, finished on the right one: ${a.rec ? `saved as ${Math.round(a.rec.ms / 1000)} s` : `not saved, toast "${a.toast}"`}`);
+    await until(fast, () => !window.ghostLap.store.state.active.task);
+    // The other way round: the device that stops it is the one whose clock is fast (the start reads as 15 minutes ago there).
+    const b = await handOver(right, fast, 'Second draft');
+    ok(Math.abs(b.slot.off) < 1000, `the running timer carries the starter's offset (${b.slot.off})`);
+    ok(b.rec && Math.abs(b.rec.ms - 5 * MIN) < 30_000, `started 5 minutes ago on the right device, finished on the fast one: ${b.rec ? `saved as ${Math.round(b.rec.ms / 1000)} s` : `not saved, toast "${b.toast}"`}`);
+    // A timer started and stopped on the same device is untouched, fast clock or not.
+    await until(right, () => !window.ghostLap.store.state.active.task);
+    await fast.evaluate(() => window.ghostLap.actions.startTask('All on the fast device', {}, Date.now() - 7 * 60_000));
+    const own = await fast.evaluate(() => window.ghostLap.actions.finishTask({}).rec);
+    ok(Math.abs(own.ms - 7 * MIN) < 5000 && !own.edited, `a task timed on one device keeps its own times (${Math.round(own.ms / 1000)} s${own.edited ? ', tagged edited' : ''})`);
+    same([...fast.errors, ...right.errors], [], 'console errors');
+    await skewCtx.close();
+  });
 
   // (4) Offline on both, then recovery.
   await check('4. account: records made on both devices while the store rejects writes ("unavailable") are on both after it recovers', async () => {
@@ -1073,38 +1184,98 @@ async function ownerWindow() {
     await ctx.close();
   });
 
-  await bug(
-    '6f. after sign-out, the last signed-in person\'s data must not be drawn for, or changed by, whoever opens the page',
-    'persist.js adoptLocal(null): when the viewer cannot be identified (signed out, or user.id() is null) the copy of the person who used the browser last is loaded, drawn and saved to, against the rule at the top of the file ("One person\'s copy is never drawn for ... another"). The status reads "Saved in this browser on this device only" with no word that nobody is signed in. Whatever the unidentified visitor does goes into that person\'s copy and is uploaded the next time they sign in here, "Erase everything" included',
-    async () => {
-      const ctx = await newContext();
-      const alice = await open(ctx, { device: 'shared', uid: ALICE });
-      await addHabit(alice, "Alice's habit");
-      const t = await addTask(alice, "Alice's private task");
-      await saved(alice);
-      await wait(400);
-      await alice.close();
-      // Alice has signed out. Somebody opens the page.
-      const visitor = await open(ctx, { device: 'shared', signedOut: true });
-      await until(visitor, () => !window.ghostLap.store.loading && window.ghostLap.store.status.state !== 'starting', null, 12000);
-      await wait(300);
-      const shown = /Alice's habit/.test(await visitor.locator('body').innerText());
-      const st = await status(visitor);
-      await visitor.evaluate(() => window.ghostLap.actions.eraseAll());
-      await wait(500);
-      await visitor.close();
-      // Alice signs in again on this browser.
-      const back = await open(ctx, { device: 'shared', uid: ALICE });
-      await saved(back);
-      await wait(1500);
-      const kept = (await serverItems(back, ALICE)).some((r) => r.id === t);
-      await ctx.close();
-      const problems = [];
-      if (shown) problems.push(`a signed-out visitor is shown Alice's habit and tasks (status ${JSON.stringify(st)})`);
-      if (!kept) problems.push("the visitor's \"Erase everything\" emptied Alice's account store when she signed in again");
-      ok(problems.length === 0, problems.join('; '));
-    },
-  );
+  await check('6f. a viewer who cannot be identified is not shown the last signed-in person\'s data, cannot change it, and is told why the page is empty', async () => {
+    const ctx = await newContext();
+    const alice = await open(ctx, { device: 'shared', uid: ALICE });
+    await addHabit(alice, "Alice's habit");
+    const t = await addTask(alice, "Alice's private task");
+    await saved(alice);
+    await wait(400);
+    await alice.close();
+    // Alice has signed out (or the viewer does not say who is looking). Somebody opens the page.
+    const visitor = await open(ctx, { device: 'shared', signedOut: true });
+    await until(visitor, () => !window.ghostLap.store.loading && window.ghostLap.store.status.state !== 'starting', null, 12000);
+    await wait(300);
+    ok(!/Alice/.test(await visitor.locator('body').innerText()), "the visitor's screen shows none of Alice's data");
+    const s = await summary(visitor);
+    ok(s.tasks.length + s.habits.length + s.checks.length === 0, "the visitor's state holds none of Alice's data");
+    // The page says so, and keeps saying so.
+    const st = await status(visitor);
+    ok(st.mode === 'device' && st.state === 'problem' && /Could not confirm who is signed in to Claude/.test(st.detail) && /kept on this device/.test(st.detail), `the status explains the empty page (${JSON.stringify(st)})`);
+    ok(/Could not confirm who is signed in/.test(await statusText(visitor)), 'the status line on Progress says it');
+    ok(/Saving problem/.test(await visitor.locator('header').innerText()), 'the header points to it');
+    // What the visitor does stays out of Alice's copy.
+    const aliceCopy = await appKey(visitor, 'ghost-lap:v1:user:u_alice');
+    await visitor.evaluate(() => window.ghostLap.actions.eraseAll());
+    const logged = await addTask(visitor, 'Logged while nobody was identified');
+    await wait(500);
+    same((await status(visitor)).state, 'problem', 'the notice is still there after changes');
+    same(await appKey(visitor, 'ghost-lap:v1:user:u_alice'), aliceCopy, "Alice's local copy after the visitor's erase and new task");
+    same(await appKey(visitor, 'ghost-lap:v1:last'), ALICE, 'who used this browser last');
+    ok((await appKey(visitor, 'ghost-lap:v1:data')).includes(logged), "the visitor's task is kept on this device, in the copy that belongs to nobody");
+    await visitor.reload();
+    await visitor.waitForFunction(() => window.ghostLap);
+    await until(visitor, () => !window.ghostLap.store.loading, null, 12000);
+    ok(await hasRec(visitor, logged), "the visitor's task is still there after a reload");
+    ok(!(await hasRec(visitor, t)), "and Alice's still is not");
+    await visitor.close();
+    // Alice signs in again on this browser.
+    const back = await open(ctx, { device: 'shared', uid: ALICE });
+    await saved(back);
+    await until(back, (id) => Object.values(window.__mock.docs('data/users/u_alice')).some((d) => (d.items || []).some((r) => r.id === id)), logged, 10000);
+    await wait(1200);
+    const items = await serverItems(back, ALICE);
+    ok(items.some((r) => r.id === t && !r.del), "the visitor's \"Erase everything\" did not reach Alice's account store");
+    ok((await hasRec(back, t)) && (await summary(back)).habits.length === 1, "Alice's page shows her task and her habit");
+    ok(items.some((r) => r.id === logged && !r.del) && (await hasRec(back, logged)), 'what was logged meanwhile has joined her data');
+    same(await appKey(back, 'ghost-lap:v1:data'), null, 'the copy that belonged to nobody, once it has joined hers');
+    same(await status(back), { mode: 'account', state: 'saved', detail: '' }, "Alice's status");
+    same([...visitor.errors, ...back.errors], [], 'console errors');
+    await ctx.close();
+  });
+
+  await check('6g. a viewer who cannot be identified, on a browser nobody has signed in on, has an ordinary device-only session; it later joins an account by adding only', async () => {
+    const ctx = await newContext();
+    // Alice's data lives in her account, made on her laptop.
+    const laptop = await open(ctx, { device: 'laptop', uid: ALICE });
+    const mine = await addTask(laptop, 'Made on the laptop', 30, 600);
+    await laptop.evaluate(() => window.ghostLap.actions.startFocus(null, Date.now() - 8 * 60_000));
+    await saved(laptop);
+    await wait(400);
+    // A phone nobody has signed in on. The viewer does not say who is looking.
+    const anon = await open(ctx, { device: 'phone', signedOut: true });
+    await until(anon, () => window.ghostLap.store.status.state !== 'starting');
+    same(await status(anon), { mode: 'device', state: 'saved', detail: '' }, 'status with nobody to confirm and nobody to protect');
+    ok(/Saved in this browser on this device only/.test(await statusText(anon)), 'the status line reads as on the standalone page');
+    const gone = await addTask(anon, 'Logged, then erased', 10, 300);
+    await anon.evaluate(() => window.ghostLap.actions.eraseAll());
+    const kept = await addTask(anon, 'Logged on the phone', 10, 5);
+    const habit = await addHabit(anon, 'Phone habit');
+    await anon.evaluate(() => window.ghostLap.actions.startTask('Running on the phone', {}, Date.now() - 60_000));
+    await wait(400);
+    await anon.reload();
+    await anon.waitForFunction(() => window.ghostLap);
+    await until(anon, () => !window.ghostLap.store.loading);
+    ok((await hasRec(anon, kept)) && !(await hasRec(anon, gone)), 'the device-only data survives a reload as it was');
+    same(await status(anon), { mode: 'device', state: 'saved', detail: '' }, 'status after the reload');
+    await anon.close();
+    // The same phone, now signed in as Alice.
+    const phone = await open(ctx, { device: 'phone', uid: ALICE });
+    await until(phone, (id) => window.ghostLap.store.state.log.has(id), mine, 10000);
+    await saved(phone);
+    await until(laptop, (id) => window.ghostLap.store.state.log.has(id), kept, 10000);
+    await wait(1200);
+    const s = await summary(phone);
+    ok(s.tasks.some((r) => r.id === mine), "the erase made before signing in did not remove the account's task");
+    ok(s.tasks.some((r) => r.id === kept) && s.habits.some((h) => h.id === habit) && s.checks.length === 1, 'the task, habit and tick made before signing in were added');
+    ok(!s.tasks.some((r) => r.id === gone), 'what was erased before signing in stays erased');
+    ok(s.active.focus && !s.active.task, "the account's running focus timer is still running; the phone's own running timer was not carried over (a joined copy only adds finished entries)");
+    const items = await serverItems(phone, ALICE);
+    ok(items.some((r) => r.id === mine && !r.del) && items.some((r) => r.id === kept && !r.del), 'the account store holds both');
+    same({ ...(await summary(laptop)), status: 0 }, { ...s, status: 0 }, 'the laptop ends up with the same data');
+    same([...laptop.errors, ...phone.errors], [], 'console errors');
+    await ctx.close();
+  });
 }
 
 async function failingWrites() {
@@ -1132,9 +1303,12 @@ async function failingWrites() {
     ok((await hasRec(page, id)) && (await hasRec(page, run)), 'both records are still on this device after a reload');
     await wait(1500);
     const sets = await page.evaluate(() => window.__mock.sets.length);
+    const reads = await page.evaluate(() => window.__mock.gets.length);
     await wait(3000);
     const later = await page.evaluate(() => window.__mock.sets.length);
+    const laterReads = await page.evaluate(() => window.__mock.gets.length);
     ok(later - sets <= 4, `a write that cannot succeed is not retried in a loop (${later - sets} more set() calls in 3 s of doing nothing)`);
+    ok(laterReads - reads <= 4, `nor is the read that goes before it (${laterReads - reads} more get() calls in 3 s of doing nothing)`);
     same(page.errors, [], 'console errors');
     await ctx.close();
   });
@@ -1151,13 +1325,13 @@ async function failingWrites() {
     const st = await status(page);
     ok(st.mode === 'device' && /lost access/.test(st.detail) && /kept on this device/.test(st.detail), `the status says access was lost and changes stay on this device (got "${st.detail}")`);
     // Usable, and nothing more is sent.
-    const sets = await page.evaluate(() => window.__mock.sets.length);
+    const sets = await calls(page);
     const run = await addFocus(page);
     await page.fill('#task-desc', 'Still works');
     await page.click('#task-start');
     await page.waitForSelector('#task-finish');
     await wait(1200);
-    same(await page.evaluate(() => window.__mock.sets.length), sets, 'set() calls after access was lost');
+    same(await calls(page), sets, 'get() and set() calls after access was lost');
     await page.evaluate(() => { window.__mock.fail = null; });
     await page.reload();
     await page.waitForFunction(() => window.ghostLap);
@@ -1179,7 +1353,7 @@ async function failingWrites() {
     const id = await addTask(page, 'After the listener ended');
     await wait(900);
     ok(await hasRec(page, id), 'the task is kept');
-    same(await page.evaluate(() => window.__mock.sets.length), 0, 'set() calls after the listener was revoked');
+    same(await calls(page), 0, 'get() and set() calls after the listener was revoked');
     same(await page.evaluate(() => window.__mock.liveListeners()), 0, 'listeners after "revoked" (must not subscribe again)');
     await ctx.close();
   });
@@ -1283,18 +1457,22 @@ async function failingWrites() {
       const perMinute = [];
       // Stop as soon as it is clearly running away: left alone it reaches
       // millions of calls and the tab stops responding.
+      // A try is the read that goes before a write; offline it gets no further.
       for (let i = 0; i < 10; i++) {
         await page.clock.runFor(60_000);
-        const n = await page.evaluate(([t0, i]) => window.__mock.sets.filter((s) => s.t >= t0 + i * 60_000 && s.t < t0 + (i + 1) * 60_000).length, [t0, i]);
+        const n = await page.evaluate(([t0, i]) => [...window.__mock.gets, ...window.__mock.sets].filter((s) => s.t >= t0 + i * 60_000 && s.t < t0 + (i + 1) * 60_000).length, [t0, i]);
         perMinute.push(n);
         if (n > 400) break;
       }
-      const docs = await page.evaluate(() => new Set(window.__mock.sets.map((s) => s.id)).size);
+      const docs = await page.evaluate(() => new Set([...window.__mock.gets, ...window.__mock.sets].map((s) => s.id)).size);
+      const written = await page.evaluate(() => window.__mock.sets.length);
       await ctx.close();
       // Backed off to "once a minute" (the comment in persist.js), a minute
       // after the first holds one or two tries per document.
       const worst = Math.max(...perMinute.slice(1));
-      ok(worst <= docs * 3, `${docs} unsent documents; set() calls in each minute offline: ${perMinute.join(', ')}${worst > 400 ? ' (stopped there)' : ''}`);
+      ok(docs >= 4, `precondition: the page tried to send its ${docs} unsent documents`);
+      same(written, 0, 'set() calls while the store cannot be read');
+      ok(worst <= docs * 3, `${docs} unsent documents; get() and set() calls in each minute offline: ${perMinute.join(', ')}${worst > 400 ? ' (stopped there)' : ''}`);
     },
   );
 
@@ -1307,10 +1485,13 @@ async function failingWrites() {
       await addTask(page, 'Does not fit');
       await wait(1500);
       const n1 = await page.evaluate(() => window.__mock.sets.length);
+      const r1 = await page.evaluate(() => window.__mock.gets.length);
       await wait(5000);
       const n2 = await page.evaluate(() => window.__mock.sets.length);
+      const r2 = await page.evaluate(() => window.__mock.gets.length);
       await ctx.close();
       ok(n2 - n1 <= 4, `${n2 - n1} more set() calls in 5 s of doing nothing, all refused with quota_exceeded`);
+      ok(r2 - r1 <= 4, `${r2 - r1} more get() calls in 5 s of doing nothing`);
     },
   );
 
@@ -1471,9 +1652,10 @@ async function staleDevice() {
     },
   );
 
-  await bug(
+  // A listener that has gone quiet reports nothing, so the page reads each
+  // document before it replaces it (persist.js send()).
+  await check(
     '9d. a device that was asleep must not overwrite what another device wrote meanwhile',
-    'writes wait for the listener only after it has reported an ERROR. A listener that has merely gone quiet (asleep, offline: per the db contract it "may hear nothing, not even an error") still counts as live, so the first change after waking is written from the old copy 100-500 ms later, and set() replaces whole documents: the other device\'s records and its running timer disappear from the account until that device is opened again (persist.js flush(): gate is `live`, which only an error callback clears)',
     async () => {
       const ctx = await newContext();
       const laptop = await open(ctx, { device: 'laptop', uid: ALICE });
@@ -1508,12 +1690,55 @@ async function staleDevice() {
       if (!active.focus) lost.push('the focus run still running on the laptop');
       ok(items.some((r) => r.id === onPhone), "precondition: the phone's task reached the account store");
       ok(lost.length === 0, `gone from the account store: ${lost.join(' and ')}; the phone shows ${s.tasks.length} of 3 tasks and ${s.active.focus ? 'the' : 'no'} running focus timer`);
+      ok(s.tasks.length === 3 && s.active.focus, `the phone shows all three tasks and the running focus timer (${s.tasks.length} tasks, ${s.active.focus ? 'timer' : 'no timer'})`);
+      same(s.status, { mode: 'account', state: 'saved', detail: '' }, 'the phone\'s status once it has caught up');
     },
   );
 
-  await bug(
+  await check('9g. a read answered from the cache is not the store\'s answer: nothing is written until the store itself has been read', async () => {
+    const ctx = await newContext();
+    const laptop = await open(ctx, { device: 'laptop', uid: ALICE });
+    const phone = await open(ctx, { device: 'phone', uid: ALICE });
+    await saved(laptop);
+    await saved(phone);
+    const first = await addTask(laptop, 'Morning reading', 30, 300);
+    await until(phone, (id) => window.ghostLap.store.state.log.has(id), first);
+    await saved(laptop);
+    await phone.evaluate(() => window.__mock.setDown(true));
+    const onLaptop = await addTask(laptop, 'Written on the laptop', 40, 60);
+    await saved(laptop);
+    await wait(500);
+    await laptop.close();
+    // The phone wakes on a poor connection: writes would go through, but
+    // its listener is quiet and its reads come back from its own cache.
+    await phone.evaluate(() => {
+      window.__mock.readsFromCache = true;
+      window.__mock.setDown(false, 60_000);
+      window.dispatchEvent(new Event('online'));
+    });
+    const onPhone = await addTask(phone, 'Done on the phone', 5, 0);
+    await wait(2500);
+    const during = await phone.evaluate(() => ({ sets: window.__mock.sets.length, cached: window.__mock.gets.filter((g) => g.result === 'from cache').length }));
+    const st = await status(phone);
+    ok(during.cached >= 1, `precondition: the phone's reads were answered from its cache (${during.cached})`);
+    same(during.sets, 0, 'set() calls made on the strength of a cached read');
+    ok((await serverItems(phone, ALICE)).some((r) => r.id === onLaptop), "the laptop's task is still in the account store");
+    ok(st.state !== 'saved', `the phone does not claim to be saved (${JSON.stringify(st)})`);
+    // The store answers again.
+    await phone.evaluate(() => {
+      window.__mock.readsFromCache = false;
+      window.dispatchEvent(new Event('online'));
+    });
+    await until(phone, (id) => Object.values(window.__mock.docs('data/users/u_alice')).some((d) => (d.items || []).some((r) => r.id === id)), onPhone, 10000);
+    await until(phone, () => window.ghostLap.store.status.state === 'saved', null, 10000);
+    const items = await serverItems(phone, ALICE);
+    ok(items.some((r) => r.id === onLaptop) && items.some((r) => r.id === onPhone) && items.some((r) => r.id === first), 'the account store holds all three tasks');
+    ok(await hasRec(phone, onLaptop), "the phone took the laptop's task from the read, before its listener caught up");
+    await ctx.close();
+  });
+
+  await check(
     '9e. account mode, browser storage blocked: an ordinary change that reaches the account must not raise "Saving problem"',
-    'persist.js refreshStatus(): with no usable local storage (the usual case for a framed page when the browser blocks third-party storage) every change is "unsent" for the moment its write is in flight, so the status goes to "problem" and the red "Saving problem" chip flashes in the header on every tap, although the write succeeds a moment later',
     async () => {
       const ctx = await newContext();
       const page = await open(ctx, { device: 'dA', uid: ALICE, lsFail: true, latency: 150 });
@@ -1538,12 +1763,34 @@ async function staleDevice() {
       await ctx.close();
       ok(stored && stored.focus, 'precondition: the change reached the account store');
       ok(!log.includes('account/problem'), `status during two ordinary changes that both reached the account: ${log.join(' -> ')}`);
+      ok(log.includes('account/saving') && log[log.length - 1] === 'account/saved', `the status goes to "saving" and back to "saved": ${log.join(' -> ')}`);
     },
   );
 
-  await bug(
+  await check('9h. account mode, browser storage blocked: a change that is still unsent after a few seconds does raise the notice, and it goes once the change is sent', async () => {
+    const ctx = await newContext();
+    const page = await open(ctx, { device: 'dA', uid: ALICE, lsFail: true }, { clock: true });
+    await page.clock.runFor(1000);
+    same((await status(page)).state, 'saved', 'status before the change');
+    // The write of the running timer is held up for 9 s, then goes through.
+    await page.evaluate(() => { window.__mock.fail = { code: 'slow', ms: 9000, ids: ['active'], times: 1 }; });
+    await page.evaluate(() => window.ghostLap.actions.startFocus(null, Date.now()));
+    await page.clock.runFor(2000);
+    same((await status(page)).state, 'saving', 'status two seconds in');
+    await page.clock.runFor(3000);
+    const late = await status(page);
+    ok(late.mode === 'account' && late.state === 'problem' && /not letting the page keep a copy on this device/.test(late.detail) && /have not reached your account yet/.test(late.detail), `status five seconds in: ${JSON.stringify(late)}`);
+    ok(/Saving problem/.test(await page.locator('header').innerText()), 'the header shows it');
+    await page.clock.runFor(6000);
+    same(await status(page), { mode: 'account', state: 'saved', detail: '' }, 'status once the write has gone through');
+    ok((await serverDocs(page, ALICE)).active.focus, 'the timer is in the account store');
+    await ctx.close();
+  });
+
+  // ui/app.jsx makes the check when the store says the person's data is in
+  // (store.opened), not when the app is first drawn.
+  await check(
     '9f. signed in: the check made on opening (should targets be eased?) must look at the person\'s data',
-    'ui/app.jsx runs dipChange() once, when the app is first drawn. Inside the viewer the signed-in person\'s copy is now loaded only after claude.use() and user.id() answer (persist.js: loading), so that one check sees an empty state and the "dip:on" flag is not set on opening; it is set only after the first finished timer or habit tick. The same page opened outside the viewer sets it on opening',
     async () => {
       // Six ordinary weeks, then a week with one active day and no habit ticks.
       const thin = () => {
@@ -1579,8 +1826,79 @@ async function staleDevice() {
       const inside = await flagAfterReopening({ device: 'd', uid: ALICE, useDelay: 400 });
       ok(outside, 'precondition: with this history the flag is set on opening the standalone page');
       ok(inside, 'opened signed in with the same history, "dip:on" is not set: the check ran before the data was loaded');
+
+      // A device with nothing cached: the data arrives with the account's
+      // first full answer, and the check is made once more then.
+      const ctx = await newContext();
+      const old = await open(ctx, { device: 'old', uid: ALICE });
+      await saved(old);
+      await old.evaluate(thin);
+      await until(old, () => window.ghostLap.store.status.state === 'saved', null, 15000);
+      await wait(1500);
+      const before = Boolean((await serverDocs(old, ALICE)).meta.flags['dip:on']);
+      await old.close();
+      const fresh = await open(ctx, { device: 'new', uid: ALICE, useDelay: 400, listenDelay: 1500 });
+      await until(fresh, () => !window.ghostLap.store.loading && window.ghostLap.store.opened === 1, null, 5000);
+      const early = await fresh.evaluate(() => Boolean(window.ghostLap.store.state.flags['dip:on']));
+      await until(fresh, () => window.ghostLap.store.state.log.size > 0, null, 10000);
+      await until(fresh, () => Boolean(window.ghostLap.store.state.flags['dip:on']), null, 5000).catch(() => {});
+      const onFresh = await fresh.evaluate(() => Boolean(window.ghostLap.store.state.flags['dip:on']));
+      await until(fresh, () => window.ghostLap.store.status.state === 'saved', null, 10000);
+      const n = await calls(fresh);
+      await wait(2500);
+      const idle = (await calls(fresh)) - n;
+      const sent = Boolean((await serverDocs(fresh, ALICE)).meta.flags['dip:on']);
+      await ctx.close();
+      ok(!before && !early, 'precondition: nothing had made the check for this history, and the new device had no data when it opened');
+      ok(onFresh, 'on a device with an empty cache the check is made again once the account has answered in full');
+      ok(sent, 'and its result is sent to the account');
+      same(idle, 0, 'calls to the store while idle afterwards (the check is not made over and over)');
     },
   );
+
+  await check('9i. signed in on a device that is seldom opened: easing switched on from its old copy is taken back when the account shows there was no drop', async () => {
+    const ctx = await newContext();
+    // The laptop holds six ordinary weeks, up to today, and has sent them.
+    const laptop = await open(ctx, { device: 'laptop', uid: ALICE });
+    await saved(laptop);
+    await laptop.evaluate(() => window.ghostLap.actions.loadDemo());
+    await until(laptop, () => window.ghostLap.store.status.state === 'saved', null, 15000);
+    await wait(1500);
+    const dipIn = (page) => page.evaluate(() => {
+      const f = window.ghostLap.store.state.flags;
+      return (f['dip:on'] || 0) > (f['dip:off'] || 0);
+    });
+    ok(!(await dipIn(laptop)), 'precondition: with the whole history there is no drop');
+    // The phone was last opened nine days ago: its copy ends there.
+    const stale = await laptop.evaluate(() => {
+      const copy = window.ghostLap.store.backup();
+      const cut = Date.now() - 9 * 86_400_000;
+      for (const [id, body] of Object.entries(copy.docs)) {
+        if (id.startsWith('log-')) body.items = body.items.filter((r) => r.end < cut);
+        if (id.startsWith('checks-')) body.items = body.items.filter((c) => (c.at || c.u) < cut);
+      }
+      copy.docs.meta.flags = {};
+      window.localStorage.setItem('dev:phone:ghost-lap:v1:user:u_alice', JSON.stringify(copy));
+      window.localStorage.setItem('dev:phone:ghost-lap:v1:last', 'u_alice');
+      return Object.values(copy.docs).reduce((n, d) => n + (d.items ? d.items.length : 0), 0);
+    });
+    ok(stale > 20, `precondition: the phone's copy holds the older part of the history (${stale} entries)`);
+    const phone = await open(ctx, { device: 'phone', uid: ALICE, listenDelay: 2000 });
+    await until(phone, () => window.ghostLap.store.opened === 1, null, 5000);
+    await wait(400);
+    const first = await dipIn(phone);
+    await until(phone, () => window.ghostLap.store.opened === 2, null, 10000);
+    await until(phone, () => window.ghostLap.store.status.state === 'saved', null, 10000);
+    await wait(1200);
+    const after = await dipIn(phone);
+    const flags = (await serverDocs(phone, ALICE)).meta.flags;
+    await until(laptop, (on) => (window.ghostLap.store.state.flags['dip:on'] || 0) >= on, flags['dip:on'] || 0, 5000);
+    const onLaptop = await dipIn(laptop);
+    await ctx.close();
+    ok(first, 'precondition: going by its own old copy, the phone switched easing on when it opened');
+    ok(!after, 'once the account has answered, easing is off again on the phone');
+    ok(!onLaptop && (flags['dip:off'] || 0) >= (flags['dip:on'] || 0), `and it does not reach the other device as switched on (${JSON.stringify(flags)})`);
+  });
 }
 
 async function backups() {
@@ -1756,46 +2074,206 @@ async function backups() {
     },
   );
 
-  await bug(
-    '8g. one malformed entry in a backup file, the local copy or the account store must not stop the app from drawing',
-    'model.js validLog(), validTimer() and validHabit() check only a few top-level fields, so an entry whose inner list holds a null (steps of a task or of the running timer, sched of a habit) is taken in, saved and sent to the account. The screens then throw on it and, with no error boundary, the page stays empty on every load on every device that receives it. The comment above the validators says an unusable record is ignored "so that one bad entry cannot break saving"',
-    async () => {
-      const now = Date.now();
-      const week = (r) => `log-w${Math.floor((r.start + 3 * 86_400_000) / (7 * 86_400_000))}`;
-      const done = { id: 't_bad', kind: 'task', desc: 'PCR setup', start: now - 90 * MIN, end: now - 60 * MIN, ms: 30 * MIN, pausedMs: 0, target: null, u: now - 60 * MIN, steps: [null, { name: 'Label tubes', ms: 60_000 }] };
-      const cases = {
-        'a finished task whose steps hold a null': { [week(done)]: { v: 1, items: [done] } },
-        'a running task whose steps hold a null': { active: { v: 1, task: { id: 't_run', desc: 'PCR setup', start: now - 10 * MIN, pausedAt: null, pausedMs: 0, target: null, steps: [null], lapAt: 0 }, taskU: now, focus: null, focusU: 0 } },
-        'a habit whose schedule holds a null': { meta: { v: 1, habits: [{ id: 'h_x', name: 'Gym', days: [true, true, true, true, true, true, true], created: now - 20 * 86_400_000, order: 0, archived: false, sched: [null], u: now }], settings: {}, settingsU: 0, flags: {}, plan: null, planU: 0 } },
-      };
-      const broken = [];
-      for (const [name, docs] of Object.entries(cases)) {
-        const { ctx, page } = await openWithStoredCopy(JSON.stringify({ app: 'ghost-lap', v: 1, docs }));
-        await wait(800);
-        const taken = await page.evaluate(() => { const st = window.ghostLap.store.state; return st.log.size + st.habits.size + (st.active.task ? 1 : 0); });
-        const drawn = (await page.locator('#task-desc, #task-finish, #step-next').count()) > 0;
-        if (taken && !drawn) broken.push(`${name} (${[...new Set(page.errors)][0] || 'no page error'})`);
-        await ctx.close();
+  // model.js checks what is inside a record on every way in, and removes
+  // what the screens could not read.
+  await check('8g. one malformed entry in the local copy, the account store or a backup file must not stop the app from drawing', async () => {
+    const now = Date.now();
+    const week = (r) => `log-w${Math.floor((r.start + 3 * 86_400_000) / (7 * 86_400_000))}`;
+    const done = { id: 't_bad', kind: 'task', desc: 'PCR setup', start: now - 90 * MIN, end: now - 60 * MIN, ms: 30 * MIN, pausedMs: 0, target: null, u: now - 60 * MIN, steps: [null, { name: 'Label tubes', ms: 60_000 }] };
+    const odd = { id: 't_odd', kind: 'task', desc: 'Read econ chapter 3', start: now - 200 * MIN, end: now - 170 * MIN, ms: 30 * MIN, pausedMs: 'none', target: { ms: 25 * MIN, basis: 'ghost', ghostDesc: 'Read econ', ghostDay: 5 }, find: 'a record', pattern: { id: 7 }, why: ['bigger'], u: now - 170 * MIN };
+    const run = { id: 'f_odd', kind: 'focus', start: now - 150 * MIN, end: now - 120 * MIN, ms: 30 * MIN, note: { text: 'x' }, why: 7, target: 'twenty minutes', u: now - 120 * MIN };
+    const days = [true, true, true, true, true, true, true];
+    const cases = {
+      'a finished task whose steps hold a null': { [week(done)]: { v: 1, items: [done] } },
+      'a running task whose steps hold a null': { active: { v: 1, task: { id: 't_run', desc: 'PCR setup', start: now - 10 * MIN, pausedAt: null, pausedMs: 0, target: null, steps: [null], lapAt: 0 }, taskU: now, focus: null, focusU: 0 } },
+      'a habit whose schedule holds a null': { meta: { v: 1, habits: [{ id: 'h_x', name: 'Gym', days, created: now - 20 * 86_400_000, order: 0, archived: false, sched: [null], u: now }], settings: {}, settingsU: 0, flags: {}, plan: null, planU: 0 } },
+      'a task and a focus run whose target, find, pattern, note and reason are of the wrong type': { [week(odd)]: { v: 1, items: [odd, run] } },
+      'a running task with no usable text or target, beside a focus run with a broken one': { active: { v: 1, task: { id: 't_run', desc: 9, start: now - 10 * MIN, pausedAt: 'no', pausedMs: null, target: { ms: 5, basis: 'ghost' }, steps: 'three' }, taskU: now, focus: { id: 'f_run', start: now - 5 * MIN, target: { ms: 'long' }, off: 'x' }, focusU: now } },
+      'a paused habit whose pauses and schedule are damaged, with a tick at no time, and settings of the wrong type': { meta: { v: 1, habits: [{ id: 'h_y', name: 'Class', days, created: 'spring', order: 'first', archived: true, sched: [{ from: 5, days }, { from: '2026-01-05' }], pauses: [null, { from: 'x' }, { from: '2026-01-05', to: 7 }], u: now }], settings: { sound: 'loud', motion: null }, settingsU: now, flags: {}, plan: { desc: 7 }, planU: now }, 'checks-2026-01': { v: 1, items: [{ id: 'h_y@2026-01-06', habit: 'h_y', day: '2026-01-06', v: 1, at: 'noon', u: now }] } },
+    };
+    // Every tab draws, with no error and without the "could not be drawn" notice.
+    const drawsEverywhere = async (page, what) => {
+      for (const tab of ['Boards', 'Habits', 'Progress', 'Run']) {
+        await page.getByRole('button', { name: tab, exact: true }).click();
+        await wait(150);
+        const main = await page.locator('main').innerText();
+        ok(main.trim().length > 20 && !(await page.locator('#screen-error').count()), `${what}: the ${tab} screen is drawn`);
       }
-      ok(broken.length === 0, `the Run screen is empty on every load after the stored copy held: ${broken.join('; ')}`);
-    },
-  );
+      same([...new Set(page.errors)], [], `${what}: errors`);
+    };
 
-  await bug(
-    '8h. backup inside the artifact: "a save prompt is already open" must not be reported as "this view cannot save files"',
-    'files.js saveTextFile() turns every downloads error except "declined" into "unavailable", and progress.jsx then copies the whole backup to the clipboard (or fails to) and says the view cannot save files. rate_limited is what a second tap on Export gets while the host\'s confirmation from the first tap is still open',
-    async () => {
-      const ctx = await newContext();
-      const page = await open(ctx, { device: 'dA', uid: ALICE, downloads: 'rate_limited' });
+    // (1) The local copy.
+    const broken = [];
+    for (const [name, docs] of Object.entries(cases)) {
+      const { ctx, page } = await openWithStoredCopy(JSON.stringify({ app: 'ghost-lap', v: 1, docs }));
+      await wait(800);
+      const taken = await page.evaluate(() => { const st = window.ghostLap.store.state; return st.log.size + st.habits.size + (st.active.task ? 1 : 0); });
+      const drawn = (await page.locator('#task-desc, #task-finish, #step-next').count()) > 0;
+      if (!taken) broken.push(`${name}: the entry was thrown away whole`);
+      else if (!drawn) broken.push(`${name} (${[...new Set(page.errors)][0] || 'no page error'})`);
+      else await drawsEverywhere(page, name);
+      await ctx.close();
+    }
+    ok(broken.length === 0, `the Run screen is empty on every load after the stored copy held: ${broken.join('; ')}`);
+
+    // (2) The account store, with two devices open on it.
+    const stored = { [week(done)]: { v: 1, items: [done, odd, run] }, ...cases['a running task whose steps hold a null'], ...cases['a habit whose schedule holds a null'] };
+    const ctx = await newContext();
+    await ctx.addInitScript((docs) => {
+      if (window.localStorage.getItem('planted')) return;
+      window.localStorage.setItem('planted', '1');
+      for (const [id, body] of Object.entries(docs)) window.localStorage.setItem(`mockdb:data/users/u_alice/${id}`, JSON.stringify(body));
+    }, stored);
+    const A = await open(ctx, { device: 'dA', uid: ALICE });
+    const B = await open(ctx, { device: 'dB', uid: ALICE });
+    for (const page of [A, B]) {
+      await until(page, () => window.ghostLap.store.state.log.has('t_bad') && Boolean(window.ghostLap.store.state.active.task), null, 10000);
+      await until(page, () => window.ghostLap.store.status.state === 'saved', null, 10000);
+    }
+    await wait(1500);
+    await A.bringToFront();
+    ok(await A.locator('#task-finish').count(), 'from the account: the running task is on screen, without its unusable steps');
+    await drawsEverywhere(A, 'from the account, first device');
+    await B.bringToFront();
+    await drawsEverywhere(B, 'from the account, second device');
+    // The entry opens, too.
+    await B.getByRole('button', { name: 'Boards', exact: true }).click();
+    await B.locator('button.row', { hasText: 'PCR setup' }).first().click();
+    await B.waitForSelector('#result');
+    ok(/label tubes/i.test(await B.locator('#result').innerText()), 'the result card of the repaired task shows its one usable step');
+    await B.keyboard.press('Escape');
+    same([...new Set(B.errors)], [], 'errors after opening the entry');
+    // The documents were rewritten without what was malformed, once.
+    const docs = await serverDocs(A, ALICE);
+    const items = docs[week(done)].items;
+    same(items.find((r) => r.id === 't_bad').steps, [{ name: 'Label tubes', ms: 60_000 }], 'the stored task after the repair');
+    const fixed = items.find((r) => r.id === 't_odd');
+    same([fixed.target, 'find' in fixed, 'pattern' in fixed, 'why' in fixed, 'pausedMs' in fixed], [null, false, false, false, false], 'the stored task with fields of the wrong type, after the repair');
+    ok(!('steps' in docs.active.task) && !('sched' in docs.meta.habits[0]), 'the stored timer and habit after the repair');
+    const n = (await calls(A)) + (await calls(B));
+    await wait(2500);
+    same((await calls(A)) + (await calls(B)), n, 'calls to the store while both devices are idle after the repair');
+    same({ ...(await summary(A)), status: 0 }, { ...(await summary(B)), status: 0 }, 'both devices hold the same data');
+    await ctx.close();
+
+    // (3) A backup file, imported on one device and synced to another.
+    const ctx2 = await newContext();
+    const one = await open(ctx2, { device: 'dA', uid: ALICE });
+    const two = await open(ctx2, { device: 'dB', uid: ALICE });
+    await saved(one);
+    await saved(two);
+    const backup = { app: 'ghost-lap', v: 1, exportedAt: now, docs: { [week(done)]: { v: 1, items: [done, odd, run] }, ...cases['a habit whose schedule holds a null'] } };
+    await one.getByRole('button', { name: 'Progress', exact: true }).click();
+    await one.setInputFiles('#data-file', { name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+    await one.waitForFunction(() => /Backup brought in/.test(document.querySelector('.toasts').textContent));
+    same(await one.evaluate(() => window.ghostLap.store.state.log.get('t_bad').steps), [{ name: 'Label tubes', ms: 60_000 }], 'the imported task');
+    await drawsEverywhere(one, 'after importing the backup');
+    await until(two, () => window.ghostLap.store.state.log.has('t_bad') && window.ghostLap.store.state.habits.has('h_x'), null, 10000);
+    await two.reload();
+    await two.waitForFunction(() => window.ghostLap);
+    await until(two, () => !window.ghostLap.store.loading && window.ghostLap.store.state.log.has('t_bad'), null, 10000);
+    await two.bringToFront();
+    ok(await two.locator('#task-desc').count(), 'the second device draws its Run screen after a reload');
+    await drawsEverywhere(two, 'second device, after the import reached it');
+    await ctx2.close();
+  });
+
+  await check('8h. backup inside the artifact: "a save prompt is already open" is reported as that, and only a view that cannot save files gets the copy instead', async () => {
+    const ctx = await newContext();
+    const exportWith = async (device, downloads) => {
+      const page = await open(ctx, { device, uid: ALICE, downloads });
       await saved(page);
+      // The clipboard, watched: what the page copies ends up in window.__copied.
+      await page.evaluate(() => {
+        window.__copied = null;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } } });
+      });
       await page.getByRole('button', { name: 'Progress', exact: true }).click();
       await page.click('#data-export');
       await page.waitForFunction(() => document.querySelector('.toasts').textContent.trim().length > 0);
       const toast = (await page.locator('.toasts').innerText()).replace(/\s+/g, ' ').trim();
-      await ctx.close();
-      ok(!/cannot save files/.test(toast), `toast after downloads.save() rejected with rate_limited: "${toast}"`);
-    },
-  );
+      const copied = await page.evaluate(() => window.__copied);
+      const asked = await page.evaluate(() => window.__mock.saved.length);
+      await page.close();
+      return { toast, copied, asked };
+    };
+    // rate_limited is what a second tap on Export gets while the first prompt is still open.
+    const busy = await exportWith('d1', 'rate_limited');
+    ok(/already waiting for your answer/.test(busy.toast) && !/cannot save files/.test(busy.toast), `toast after downloads.save() rejected with rate_limited: "${busy.toast}"`);
+    same(busy.copied, null, 'copied to the clipboard after rate_limited');
+    same(busy.asked, 1, 'downloads.save() calls (no retry by itself)');
+    // The view cannot save files: the backup is copied instead, and the toast says so.
+    for (const code of ['unavailable', 'not_granted', 'host_unavailable']) {
+      const res = await exportWith('d2', code);
+      ok(/cannot save files, so the backup was copied/.test(res.toast), `toast after ${code}: "${res.toast}"`);
+      ok(res.copied && JSON.parse(res.copied).app === 'ghost-lap', `${code}: the backup text is on the clipboard`);
+    }
+    // Any other refusal: said plainly, and the clipboard is left alone.
+    for (const code of ['bad_request', 'too_large', 'capability_disabled', 'a_code_from_the_future']) {
+      const res = await exportWith('d3', code);
+      ok(/could not be saved from this view/.test(res.toast) && !/cannot save files/.test(res.toast), `toast after ${code}: "${res.toast}"`);
+      same(res.copied, null, `copied to the clipboard after ${code}`);
+    }
+    const no = await exportWith('d4', 'declined');
+    ok(/Nothing was saved/.test(no.toast) && no.copied === null, `declined: "${no.toast}"`);
+    await ctx.close();
+  });
+
+  await check('8i. a screen that cannot be drawn leaves the header, the tabs and the other screens usable, says so, and gets a fresh try when the tab changes', async () => {
+    const ctx = await newContext();
+    const page = await open(ctx, null);
+    await addTask(page, 'Before it broke');
+    ok(await page.locator('#task-desc').count(), 'precondition: the Run screen is drawn');
+    // Something the checks on the way in never let through, put straight into memory.
+    await page.evaluate(() => {
+      const st = window.ghostLap.store.state;
+      const now = Date.now();
+      st.active = { ...st.active, task: { id: 't_broken', desc: 'Broken', start: now - 60_000, pausedAt: null, pausedMs: 0, target: null, steps: [null], lapAt: 0 }, taskU: now };
+      st.rev++;
+      window.ghostLap.store.commit([]);
+    });
+    await page.waitForSelector('#screen-error');
+    same((await page.locator('#screen-error').innerText()).replace(/\s+/g, ' ').trim(), 'This screen could not be drawn. Your data is kept. You can export a backup from Progress.', 'the notice on the Run tab');
+    ok(await page.locator('header .brand').count() && (await page.locator('nav.tabs button').count()) === 4, 'the header and the four tabs are still there');
+    // The other tabs work, and the backup can be exported.
+    await page.getByRole('button', { name: 'Boards', exact: true }).click();
+    ok(/tasks by kind/i.test(await page.locator('main').innerText()) && !(await page.locator('#screen-error').count()), 'Boards is drawn');
+    await page.getByRole('button', { name: 'Habits', exact: true }).click();
+    ok(await page.locator('#habit-add').count(), 'Habits is drawn');
+    await page.getByRole('button', { name: 'Progress', exact: true }).click();
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#data-export')]);
+    ok(/^ghost-lap-backup-/.test(download.suggestedFilename()), 'a backup can still be exported from Progress');
+    // Back on Run it is tried again, and still cannot be drawn.
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await page.waitForSelector('#screen-error');
+    // Once the cause is gone, changing tab and coming back draws it.
+    await page.evaluate(() => window.ghostLap.actions.discard('task'));
+    await page.getByRole('button', { name: 'Habits', exact: true }).click();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await page.waitForSelector('#task-desc');
+    ok(!(await page.locator('#screen-error').count()), 'the notice is gone once the screen can be drawn');
+    ok(page.errors.length > 0 && page.errors.every((e) => /Cannot read properties of null/.test(e)), `the error is still reported to the console (${[...new Set(page.errors)].join(' | ').slice(0, 200)})`);
+
+    // An entry that cannot be opened: the card is not shown, the page says so, and everything else goes on.
+    page.errors.length = 0;
+    await page.evaluate(() => {
+      const st = window.ghostLap.store.state;
+      const now = Date.now();
+      st.log.set('t_sheet', { id: 't_sheet', kind: 'task', desc: 'Opens badly', start: now - 50 * 60_000, end: now - 40 * 60_000, ms: 10 * 60_000, pausedMs: 0, target: { ms: 9 * 60_000, basis: 'ghost', ghostDesc: 'x', ghostDay: 5 }, u: now });
+      st.rev++;
+      window.ghostLap.store.commit([]);
+    });
+    await page.getByRole('button', { name: 'Boards', exact: true }).click();
+    await page.locator('button.row', { hasText: 'Opens badly' }).first().click();
+    await page.waitForFunction(() => /could not be opened/.test(document.querySelector('.toasts').textContent));
+    same((await page.locator('.toasts .toast').last().innerText()).replace(/\s+/g, ' ').trim(), 'That could not be opened. Your data is kept.', 'the toast');
+    ok(!(await page.locator('#result').count()) && !(await page.locator('#screen-error').count()), 'no card, and the Boards screen is still drawn');
+    await page.locator('button.row', { hasText: 'Before it broke' }).first().click();
+    await page.waitForSelector('#result');
+    const card = await page.locator('#result').innerText();
+    ok(/before it broke/i.test(card), `another entry opens as usual ("${card.replace(/\s+/g, ' ').slice(0, 80)}")`);
+    await ctx.close();
+  });
 
   fs.rmSync(dir, { recursive: true, force: true });
 }

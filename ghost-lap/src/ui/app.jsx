@@ -1,9 +1,9 @@
 // The shell: header, four tabs, the sheet and toast layers.
 
-import { createContext } from 'preact';
+import { Component, createContext } from 'preact';
 import { useContext, useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
 import { stampFlag, taskElapsed, focusElapsed } from '../core/model.js';
-import { dipChange, totals } from '../core/game.js';
+import { dipChange, signals, totals } from '../core/game.js';
 import { words, clock } from '../core/time.js';
 import { setFxPrefs } from './fx.js';
 import { Icon, GhostMark } from './icons.jsx';
@@ -23,6 +23,26 @@ const TABS = [
   { id: 'progress', label: 'Progress', icon: 'progress' },
 ];
 
+// One screen that throws while drawing must not take the header, the tab
+// bar and the other tabs with it. The tab body is keyed by tab, so moving
+// to another tab and back gives the screen a fresh try.
+class Guard extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { failed: false };
+  }
+
+  componentDidCatch(err) {
+    console.error(err);
+    this.setState({ failed: true });
+    if (this.props.onFail) this.props.onFail();
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback || null : this.props.children;
+  }
+}
+
 const tabFromHash = () => {
   const h = (window.location.hash || '').replace('#', '');
   return TABS.some((t) => t.id === h) ? h : 'run';
@@ -39,14 +59,32 @@ export function App({ store, actions, bind }) {
   useEffect(() => {
     bind(bump, setStatus);
     setStatus(store.status);
+    // Whatever the store did before it could be heard is drawn now.
+    bump();
     const onHash = () => setTabState(tabFromHash());
     window.addEventListener('hashchange', onHash);
-    // Check once on open whether targets should start or stop being eased.
-    const change = dipChange(store.state, Date.now());
-    if (change) store.commit(stampFlag(store.state, change === 'on' ? 'dip:on' : 'dip:off'));
     return () => window.removeEventListener('hashchange', onHash);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Check on open whether targets should start or stop being eased: once
+  // the person's data is here, and once more if the account's first full
+  // answer added to it (see store.opened). Not on every change.
+  // The first look goes by the copy on this device, which can be days
+  // old on a device that is seldom opened. If it turned easing on and the
+  // account's answer then shows no drop, the second look takes that back
+  // (dipChange by itself would hold it for three days).
+  const opened = store.opened;
+  const easedHere = useRef(false);
+  useEffect(() => {
+    if (!opened) return;
+    const now = Date.now();
+    let change = dipChange(store.state, now);
+    if (opened === 2 && easedHere.current && !change && signals(store.state, now).count < 2) change = 'off';
+    easedHere.current = opened === 1 && change === 'on';
+    if (change) store.commit(stampFlag(store.state, change === 'on' ? 'dip:on' : 'dip:off'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened]);
 
   const state = store.state;
   setFxPrefs(state.settings);
@@ -141,16 +179,32 @@ export function App({ store, actions, bind }) {
               Loading your data.
             </p>
           ) : (
-            <>
+            <Guard
+              key={tab}
+              fallback={
+                <p class="muted" id="screen-error" role="alert">
+                  This screen could not be drawn. Your data is kept.{tab === 'progress' ? '' : ' You can export a backup from Progress.'}
+                </p>
+              }
+            >
               {tab === 'run' && <Run />}
               {tab === 'boards' && <Boards />}
               {tab === 'habits' && <Habits />}
               {tab === 'progress' && <Progress />}
-            </>
+            </Guard>
           )}
         </main>
 
-        {sheet && <SheetHost sheet={sheet} />}
+        {sheet && (
+          <Guard
+            onFail={() => {
+              setSheet(null);
+              ui.toast('That could not be opened. Your data is kept.');
+            }}
+          >
+            <SheetHost sheet={sheet} />
+          </Guard>
+        )}
 
         <div class="toasts" aria-live="polite">
           {toasts.map((x) => (

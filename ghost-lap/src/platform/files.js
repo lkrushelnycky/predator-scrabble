@@ -4,8 +4,26 @@
 // asks the host through the "downloads" capability, and the person confirms.
 // Opened as a plain web page, an ordinary download link works.
 
+// What the host's refusals mean for the person (the codes are those of the
+// downloads capability). Only the three that say "saving does not work in
+// this view" lead to the copy-to-clipboard fallback; any other code, known
+// or not, is a save that did not happen, with nothing copied.
+const SAVE_OUTCOME = new Map([
+  ['declined', 'declined'],
+  ['rate_limited', 'busy'],
+  ['unavailable', 'unavailable'],
+  ['not_granted', 'unavailable'],
+  ['host_unavailable', 'unavailable'],
+]);
+
 /**
- * Offer a text file to save. Resolves 'saved', 'declined' or 'unavailable'.
+ * Offer a text file to save. Resolves
+ *   'saved'
+ *   'declined'     the person said no to the prompt
+ *   'busy'         a save prompt is already open, or there were too many
+ *                  in a row: worth another try in a moment
+ *   'unavailable'  this view cannot save files at all
+ *   'refused'      the host would not save this file, for any other reason
  */
 export async function saveTextFile(filename, text) {
   try {
@@ -17,7 +35,7 @@ export async function saveTextFile(filename, text) {
           await downloads.save({ filename, data: text });
           return 'saved';
         } catch (err) {
-          return err && err.code === 'declined' ? 'declined' : 'unavailable';
+          return SAVE_OUTCOME.get(err && err.code) || 'refused';
         }
       }
       // Framed by Claude but without the capability: a plain link is inert.

@@ -44,6 +44,8 @@ export function Progress() {
     const res = await saveTextFile(`ghost-lap-backup-${today}.json`, text);
     if (res === 'saved') ui.toast('Backup file saved.');
     else if (res === 'declined') ui.toast('Nothing was saved.');
+    else if (res === 'busy') ui.toast('A save prompt is already waiting for your answer. Answer it, or try again in a moment.');
+    else if (res === 'refused') ui.toast('The backup could not be saved from this view. Open the page in a browser to export.');
     else if (await copyText(text)) ui.toast('This view cannot save files, so the backup was copied. Paste it into a note to keep it.');
     else ui.toast('This view cannot save files. Open the page in a browser to export.');
   };
