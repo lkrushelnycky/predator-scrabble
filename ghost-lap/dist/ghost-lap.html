@@ -734,16 +734,16 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
 .cell.done:not(.small) svg { animation: pop 0.22s ease both; }
 .cell.excused { border: 1.5px dashed var(--line-strong); background: transparent; }
 .cell.excused::after { content: ""; width: 12px; height: 2px; background: var(--ink-3); border-radius: 2px; }
-.cell.off::after, .cell.before::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--line-strong); }
+.cell.off::after, .cell.before::after, .cell.gap::after, .cell.paused::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--line-strong); }
 .cell.future { cursor: default; }
 .cell.future:not(.due)::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--line); }
 .cell.small.future:not(.due)::after { width: 3px; height: 3px; }
 .cell.future.due { border-style: dashed; border-color: var(--line-strong); opacity: 0.7; }
 .cell.today.due:not(.done) { box-shadow: 0 0 0 3px var(--ghost-wash); }
-.cell.before.due { border-color: transparent; background: transparent; }
+.cell.before.due, .cell.gap.due, .cell.paused.due { border-color: transparent; background: transparent; }
 .cell.small { min-height: 0; max-height: 26px; border-radius: 6px; }
 .cell.small.excused::after { width: 8px; }
-.cell.small.off::after, .cell.small.before::after { width: 3px; height: 3px; }
+.cell.small.off::after, .cell.small.before::after, .cell.small.gap::after, .cell.small.paused::after { width: 3px; height: 3px; }
 
 .history { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .heat { display: flex; flex-direction: column; gap: 4px; }
@@ -1458,7 +1458,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   var isNum = (v3) => typeof v3 === "number" && Number.isFinite(v3);
   var DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
   var validLog = (r3) => r3 && typeof r3.id === "string" && isNum(r3.start) && (r3.del ? true : (r3.kind === "task" || r3.kind === "focus") && isNum(r3.end) && isNum(r3.ms));
-  var validCheck = (c3) => c3 && typeof c3.id === "string" && typeof c3.habit === "string" && typeof c3.day === "string" && DAY_RE.test(c3.day) && [0, 1, 2].includes(c3.v);
+  var validCheck = (c3) => c3 && typeof c3.habit === "string" && typeof c3.day === "string" && DAY_RE.test(c3.day) && c3.id === checkId(c3.habit, c3.day) && [0, 1, 2].includes(c3.v);
   var validHabit = (h3) => h3 && typeof h3.id === "string" && (h3.del ? true : typeof h3.name === "string" && Array.isArray(h3.days));
   var validTimer = (t3) => t3 && typeof t3 === "object" && typeof t3.id === "string" && isNum(t3.start);
   function canon(v3) {
@@ -1524,35 +1524,35 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
       state.flags = flags;
       if ((flags.wipedAt || 0) > wipedBefore) sweep(state);
       mergeMap(state.habits, body.habits, () => true, validHabit);
-      const theirsU = isNum(body.settingsU) ? body.settingsU : 0;
-      if (theirsU > state.settingsU && body.settings && typeof body.settings === "object") {
-        state.settings = { ...DEFAULT_SETTINGS, ...body.settings };
-        state.settingsU = theirsU;
-        res.changed = true;
-      } else if (state.settingsU > theirsU) {
-        res.ahead = true;
+      const wiped = state.flags.wipedAt || 0;
+      const settingsOk = body.settings && typeof body.settings === "object" && !Array.isArray(body.settings);
+      const settings = body.settings == null ? { take: false, ahead: state.settingsU > (isNum(body.settingsU) ? body.settingsU : 0) } : mergeOne(state.settings, state.settingsU, settingsOk ? { ...DEFAULT_SETTINGS, ...body.settings } : null, body.settingsU, settingsOk, 0);
+      if (settings.take) {
+        state.settings = settings.value;
+        state.settingsU = settings.u;
       }
-      const theirPlanU = isNum(body.planU) ? body.planU : 0;
-      if (theirPlanU > state.planU && theirPlanU > (state.flags.wipedAt || 0)) {
-        state.plan = body.plan && typeof body.plan === "object" && typeof body.plan.desc === "string" ? body.plan : null;
-        state.planU = theirPlanU;
-        res.changed = true;
-      } else if (state.planU > theirPlanU) {
-        res.ahead = true;
+      const planOk = body.plan == null || typeof body.plan === "object" && typeof body.plan.desc === "string";
+      const plan = mergeOne(state.plan, state.planU, body.plan == null ? null : body.plan, body.planU, planOk, wiped);
+      if (plan.take) {
+        state.plan = plan.value;
+        state.planU = plan.u;
+      }
+      for (const r3 of [settings, plan]) {
+        if (r3.take) res.changed = true;
+        if (r3.ahead) res.ahead = true;
       }
     } else if (docId === "active") {
       const active = { ...state.active };
       const wiped = state.flags.wipedAt || 0;
       for (const slot of ["task", "focus"]) {
-        const theirsU = isNum(body[slot + "U"]) ? body[slot + "U"] : 0;
-        const mineU = active[slot + "U"] || 0;
-        if (theirsU > mineU && theirsU > wiped) {
-          active[slot] = validTimer(body[slot]) ? body[slot] : null;
-          active[slot + "U"] = theirsU;
+        const theirs = body[slot] == null ? null : body[slot];
+        const r3 = mergeOne(active[slot], active[slot + "U"] || 0, theirs, body[slot + "U"], theirs === null || validTimer(theirs), wiped);
+        if (r3.take) {
+          active[slot] = r3.value;
+          active[slot + "U"] = r3.u;
           res.changed = true;
-        } else if (mineU > theirsU) {
-          res.ahead = true;
         }
+        if (r3.ahead) res.ahead = true;
       }
       state.active = active;
     } else if (docId.startsWith("log-")) {
@@ -1562,6 +1562,18 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     }
     if (res.changed) touch(state);
     return res;
+  }
+  function mergeOne(mine, mineU, theirs, theirsU, usable2, wiped) {
+    const tU = isNum(theirsU) ? theirsU : 0;
+    if (!usable2) return { take: false, ahead: true };
+    if (wiped > 0 && tU <= wiped) return { take: false, ahead: mineU > tU || theirs !== null };
+    if (tU > mineU) return { take: true, value: theirs, u: tU, ahead: false };
+    if (mineU > tU) return { take: false, ahead: true };
+    if (!tU) return { take: false, ahead: false };
+    const a3 = canon(mine);
+    const b2 = canon(theirs);
+    if (b2 > a3) return { take: true, value: theirs, u: tU, ahead: false };
+    return { take: false, ahead: a3 > b2 };
   }
   function sweep(state) {
     const wiped = state.flags.wipedAt || 0;
@@ -1612,13 +1624,14 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     if (!isExport(data)) return null;
     const dirty = /* @__PURE__ */ new Set();
     const add = (ids) => ids.forEach((id) => dirty.add(id));
+    const later = (rec) => Math.max(now, isNum(rec.u) ? rec.u : 0);
     for (const [docId, body] of Object.entries(data.docs)) {
       if (!DOC_ID.test(docId) || !body || typeof body !== "object") continue;
       if (docId === "meta") {
         for (const h3 of Array.isArray(body.habits) ? body.habits : []) {
           if (!validHabit(h3) || h3.del) continue;
           const mine = state.habits.get(h3.id);
-          if (!mine || mine.del || (h3.u || 0) > (mine.u || 0)) add(putHabit(state, h3, now));
+          if (!mine || mine.del || (h3.u || 0) > (mine.u || 0)) add(putHabit(state, h3, later(h3)));
         }
         if (!state.settingsU && isNum(body.settingsU) && body.settingsU > 0 && body.settings && typeof body.settings === "object") {
           add(setSettings(state, { ...DEFAULT_SETTINGS, ...body.settings }, now));
@@ -1627,14 +1640,14 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
         for (const r3 of Array.isArray(body.items) ? body.items : []) {
           if (!validLog(r3) || r3.del) continue;
           const mine = state.log.get(r3.id);
-          if (!mine || mine.del || (r3.u || 0) > (mine.u || 0)) add(putRec(state, r3, now));
+          if (!mine || mine.del || (r3.u || 0) > (mine.u || 0)) add(putRec(state, r3, later(r3)));
         }
       } else if (docId.startsWith("checks-")) {
         for (const c3 of Array.isArray(body.items) ? body.items : []) {
           if (!validCheck(c3) || !c3.v) continue;
           const mine = state.checks.get(c3.id);
           if (!mine || !mine.v || (c3.u || 0) > (mine.u || 0)) {
-            if (!mine || mine.v !== c3.v) add(setCheck(state, c3.habit, c3.day, c3.v, now, c3.at || c3.u || now));
+            if (!mine || mine.v !== c3.v) add(setCheck(state, c3.habit, c3.day, c3.v, later(c3), c3.at || c3.u || now));
           }
         }
       }
@@ -1643,7 +1656,8 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   }
   function wipeAll(state, now = Date.now()) {
     const dirty = new Set(docIds(state));
-    let latest = Math.max(state.active.taskU || 0, state.active.focusU || 0, state.planU || 0, state.flags.wipedAt || 0);
+    let latest = Math.max(state.active.taskU || 0, state.active.focusU || 0, state.planU || 0);
+    for (const ts of Object.values(state.flags)) if (isNum(ts) && ts > latest) latest = ts;
     for (const map of [state.log, state.habits, state.checks]) {
       for (const r3 of map.values()) if ((r3.u || 0) > latest) latest = r3.u;
     }
@@ -1747,11 +1761,12 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   }
 
   // src/core/stats.js
+  var tidy = (value, nums) => nums.every(Number.isInteger) ? Math.round(value) : value;
   function median(nums) {
     if (!nums.length) return 0;
     const s3 = [...nums].sort((a3, b2) => a3 - b2);
     const mid = s3.length >> 1;
-    return s3.length % 2 ? s3[mid] : Math.round((s3[mid - 1] + s3[mid]) / 2);
+    return s3.length % 2 ? s3[mid] : tidy((s3[mid - 1] + s3[mid]) / 2, s3);
   }
   function quantile(nums, q2) {
     if (!nums.length) return 0;
@@ -1759,7 +1774,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const pos = (s3.length - 1) * Math.min(1, Math.max(0, q2));
     const lo = Math.floor(pos);
     const hi = Math.ceil(pos);
-    return Math.round(s3[lo] + (s3[hi] - s3[lo]) * (pos - lo));
+    return tidy(s3[lo] + (s3[hi] - s3[lo]) * (pos - lo), s3);
   }
   function compareTask(task, similar) {
     const earlier = similar.map((s3) => s3.task).filter((t3) => t3.id !== task.id && t3.end <= task.end);
@@ -1853,16 +1868,45 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     }
     return null;
   }
+  function withDueDays(habit, days, day) {
+    const same = (a3, b2) => a3.length === b2.length && a3.every((v3, i4) => Boolean(v3) === Boolean(b2[i4]));
+    if (same(habit.days || [], days)) return habit;
+    const sched = habit.sched && habit.sched.length ? habit.sched.map((x3) => ({ ...x3 })) : [{ from: dayKey(habit.created), days: habit.days }];
+    const last = sched[sched.length - 1];
+    if (last.from >= day) last.days = days;
+    else sched.push({ from: day, days });
+    return { ...habit, days, sched };
+  }
+  function withPause(habit, paused, day) {
+    const pauses = (habit.pauses || []).map((x3) => ({ ...x3 }));
+    const open2 = pauses.find((x3) => !x3.to);
+    if (paused && !open2) pauses.push({ from: day, to: null });
+    if (!paused && open2) {
+      if (open2.from >= day) pauses.splice(pauses.indexOf(open2), 1);
+      else open2.to = addDays(day, -1);
+    }
+    return { ...habit, archived: paused, pauses };
+  }
+  function dueDaysOn(habit, day) {
+    const sched = habit.sched;
+    if (!sched || !sched.length) return habit.days;
+    let days = sched[0].days;
+    for (const x3 of sched) if (x3.from <= day) days = x3.days;
+    return days;
+  }
+  var pausedOn = (habit, day) => Boolean(habit.pauses) && habit.pauses.some((x3) => x3.from <= day && (!x3.to || day <= x3.to));
   function isDue(habit, day) {
-    return Boolean(habit.days && habit.days[weekdayOf(day)]);
+    const days = dueDaysOn(habit, day);
+    return Boolean(days && days[weekdayOf(day)]);
   }
   function cellState(habit, day, value, today, inGap = null) {
     if (value === 1) return "done";
     if (value === 2) return "excused";
     if (day > today) return "future";
     if (!isDue(habit, day)) return "off";
+    if (pausedOn(habit, day)) return "paused";
     if (day === today) return "open";
-    if (day < dayKey(habit.created)) return "before";
+    if (day <= dayKey(habit.created)) return "before";
     if (inGap && inGap(day)) return "gap";
     return "none";
   }
@@ -1872,8 +1916,6 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const span = Math.max(0, daysBetween(first, today)) + 60;
     let done = 0;
     let of = 0;
-    let run = 0;
-    let runOpen = true;
     let bestRun = 0;
     let streak = 0;
     for (let i4 = 0; i4 <= span; i4++) {
@@ -1884,37 +1926,22 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
           done++;
           of++;
         }
-        if (runOpen) run++;
         streak++;
         if (streak > bestRun) bestRun = streak;
       } else if (st === "none") {
         if (of < window2) of++;
-        runOpen = false;
         streak = 0;
       }
     }
-    const wkStart = weekStart(today);
-    let weekDone = 0;
-    let weekDue = 0;
-    for (let i4 = 0; i4 < 7; i4++) {
-      const day = addDays(wkStart, i4);
-      const v3 = valueOf(habit.id, day);
-      if (v3 === 1) {
-        weekDone++;
-        weekDue++;
-      } else if (v3 !== 2 && isDue(habit, day)) {
-        weekDue++;
-      }
-    }
     const openToday = cellState(habit, today, valueOf(habit.id, today), today, inGap) === "open";
-    return { done, of, rate: of ? done / of : null, run, bestRun, weekDone, weekDue, openToday };
+    return { done, of, bestRun, openToday };
   }
   function backAfterMiss(habit, valueOf, day, today, inGap = null) {
-    for (let i4 = 1; i4 <= 60; i4++) {
+    for (let i4 = 1; i4 <= 120; i4++) {
       const d3 = addDays(day, -i4);
       const st = cellState(habit, d3, valueOf(habit.id, d3), today, inGap);
       if (st === "none") return true;
-      if (st === "done" || st === "before" || st === "gap") return false;
+      if (st === "done" || st === "before") return false;
     }
     return false;
   }
@@ -1983,12 +2010,12 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     };
   }
   function whyBreakdown(runs, sinceDay2) {
-    const counts = /* @__PURE__ */ new Map();
+    const counts2 = /* @__PURE__ */ new Map();
     for (const r3 of runs) {
       if (!r3.why || dayKey(r3.end) < sinceDay2) continue;
-      counts.set(r3.why, (counts.get(r3.why) || 0) + 1);
+      counts2.set(r3.why, (counts2.get(r3.why) || 0) + 1);
     }
-    return [...counts].map(([why, count]) => ({ why, count })).sort((a3, b2) => b2.count - a3.count);
+    return [...counts2].map(([why, count]) => ({ why, count })).sort((a3, b2) => b2.count - a3.count);
   }
 
   // src/core/similarity.js
@@ -1996,7 +2023,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   var STRONG_MATCH = 0.6;
   var STOP = new Set(`a an and are as at be but by do does doing done finish finished for from get go
 going had has have i in into is it its just me my of on or out over some start started stuff task tasks
-that the then thing things this to up via was with work working`.split(/\s+/));
+that the then thing things this to up via was with work working no nr num number`.split(/\s+/));
   var ALIAS = Object.assign(/* @__PURE__ */ Object.create(null), {
     hw: "homework",
     hmwk: "homework",
@@ -2037,6 +2064,23 @@ that the then thing things this to up via was with work working`.split(/\s+/));
     rev: "review",
     revise: "review",
     revision: "review",
+    prof: "professor",
+    hist: "history",
+    sci: "science",
+    vocab: "vocabulary",
+    intro: "introduction",
+    biochem: "biochemistry",
+    precalc: "precalculus",
+    trig: "trigonometry",
+    alg: "algebra",
+    geom: "geometry",
+    neuro: "neuroscience",
+    anat: "anatomy",
+    app: "application",
+    info: "information",
+    mtg: "meeting",
+    appt: "appointment",
+    examination: "exam",
     quiz: "quiz",
     quizzes: "quiz",
     theses: "thesis",
@@ -2056,6 +2100,8 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
   var INSTANCE_WORDS = new Set(`hw hmwk hwk ps pset ch chap chapt chapter lec lect lecture lab quiz exam test wk week
 day part set unit module problem prob ex exercise q question essay draft session assignment asgn assn reading
 rdg worksheet ws midterm final paper project proj section sec step vol no run trial rep batch plate gel`.split(/\s+/));
+  var COUNT_WORDS = new Set(`page pages pp word words min mins minute minutes hour hours hr hrs ml ul mg kg km rep reps
+line lines slide slides card cards item items rows row col cols sample samples tube tubes well wells cycle cycles`.split(/\s+/));
   var PHRASES = [
     [/\bproblem[\s-]+sets?\b/g, "problemset"],
     [/\bp[\s-]sets?\b/g, "problemset"],
@@ -2063,21 +2109,42 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     [/\blab[\s-]+reports?\b/g, "labreport"],
     [/\bflash[\s-]+cards?\b/g, "flashcard"],
     [/\bstudy[\s-]+guides?\b/g, "studyguide"],
-    [/\bto[\s-]+do\b/g, "todo"],
-    [/\bwork(?:ing|ed)?[\s-]+out\b/g, "workout"]
+    [/\bto[\s-]+do[\s-]+lists?\b/g, "todo list"],
+    [/\bto-do\b/g, "todo"],
+    [/\bwork(?:ing|ed)?[\s-]+out\b/g, "workout"],
+    [/\bwarm(?:ing|ed)?[\s-]+up\b/g, "warmup"],
+    [/\bcomp(?:uter)?[\s-]+sci(?:ence)?\b/g, "compsci"]
   ];
-  var COMBINING = /[̀-ͯ]/g;
-  var lower = (text) => String(text || "").toLowerCase().normalize("NFKD").replace(COMBINING, "");
+  var COMBINING = /[\u0300-\u036f]/g;
+  var lower = (text) => String(text || "").normalize("NFKD").replace(COMBINING, "").toLowerCase();
+  var WORD_BREAK = /[^\p{L}\p{M}\p{N}\p{Extended_Pictographic}]+/u;
+  function isCourseCode(word, num) {
+    if (STOP.has(word) || INSTANCE_WORDS.has(word) || COUNT_WORDS.has(word)) return false;
+    if (GENERIC.has(plainStem(ALIAS[word] || word))) return false;
+    return !/^(19|20)\d\d$/.test(num);
+  }
   function normalize(desc) {
-    let s3 = lower(desc).replace(/['’]/g, "");
+    let s3 = lower(desc).replace(/['\u2019]/g, "");
     s3 = s3.replace(/#(?=\d)/g, " ");
-    s3 = s3.replace(/\b([a-z]{2,5})\s+(\d{3,4}[a-z]?)\b/g, (m2, word, num) => INSTANCE_WORDS.has(word) ? m2 : word + num);
+    s3 = s3.replace(/(^|[^\d.])(\d{1,2})\.(\d{2,3})(?![\d.])/g, "$1n$2x$3");
+    s3 = s3.replace(/\b(pre|post|mid)[\s-]+(?=[a-z]{3})/g, "$1");
+    s3 = s3.replace(
+      /\b([a-z]{2,12})[\s-]+(\d{3,4}[a-z]?|\d{2}[a-z])\b(?![\s-]*(?:\d|[a-z]+))|\b([a-z]{2,12})[\s-]+(\d{3,4}[a-z]?|\d{2}[a-z])\b(?=[\s-]+([a-z]+))/g,
+      (m2, w1, n1, w22, n2, after) => {
+        const word = w1 || w22;
+        const num = n1 || n2;
+        if (after && COUNT_WORDS.has(after)) return m2;
+        return isCourseCode(word, num) ? word + num : m2;
+      }
+    );
     for (const [re, to] of PHRASES) s3 = s3.replace(re, to);
     s3 = s3.replace(/\p{Extended_Pictographic}+/gu, " $& ");
-    return s3.replace(/[^\p{L}\p{N}\p{Extended_Pictographic}#]+/gu, " ").trim();
+    return s3.replace(/[^\p{L}\p{M}\p{N}\p{Extended_Pictographic}#]+/gu, " ").trim();
   }
   function stem(w3) {
-    return plainStem(ALIAS[w3] || w3);
+    if (ALIAS[w3]) return plainStem(ALIAS[w3]);
+    if (w3.length > 3 && w3.endsWith("s") && ALIAS[w3.slice(0, -1)]) return plainStem(ALIAS[w3.slice(0, -1)]);
+    return plainStem(w3);
   }
   function plainStem(w3) {
     let s3 = w3;
@@ -2096,16 +2163,25 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     }
     return s3;
   }
+  var TYPE = new Set(`homework problemset quiz essay labreport lab notes lecture chapter midterm exam final project
+presentation paper report assignment worksheet flashcard studyguide outline email message slides meeting
+reading test exercise problem`.split(/\s+/).map((w3) => plainStem(ALIAS[w3] || w3)));
+  var isForm = (tok) => GENERIC.has(tok) || TYPE.has(tok);
+  var SUBJECTS = new Set(`calculus mathematics algebra geometry statistics biology chemistry organic physics
+economics psychology sociology philosophy history geography english literature spanish french german latin
+chinese japanese korean italian russian arabic music art anatomy physiology genetics biochemistry
+neuroscience astronomy geology accounting finance marketing law politics science compsci programming
+linguistics anthropology engineering nursing medicine precalculus trigonometry`.split(/\s+/).map((w3) => plainStem(w3)));
   function dropInstanceNumber(w3) {
     if (/^\d+[a-z]?$/.test(w3)) return "";
     const m2 = /^([a-z]+)(\d+)([a-z]?)$/.exec(w3);
     if (!m2) return w3;
-    if (INSTANCE_WORDS.has(m2[1])) return m2[1];
+    if (m2[1].length === 1 || INSTANCE_WORDS.has(m2[1])) return m2[1];
     return m2[2].length >= 2 ? w3 : m2[1];
   }
   var EMOJI_ONLY = /^\p{Extended_Pictographic}+$/u;
-  function tokens(desc) {
-    const out = /* @__PURE__ */ new Set();
+  function stemsOf(desc) {
+    const out = /* @__PURE__ */ new Map();
     const emoji = [];
     for (let w3 of normalize(desc).split(" ")) {
       if (!w3) continue;
@@ -2114,21 +2190,23 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
         continue;
       }
       if (w3.startsWith("#")) {
-        if (w3.length > 1) out.add(w3);
+        if (w3.length > 1 && !out.has(w3)) out.set(w3, w3);
         continue;
       }
       w3 = w3.replace(/#/g, "");
       w3 = dropInstanceNumber(w3);
       if (!w3 || STOP.has(w3)) continue;
       const s3 = stem(w3);
-      if (s3 && !STOP.has(s3) && (s3.length > 1 || ALIAS[w3] || /[^\x00-\x7f]/.test(s3))) out.add(s3);
+      if (s3 && !STOP.has(s3) && (s3.length > 1 || ALIAS[w3] || /[^\x00-\x7f]/.test(s3)) && !out.has(s3)) out.set(s3, w3);
     }
-    return out.size ? [...out] : [...new Set(emoji)];
+    if (!out.size) for (const e3 of emoji) out.set(e3, e3);
+    return out;
   }
   function entryOf(desc) {
     const norm = normalize(desc) || String(desc || "").trim().toLowerCase();
-    const toks = tokens(desc);
-    return { norm, toks, set: new Set(toks), key: [...toks].sort().join(" ") };
+    const stems = stemsOf(desc);
+    const toks = [...stems.keys()];
+    return { norm, toks, raws: [...stems.values()], set: new Set(toks), key: [...toks].sort().join(" ") };
   }
   function editDistance(a3, b2, max) {
     if (Math.abs(a3.length - b2.length) > max) return max + 1;
@@ -2157,13 +2235,12 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     }
     return Math.abs(a3.length - b2.length) === 1 && editDistance(a3, b2, 1) === 1;
   }
-  function fuzzy(a3, b2) {
+  function fuzzy(a3, b2, index, rawA = a3, rawB = b2) {
     if (a3.startsWith("#") || b2.startsWith("#")) return 0;
     if (/\d/.test(a3) || /\d/.test(b2)) return 0;
-    const short = Math.min(a3.length, b2.length);
-    if (short < 5) return 0;
-    if (a3.startsWith(b2) || b2.startsWith(a3)) return 0.8;
-    if (a3[0] === b2[0] && isSlip(a3, b2)) return 0.8;
+    if ((index.df.get(a3) || 0) >= 2 && (index.df.get(b2) || 0) >= 2) return 0;
+    if (Math.min(a3.length, b2.length) >= 5 && a3[0] === b2[0] && isSlip(a3, b2)) return 0.8;
+    if (rawA.length === rawB.length && rawA.length >= 5 && rawA[0] === rawB[0] && rawA !== rawB && isSlip(rawA, rawB)) return 0.8;
     return 0;
   }
   function makeIndex(taskList) {
@@ -2175,42 +2252,50 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     });
     return { n: entries.length, df, entries };
   }
+  function isMarker(tok, index) {
+    if (tok.startsWith("#") || isForm(tok)) return false;
+    return SUBJECTS.has(tok) || /\d/.test(tok) || (index.df.get(tok) || 0) >= 2;
+  }
   function weight(tok, index) {
     if (tok.startsWith("#")) return 4;
-    if (GENERIC.has(tok)) return 0.5;
+    if (isForm(tok)) return 0.5;
+    if (SUBJECTS.has(tok) || /\d/.test(tok)) return 1.5;
+    if (!index.n) return 1;
     const df = index.df.get(tok) || 0;
+    if (df <= 1) return 0.5;
     return Math.min(2, 1 + Math.log((index.n + 1) / (df + 1)));
   }
-  function overlap(a3, b2, wa, wb) {
-    const used = /* @__PURE__ */ new Set();
-    let inter = 0;
-    const rest = [];
+  function pairUp(a3, b2, index) {
+    const usedA = /* @__PURE__ */ new Set();
+    const usedB = /* @__PURE__ */ new Set();
+    const pairs = [];
     a3.toks.forEach((t3, i4) => {
       const j3 = b2.toks.indexOf(t3);
-      if (j3 >= 0 && !used.has(j3)) {
-        used.add(j3);
-        inter += Math.min(wa[i4], wb[j3]);
-      } else {
-        rest.push(i4);
+      if (j3 >= 0 && !usedB.has(j3)) {
+        usedA.add(i4);
+        usedB.add(j3);
+        pairs.push({ i: i4, j: j3, f: 1 });
       }
     });
-    for (const i4 of rest) {
+    a3.toks.forEach((t3, i4) => {
+      if (usedA.has(i4)) return;
       let bestJ = -1;
       let bestF = 0;
       b2.toks.forEach((u4, j3) => {
-        if (used.has(j3)) return;
-        const f4 = fuzzy(a3.toks[i4], u4);
+        if (usedB.has(j3)) return;
+        const f4 = fuzzy(t3, u4, index, a3.raws[i4], b2.raws[j3]);
         if (f4 > bestF) {
           bestF = f4;
           bestJ = j3;
         }
       });
       if (bestJ >= 0) {
-        used.add(bestJ);
-        inter += bestF * Math.min(wa[i4], wb[bestJ]);
+        usedA.add(i4);
+        usedB.add(bestJ);
+        pairs.push({ i: i4, j: bestJ, f: bestF });
       }
-    }
-    return inter;
+    });
+    return pairs;
   }
   function score(a3, b2, index) {
     if (a3.key || b2.key) {
@@ -2220,13 +2305,34 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     }
     const wa = a3.toks.map((t3) => weight(t3, index));
     const wb = b2.toks.map((t3) => weight(t3, index));
+    let pairs = pairUp(a3, b2, index);
+    const back = pairUp(b2, a3, index).map(({ i: i4, j: j3, f: f4 }) => ({ i: j3, j: i4, f: f4 }));
+    const total = (list) => list.reduce((sum, x3) => sum + x3.f, 0);
+    if (total(back) > total(pairs)) pairs = back;
+    if (!pairs.length) return 0;
+    let inter = 0;
+    for (const { i: i4, j: j3, f: f4 } of pairs) {
+      const w3 = Math.max(wa[i4], wb[j3]);
+      wa[i4] = w3;
+      wb[j3] = w3;
+      inter += f4 * w3;
+    }
     const sumA = wa.reduce((x3, y3) => x3 + y3, 0);
     const sumB = wb.reduce((x3, y3) => x3 + y3, 0);
-    if (!sumA || !sumB) return 0;
-    const inter = Math.max(overlap(a3, b2, wa, wb), overlap(b2, a3, wb, wa));
-    if (inter <= 0) return 0;
+    if (!sumA || !sumB || inter <= 0) return 0;
     const union = sumA + sumB - inter;
-    return Math.min(1, 0.7 * (inter / union) + 0.3 * (inter / Math.min(sumA, sumB)));
+    let s3 = 0.7 * (inter / union) + 0.3 * (inter / Math.min(sumA, sumB));
+    const usedA = new Set(pairs.map((x3) => x3.i));
+    const usedB = new Set(pairs.map((x3) => x3.j));
+    const restA = a3.toks.filter((t3, i4) => !usedA.has(i4) && !t3.startsWith("#"));
+    const restB = b2.toks.filter((t3, j3) => !usedB.has(j3) && !t3.startsWith("#"));
+    const sharedTag = pairs.some((x3) => a3.toks[x3.i].startsWith("#"));
+    if (!sharedTag && restA.length && restB.length) {
+      const aboutDiffers = restA.some((t3) => isMarker(t3, index)) && restB.some((t3) => isMarker(t3, index));
+      const sharedForm = pairs.some((x3) => isForm(a3.toks[x3.i]) || isForm(b2.toks[x3.j]));
+      if (aboutDiffers || !sharedForm) s3 *= 0.6;
+    }
+    return Math.min(1, Math.round(s3 * 1e6) / 1e6);
   }
   var pairKey = (a3, b2) => a3 < b2 ? `${a3}|${b2}` : `${b2}|${a3}`;
   function unlikeKey(descA, descB) {
@@ -2273,16 +2379,18 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
       }
     }
     const p3 = normalize(prefix);
-    const typed = lower(prefix).split(/[^\p{L}\p{N}\p{Extended_Pictographic}]+/u).filter(Boolean);
+    const typed = lower(prefix).split(WORD_BREAK).filter(Boolean);
+    const run = typed.join("");
     const out = [];
     for (const g2 of groups.values()) {
       if (typed.length) {
         if (g2.norm === p3) continue;
-        const words2 = lower(g2.desc).split(/[^\p{L}\p{N}\p{Extended_Pictographic}]+/u).filter(Boolean);
-        const hit = typed.every((pt) => {
+        const words2 = lower(g2.desc).split(WORD_BREAK).filter(Boolean);
+        const each = typed.every((pt) => {
           const st = stem(pt);
-          return words2.some((w3) => w3.startsWith(pt)) || g2.toks.some((t3) => t3.startsWith(pt) || st.length >= 2 && t3.startsWith(st));
+          return words2.some((w3) => w3.startsWith(pt)) || g2.toks.some((t3) => t3.startsWith(pt) || st.length >= 2 && t3.startsWith(st) || t3.length >= 3 && pt.startsWith(t3) && pt.length - t3.length <= 3);
         });
+        const hit = each || typed.length > 1 && g2.toks.some((t3) => t3.startsWith(run));
         if (!hit) continue;
       }
       const sorted = [...g2.times].sort((a3, b2) => a3 - b2);
@@ -2303,7 +2411,9 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
   var FOCUS_FLOOR = 5 * MIN;
   var FOCUS_CAP = 90 * MIN;
   var SHORT_START = 5 * MIN;
+  var MIN_SAVED_MS = 2 * MIN;
   var COUNTED = /* @__PURE__ */ new Set(["ghost", "scaled", "capped"]);
+  var counts = (rec) => Boolean(rec.target) && COUNTED.has(rec.target.basis) && !rec.edited && rec.why !== "partway";
   function beatTarget(rec) {
     const t3 = rec && rec.target;
     if (!t3 || !t3.ms || t3.basis === "first") return null;
@@ -2313,8 +2423,8 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     let p3 = P_START;
     let missRun = 0;
     for (const rec of recs) {
+      if (!counts(rec)) continue;
       const t3 = rec.target;
-      if (!t3 || !COUNTED.has(t3.basis) || rec.edited) continue;
       const win = beatTarget(rec);
       if (win === null) continue;
       if (win) {
@@ -2333,10 +2443,9 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
   function recentRecord(recs, n2 = 8) {
     const outcomes = [];
     for (const rec of recs) {
-      const t3 = rec.target;
-      if (!t3 || !COUNTED.has(t3.basis) || rec.edited) continue;
+      if (!counts(rec)) continue;
       const win = beatTarget(rec);
-      if (win === null) continue;
+      if (win === null || !win && rec.target.harder) continue;
       outcomes.push(win);
     }
     const last = outcomes.slice(-n2);
@@ -2344,7 +2453,16 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     for (let i4 = outcomes.length - 1; i4 >= 0 && !outcomes[i4]; i4--) missRun++;
     return { wins: last.filter(Boolean).length, total: last.length, missRun };
   }
-  var usable = (rec) => !rec.edited && rec.why !== "bigger";
+  var usable = (rec) => !rec.edited && rec.why !== "bigger" && rec.why !== "partway";
+  function lastMissed(recs) {
+    for (const rec of recs) {
+      if (!counts(rec)) continue;
+      const win = beatTarget(rec);
+      if (win === null || !win && rec.target.harder) continue;
+      return win ? 0 : rec.target.ms;
+    }
+    return 0;
+  }
   var ageDays = (rec, today) => daysBetween(dayKey(rec.end), today);
   var band = (ts) => {
     const h3 = new Date(ts).getHours();
@@ -2397,16 +2515,18 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     }
     const times = pool.map((t3) => t3.ms);
     const usualMs = median(times);
+    const fastest = Math.min(...times);
+    const eligible = pool.filter((t3) => t3.ms > fastest || times.filter((ms) => ms === fastest).length > 1);
     let target;
-    if (n2 <= 2) {
-      target = ghostTarget(n2 === 1 || pool[0].ms >= pool[1].ms ? pool[0] : pool[1]);
+    if (n2 === 1) {
+      target = { ms: Math.round(1.15 * pool[0].ms / 1e3) * 1e3, basis: "scaled", over: true, ghostDesc: pool[0].desc || "", ghostDay: dayKey(pool[0].end) };
+    } else if (n2 === 2) {
+      target = ghostTarget(pool[0].ms >= pool[1].ms ? pool[0] : pool[1]);
     } else {
       let p3 = opts.p ?? P_START;
       if (eased2) p3 = Math.max(p3, P_EASED_FLOOR);
       if (held) p3 = Math.max(p3, 0.85);
       const q2 = quantile(times, p3);
-      const fastest = Math.min(...times);
-      const eligible = pool.filter((t3) => t3.ms > fastest || times.filter((ms) => ms === fastest).length > 1);
       let near = eligible.filter((t3) => Math.abs(t3.ms - q2) <= q2 * 0.1);
       if (near.length > 1 && opts.lastGhostId) near = near.filter((t3) => t3.id !== opts.lastGhostId);
       let pick = pickPreferred(near, today, now);
@@ -2414,14 +2534,29 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
         const slower = eligible.filter((t3) => t3.ms >= q2).sort((a3, b2) => a3.ms - b2.ms);
         pick = slower[0] || [...eligible].sort((a3, b2) => b2.ms - a3.ms)[0] || pool[0];
       }
-      target = ghostTarget(pick);
+      if (pick.ms > q2 * 1.25) {
+        target = { ms: q2, basis: "scaled" };
+        if (pool.every((t3) => ageDays(t3, today) <= 14)) target.days = 14;
+      } else {
+        target = ghostTarget(pick);
+      }
     }
     if (eased2) target.eased = true;
+    const recent = similar.map((x3) => x3.task).sort((a3, b2) => b2.end - a3.end);
     if (held) {
-      const lastTwo = similar.map((x3) => x3.task).filter(usable).sort((a3, b2) => b2.end - a3.end).slice(0, 2);
-      const times2 = lastTwo.map((t3) => t3.ms);
-      const cap = Math.round(1.05 * ((opts.missRun || 0) >= 3 ? Math.max(...times2) : Math.min(...times2)));
-      if (lastTwo.length === 2 && cap > target.ms) target = { ms: cap, basis: "capped", eased: true };
+      const last = recent.filter(usable).slice(0, (opts.missRun || 0) >= 3 ? 3 : 2).map((t3) => t3.ms);
+      if (last.length >= 2) {
+        const slow = Math.min(Math.max(...last), 2 * (last.length === 3 ? median(last) : Math.min(...last)));
+        const cap = Math.round((last.length === 3 ? 1.2 : 1.15) * slow);
+        if (cap > target.ms) target = { ms: cap, basis: "capped", eased: true };
+      }
+    }
+    const missed = lastMissed(recent);
+    if (missed && target.ms < missed) {
+      let slower = eligible.filter((t3) => t3.ms >= missed).sort((a3, b2) => a3.ms - b2.ms);
+      if (slower.length > 1 && opts.lastGhostId) slower = slower.filter((t3) => t3.id !== opts.lastGhostId);
+      target = slower.length ? ghostTarget(slower[0]) : { ms: missed, basis: "scaled" };
+      if (eased2) target.eased = true;
     }
     const harder = n2 >= 3 && usualMs < target.ms * 0.97 ? { ms: usualMs, basis: "scaled", harder: true } : null;
     return { target, similar, pool, usualMs, harder };
@@ -2458,15 +2593,24 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     const all = runs.filter((r3) => usable(r3) && r3.ms >= MIN);
     const pool = focusPool(runs, today);
     const usualMs = pool.length ? median(pool.map((r3) => r3.ms)) : 0;
-    const clamp = (ms, cap = FOCUS_CAP) => Math.min(cap, Math.max(FOCUS_FLOOR, Math.round(ms)));
-    const fixed = (ms) => ({ target: { ms, basis: "start", eased: true }, pool, usualMs, harder: null });
     if (!all.length) return { target: { ms: SHORT_START, basis: "start" }, pool, usualMs, harder: null };
+    const floor = Math.max(MIN_SAVED_MS, Math.min(FOCUS_FLOOR, Math.round(0.8 * median(all.slice(-5).map((r3) => r3.ms)))));
+    const clamp = (ms, cap = FOCUS_CAP) => Math.min(cap, Math.max(floor, Math.round(ms)));
+    const missed = lastMissed([...runs].reverse());
+    const result = (target, harder = null) => ({ target, pool, usualMs, harder });
+    const fixed = (ms) => result({ ms: missed ? Math.min(ms, missed) : ms, basis: "start", eased: true });
     if (opts.back && opts.back.done === 0) {
       const away = opts.back.away;
       const ms = away >= 21 ? 2 * MIN : away >= 7 ? 3 * MIN : 5 * MIN;
-      return fixed(Math.min(ms, Math.max(2 * MIN, quantile(all.slice(-20).map((r3) => r3.ms), 0.25))));
+      return fixed(Math.min(ms, Math.max(MIN_SAVED_MS, quantile(all.slice(-20).map((r3) => r3.ms), 0.25))));
     }
-    if (opts.hover) return fixed(2 * MIN);
+    if (opts.hover) return fixed(MIN_SAVED_MS);
+    const ghostNear = (q2) => {
+      let near = pool.filter((r3) => r3.ms <= q2 && r3.ms >= q2 * 0.85 && r3.ms >= floor);
+      if (near.length > 1 && opts.lastGhostId) near = near.filter((r3) => r3.id !== opts.lastGhostId);
+      const pick = pickPreferred(near, today, now, true);
+      return pick ? ghostTarget(pick) : null;
+    };
     let regular;
     if (all.length < 4) {
       regular = { ms: clamp(0.8 * median(all.map((r3) => r3.ms)), 25 * MIN), basis: "scaled" };
@@ -2474,28 +2618,26 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
       let p3 = opts.p ?? P_START;
       if (eased2) p3 = Math.max(p3, P_EASED_FLOOR);
       const q2 = clamp(quantile(pool.map((r3) => r3.ms), 1 - p3));
-      let near = pool.filter((r3) => r3.ms <= q2 && r3.ms >= q2 * 0.85 && r3.ms >= FOCUS_FLOOR);
-      if (near.length > 1 && opts.lastGhostId) near = near.filter((r3) => r3.id !== opts.lastGhostId);
-      const pick = pickPreferred(near, today, now, true);
-      regular = pick ? ghostTarget(pick) : { ms: q2, basis: "scaled" };
+      regular = ghostNear(q2) || { ms: q2, basis: "scaled" };
+      if (regular.basis === "scaled" && pool.every((r3) => ageDays(r3, today) <= 14)) regular.days = 14;
     }
+    if (missed && regular.ms > missed) regular = ghostNear(missed) || { ms: missed, basis: "scaled" };
     if (eased2) regular.eased = true;
-    const last = runs[runs.length - 1];
+    const last = all[all.length - 1];
     const missRun = opts.missRun || 0;
-    const justShort = last && last.target && last.target.ms && now - last.end <= 60 * MIN && last.ms < last.target.ms * 0.7;
+    const justShort = last.target && last.target.ms && now - last.end <= 60 * MIN && last.ms < last.target.ms * 0.7;
     const backRecently = opts.back && opts.back.done < 4;
     if (missRun >= 2 || justShort || backRecently) {
-      const recent = all.slice(-5).map((r3) => r3.ms);
-      let cap = Math.min(0.9 * median(recent), 1.2 * (last ? last.ms : Infinity));
-      if (justShort) cap = Math.min(cap, 1.5 * last.ms);
+      const low = Math.max(MIN_SAVED_MS, Math.min(floor, Math.round(1.2 * last.ms)));
+      let cap = Math.min(0.9 * median(all.slice(-5).map((r3) => r3.ms)), 1.2 * last.ms);
       if (missRun >= 2) cap = Math.min(cap, 0.75 * Math.min(...all.slice(-2).map((r3) => r3.ms)));
-      if (missRun >= 3) cap = FOCUS_FLOOR;
+      if (missRun >= 3) cap = low;
       if (backRecently) cap = Math.min(cap, [5, 8, 12, 15][opts.back.done] * MIN);
-      cap = clamp(cap);
-      if (cap < regular.ms) return { target: { ms: cap, basis: "capped", eased: true }, pool, usualMs, harder: null };
+      cap = Math.min(FOCUS_CAP, Math.max(low, Math.round(cap)));
+      if (cap < regular.ms) return result({ ms: cap, basis: "capped", eased: true });
     }
-    const harder = usualMs > regular.ms * 1.05 ? { ms: clamp(usualMs), basis: "scaled", harder: true } : null;
-    return { target: regular, pool, usualMs, harder };
+    const h3 = clamp(usualMs);
+    return result(regular, h3 > regular.ms * 1.05 ? { ms: h3, basis: "scaled", harder: true } : null);
   }
   function shortStartTarget() {
     return { ms: SHORT_START, basis: "start" };
@@ -2510,7 +2652,7 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     const raw = [];
     if (target && target.ms) raw.push({ ms: target.ms, kind: "target", label: "your target" });
     week2.slice(0, 3).forEach((r3, i4) => raw.push({ ms: r3.ms + 1e3, kind: "week", label: `${ord2[i4]} this week` }));
-    if (!week2.length) raw.push({ ms: MIN, kind: "week", label: "1st this week" });
+    if (!week2.length) raw.push({ ms: MIN_SAVED_MS, kind: "week", label: "1st this week" });
     if (!opts.eased) {
       if (month.length >= 3) raw.push({ ms: month[0].ms + 1e3, kind: "month", label: "longest in 30 days" });
       if (all.length >= 5) all.slice(0, 3).forEach((r3, i4) => raw.push({ ms: r3.ms + 1e3, kind: "all", label: `${ord2[i4]} of all time` }));
@@ -2520,16 +2662,19 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     for (const m2 of raw) {
       if (m2.ms > FOCUS_CAP && m2.kind !== "all") continue;
       const prev = marks[marks.length - 1];
-      if (prev && m2.ms - prev.ms < Math.max(2 * MIN, prev.ms * 0.1)) {
-        if (prev.kind !== "target" && rankOf(m2.kind) > rankOf(prev.kind)) marks[marks.length - 1] = m2;
+      const room = prev && (prev.kind === "target" || m2.kind === "target") ? 2 * MIN : prev ? Math.max(2 * MIN, prev.ms * 0.1) : 0;
+      if (prev && m2.ms - prev.ms < room) {
+        const keepNew = m2.kind === "target" || prev.kind !== "target" && rankOf(m2.kind) >= rankOf(prev.kind);
+        if (keepNew) marks[marks.length - 1] = m2;
         continue;
       }
       marks.push(m2);
     }
+    const roundAfter = (ms) => Math.ceil((ms + 2 * MIN) / (5 * MIN)) * 5 * MIN;
     const out = [];
     let at = 0;
     for (const m2 of marks) {
-      let next2 = Math.ceil((at + MIN) / (5 * MIN)) * 5 * MIN;
+      let next2 = at ? roundAfter(at) : 5 * MIN;
       while (m2.ms - at > 6 * MIN && next2 < m2.ms - 2 * MIN && next2 <= FOCUS_CAP) {
         out.push({ ms: next2, kind: "round", label: `${next2 / MIN} minutes` });
         at = next2;
@@ -2538,7 +2683,7 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
       out.push(m2);
       at = m2.ms;
     }
-    let next = Math.ceil((at + MIN) / (5 * MIN)) * 5 * MIN;
+    let next = at ? roundAfter(at) : 5 * MIN;
     while (next <= FOCUS_CAP) {
       out.push({ ms: next, kind: "round", label: `${next / MIN} minutes` });
       next += next >= 30 * MIN ? 10 * MIN : 5 * MIN;
@@ -2576,12 +2721,16 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
       case "steps":
         return "Timed step by step, with no target to race";
       default:
-        return target.harder ? "Your usual time" : target.eased ? "Set from your last 14 days" : "Set from your recent times";
+        if (target.harder) return "Your usual time";
+        if (target.over && target.ghostDay) {
+          const when = relDay(target.ghostDay, today);
+          return target.ghostDesc ? `A little over ‘${target.ghostDesc}’, ${when}` : `A little over your time ${when}`;
+        }
+        return target.eased && target.days === 14 ? "Set from your last 14 days" : "Set from your recent times";
     }
   }
 
   // src/core/game.js
-  var MIN_SAVED_MS = 2 * MIN;
   function cached(state, key, build) {
     const c3 = state._game && state._game.rev === state.rev ? state._game : state._game = { rev: state.rev };
     if (!(key in c3)) c3[key] = build();
@@ -2624,17 +2773,19 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
       return null;
     });
   }
+  var GAP_COUNTED = 2;
   function gapTest(state, now) {
     return cached(state, `gapTest:${dayKey(now)}`, () => {
       const days = activeDays(state);
       const ranges = [];
-      for (let i4 = 1; i4 < days.length; i4++) {
-        if (daysBetween(days[i4 - 1], days[i4]) - 1 >= 7) ranges.push([addDays(days[i4 - 1], 1), addDays(days[i4], -1)]);
-      }
+      const add = (lastActive, nextActive) => {
+        const from = addDays(lastActive, 1 + GAP_COUNTED);
+        const to = addDays(nextActive, -1);
+        if (from <= to) ranges.push([from, to]);
+      };
+      for (let i4 = 1; i4 < days.length; i4++) add(days[i4 - 1], days[i4]);
       const today = dayKey(now);
-      if (days.length && daysBetween(days[days.length - 1], today) - 1 >= 7) {
-        ranges.push([addDays(days[days.length - 1], 1), addDays(today, -1)]);
-      }
+      if (days.length && days[days.length - 1] < today) add(days[days.length - 1], today);
       return (day) => ranges.some(([a3, b2]) => day >= a3 && day <= b2);
     });
   }
@@ -2668,15 +2819,16 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
         const fR = runsIn(rFrom, rTo);
         const fB = runsIn(bFrom, bTo);
         out.focusLength = fR.length >= 3 && fB.length >= 3 && median(fR) < 0.6 * median(fB);
+        const inGap = gapTest(state, now);
         const rate = (from, to) => {
           let done = 0;
           let due = 0;
           for (const h3 of activeHabits(state)) {
             for (let d3 = from; d3 <= to; d3 = addDays(d3, 1)) {
-              const v3 = checkValue(state, h3.id, d3);
-              if (v3 === 2 || !isDue(h3, d3) || d3 < dayKey(h3.created)) continue;
+              const st = cellState(h3, d3, checkValue(state, h3.id, d3), today, inGap);
+              if (!isDue(h3, d3) || st !== "done" && st !== "none") continue;
               due++;
-              if (v3 === 1) done++;
+              if (st === "done") done++;
             }
           }
           return { due, rate: due ? done / due : null };
@@ -2895,10 +3047,10 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
       const set = new Set(activeDays(state));
       if (opts.liveToday) set.add(today);
       const thisMonday = weekStart(today);
-      const counts = /* @__PURE__ */ new Map();
-      for (const d3 of set) counts.set(weekStart(d3), (counts.get(weekStart(d3)) || 0) + 1);
+      const counts2 = /* @__PURE__ */ new Map();
+      for (const d3 of set) counts2.set(weekStart(d3), (counts2.get(weekStart(d3)) || 0) + 1);
       let weeksMade = 0;
-      for (const n2 of counts.values()) if (n2 >= WEEK_TARGET) weeksMade++;
+      for (const n2 of counts2.values()) if (n2 >= WEEK_TARGET) weeksMade++;
       const cells = [];
       let active = 0;
       let left = 0;
@@ -3396,9 +3548,9 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     }
     const recent = runs.filter((r3) => r3.why).slice(-20);
     if (recent.length >= 8) {
-      const counts = /* @__PURE__ */ new Map();
-      for (const r3 of recent) counts.set(r3.why, (counts.get(r3.why) || 0) + 1);
-      const [why, n2] = [...counts].sort((a3, b2) => b2[1] - a3[1])[0];
+      const counts2 = /* @__PURE__ */ new Map();
+      for (const r3 of recent) counts2.set(r3.why, (counts2.get(r3.why) || 0) + 1);
+      const [why, n2] = [...counts2].sort((a3, b2) => b2[1] - a3[1])[0];
       if (why !== "done" && n2 / recent.length >= 0.3) {
         add({
           id: `why:${why}`,
@@ -3835,7 +3987,7 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     const [draft, setDraft] = h2("");
     const steps = a3.steps;
     const cur = currentIndex(steps);
-    const counts = stepCounts(steps);
+    const counts2 = stepCounts(steps);
     const stepMs = Math.max(0, ms - (a3.lapAt || 0));
     const namesKey = steps.map((s3) => s3.name).join("\n");
     const usuals = T2(() => {
@@ -3850,7 +4002,7 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
       from = Math.max(0, Math.min(anchor - 2, steps.length - 6));
       to = Math.min(steps.length, from + 6);
     }
-    const closed = counts.done + counts.skipped;
+    const closed = counts2.done + counts2.skipped;
     const here = cur >= 0 ? steps[cur] : null;
     const planned = here ? plannedMs(here.name) : 0;
     const reached = planned > 0 && stepMs >= planned;
@@ -4243,7 +4395,7 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     const today = dayKey(now);
     const stepped = Array.isArray(a3.steps) && a3.steps.length > 0;
     const cur = stepped ? currentIndex(a3.steps) : -1;
-    const counts = stepped ? stepCounts(a3.steps) : null;
+    const counts2 = stepped ? stepCounts(a3.steps) : null;
     const onLast = stepped && (cur < 0 || !a3.steps.slice(cur + 1).some((s3) => s3.ms === null && !s3.skip));
     let line = "";
     if (a3.pausedAt) line = `Paused at ${timeOfDay(a3.pausedAt)}.`;
@@ -4253,7 +4405,7 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
       const range = marks.find((m2) => m2.kind === "range" && m2.ms > ms);
       line = range ? `Inside your usual range until ${clock(range.ms)}.` : target ? "" : "No similar task yet. This one sets the first time to beat.";
     }
-    const pct2 = stepped ? (counts.done + counts.skipped) / counts.total * 100 : target ? Math.min(100, ms / target.ms * 100) : 0;
+    const pct2 = stepped ? (counts2.done + counts2.skipped) / counts2.total * 100 : target ? Math.min(100, ms / target.ms * 100) : 0;
     const finish = () => {
       const out = actions2.finishTask();
       if (!out) return;
@@ -4720,7 +4872,8 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     none: "no entry",
     off: "not due",
     before: "not due",
-    gap: "no entries that week",
+    paused: "paused",
+    gap: "nothing entered around then, left out of the count",
     future: "coming up"
   };
   function Cell({ habit, cell, today, small = false }) {
@@ -4808,10 +4961,7 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
                   /* @__PURE__ */ u3("span", { children: h3.name }),
                   /* @__PURE__ */ u3(Icon, { name: "edit", size: 14 })
                 ] }),
-                /* @__PURE__ */ u3("span", { class: "habit-count num", children: [
-                  sum.of >= 2 ? `${sum.done} of last ${sum.of}` : "",
-                  sum.run >= 3 ? ` · ${sum.run} in a row` : ""
-                ] })
+                /* @__PURE__ */ u3("span", { class: "habit-count num", children: sum.of >= 2 ? `${sum.done} of last ${sum.of}` : "" })
               ] }),
               /* @__PURE__ */ u3("div", { class: "grid-row", role: "row", children: week2.cells.map((c3) => /* @__PURE__ */ u3(Cell, { habit: h3, cell: c3, today }, c3.day)) }),
               wt && /* @__PURE__ */ u3("p", { class: "small muted habit-week", children: wt })
@@ -4836,7 +4986,7 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
             "not due"
           ] })
         ] }),
-        live2.length > 0 && /* @__PURE__ */ u3("p", { class: "faint small", children: "Tap a box to tick it. Tap again if it did not apply that day (class cancelled, away, ill): it is then left out of the count. A third tap clears it." })
+        live2.length > 0 && /* @__PURE__ */ u3("p", { class: "faint small", children: "Tap a box to tick it. Tap again if it did not apply that day (class cancelled, away, ill): it is then left out of the count. A third tap clears it. After days with nothing entered here at all, only the first two count; the rest are left out." })
       ] }),
       live2.length > 0 && /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "earlier-h", children: [
         /* @__PURE__ */ u3("div", { class: "sec-head", children: [
@@ -4855,10 +5005,10 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
               ] })
             ] }),
             /* @__PURE__ */ u3("div", { class: "heat", role: "table", "aria-label": `${h3.name}, last 8 weeks`, children: weeks.map((w3) => {
-              const gapWeek = w3.cells.every((c3) => c3.state === "gap" || c3.state === "off");
+              const gapWeek = w3.cells.every((c3) => c3.state === "gap" || c3.state === "off" || c3.state === "paused");
               return /* @__PURE__ */ u3("div", { class: "heat-row", role: "row", children: [
                 /* @__PURE__ */ u3("span", { class: "heat-label", children: shortDate(w3.start).replace(/^\w+ /, "") }),
-                gapWeek && w3.cells.some((c3) => c3.state === "gap") ? /* @__PURE__ */ u3("span", { class: "heat-gap", children: "no entries" }) : w3.cells.map((c3) => /* @__PURE__ */ u3(Cell, { habit: h3, cell: c3, today, small: true }, c3.day))
+                gapWeek && w3.cells.some((c3) => c3.state !== "off") ? /* @__PURE__ */ u3("span", { class: "heat-gap", children: w3.cells.some((c3) => c3.state === "gap") ? "no entries" : "paused" }) : w3.cells.map((c3) => /* @__PURE__ */ u3(Cell, { habit: h3, cell: c3, today, small: true }, c3.day))
               ] }, w3.start);
             }) })
           ] }, h3.id);
@@ -6717,7 +6867,16 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     }
     function saveHabit(habit, now = Date.now()) {
       const existing = habit.id ? S2().habits.get(habit.id) : null;
-      const rec = existing ? { ...existing, ...habit } : { id: newId("h", now), created: now, order: activeHabits(S2()).length, archived: false, ...habit };
+      let rec;
+      if (existing) {
+        const today = dayKey(now);
+        const { days, archived, ...rest } = habit;
+        rec = { ...existing, ...rest };
+        if (Array.isArray(days)) rec = withDueDays(rec, days, today);
+        if (typeof archived === "boolean" && archived !== Boolean(existing.archived)) rec = withPause(rec, archived, today);
+      } else {
+        rec = { id: newId("h", now), created: now, order: activeHabits(S2()).length, archived: false, ...habit };
+      }
       store2.commit(putHabit(S2(), rec, now));
       return rec;
     }
