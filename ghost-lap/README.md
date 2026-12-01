@@ -1,0 +1,120 @@
+# Ghost Lap
+
+A personal tracker with three parts:
+
+- **Task timer.** Type what you are starting, press Start, press Finish when
+  it is done. The result is compared with earlier tasks that are worded
+  alike.
+- **Focus run.** A stopwatch that runs until something pulls you away.
+  Longest runs go on a leaderboard.
+- **Habit boxes.** One box per habit per day it is due (a class, the gym),
+  shown as a grid.
+
+Before each timer you get a target taken from your own log, usually a real
+entry from about a week ago. That past run is the "ghost" you race.
+
+It is a single web page with no server. It lives in its own folder and does
+not touch the Predator Scrabble game in the rest of this repository.
+
+## Using it
+
+Open `dist/index.html` in a browser, or serve the `dist` folder from any
+static host. Data is kept in that browser's local storage. Use
+**Progress > Export a backup** now and then.
+
+`dist/ghost-lap.html` is the same page without the outer document tags. It
+is the file published as a Claude artifact. Opened there while signed in,
+the data is saved to your account (in the page's private per-person store)
+and follows you between phone and laptop; a timer started on one can be
+stopped on the other.
+
+The app cannot send notifications. Put it where work starts: on the phone's
+home screen, and as the page the laptop browser opens on.
+
+## Building
+
+```
+npm install
+npm run build     # writes dist/index.html and dist/ghost-lap.html
+npm test          # unit tests for the rules in src/core
+npm run dev       # rebuild on change
+```
+
+## How it is put together
+
+```
+src/core/         rules, as pure functions over the log (no browser needed)
+  time.js         day keys (a day rolls over at 04:00), durations
+  model.js        records, documents, merging two copies of the data
+  similarity.js   which past tasks count as "similar"
+  stats.js        comparisons, boards, habit counts, totals
+  targets.js      choosing the target before a timer starts
+  game.js         finds, the week, easing when things drop off
+  insights.js     patterns in the log
+  result.js       the words on a result card
+  demo.js         example data
+src/platform/     saving: local storage, the artifact's document store, files
+src/ui/           screens (Preact)
+build.mjs         bundles everything into one HTML file
+```
+
+Nothing derived is stored. Targets, records, the week and every count are
+recomputed from the log each time, so two devices cannot disagree.
+
+## Design rules
+
+The brief was that the app must still get opened in a bad week. These are
+the rules the code follows, and the tests in `test/` check several of them
+against simulated bad histories.
+
+**The first screen is the same in every state.** Home is the start screen:
+one line of text, the task box, the focus button, today's habit boxes.
+After a record week, in a slump, or after three weeks away, the controls
+are in the same place and one tap starts a timer. Only numbers and that one
+line change. Nothing on it counts missed days, shows a drop, or lists past
+empty boxes.
+
+**Targets come down to meet you.** A target is a real past entry, never
+your best, picked so you beat it about seven times in ten. A miss eases the
+next one by more than twice what a win tightens it. After two misses in a
+row, the target is held to what your last few runs actually reached. After
+three or more days away the first focus target is five minutes. The line
+under the button always says where the number came from; it names a source,
+never a cause.
+
+**Nothing is taken away.** There are no points, levels or streaks that
+reset. Totals only go up and are the same after an absence as before it.
+Habit consistency is a rolling count ("6 of last 8"), where one day is
+always worth one box. A week with three active days is "made" and joins a
+count that never drops; a week that will not reach three just shows its
+days.
+
+**Every finished timer counts.** A focus run of two minutes or more is
+saved, ranked and added to the totals. A slow task is stated once as a
+range ("Tasks like this usually take you 35 to 58 min") in the same type
+and colour as any other result, and the card moves on to the next target.
+
+**The reward that varies is a true fact.** When a timer stops, the card may
+show one find: "Longest focus run since 12 Nov", a milestone, the first
+timer since Friday. About half of timers have none, so one that appears
+means something. Every few timers a pattern from the log is revealed (when
+runs last longest, what follows a short one, what ends them). No dice, no
+prizes.
+
+**Boards open on this week.** The top spot is open every Monday. Thirty
+days and all time are one tap away and are never the default, and all-time
+marks appear during a run only once you are within reach of them.
+
+**The data stays honest.** A timer left running shows a row asking when it
+really ended. End times can only be moved earlier, and edited entries are
+tagged and left out of targets. A task can be marked as a bigger job than
+usual or stopped partway, which keeps it out of comparisons. Two tasks
+matched by mistake can be separated with "Not the same kind".
+
+## Data model
+
+Records are documents in monthly buckets (`log-2026-12`), habit checks in
+yearly ones (`checks-2026`), plus `meta` (habits, settings) and `active`
+(running timers). Each record carries the time it last changed; when two
+copies meet, the newer copy of each record wins and deletions are kept as
+tombstones. See the comment at the top of `src/core/model.js`.
