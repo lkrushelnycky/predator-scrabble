@@ -37,6 +37,8 @@
 //   meta          { habits:[...], settings:{...}, settingsU, flags:{...},
 //                   plan, planU }
 //   active        { task, taskU, focus, focusU }      timers that are running
+//                 (a timer: { id, start, target, off } and, for a task,
+//                 { desc, pausedAt, pausedMs, steps, lapAt })
 //   log-wNNNN     { items:[task and focus records] }  by week of start
 //   checks-YYYY-MM  { items:[check records] }         by month of the day
 //
@@ -45,6 +47,8 @@
 // (about 67 a year: 53 weeks, 12 months and the two fixed ones). NNNN
 // counts weeks from Monday 5 January 1970 in UTC,
 // so every device files a record in the same bucket whatever its timezone.
+// The collection also holds one scratch document, `clock`, that carries no
+// data (see timerStart below). Nothing in this file reads or writes it.
 
 export const SCHEMA = 1;
 
@@ -232,9 +236,16 @@ export function setPlan(state, plan, now = Date.now()) {
   return ['meta'];
 }
 
-/** slot is 'task' or 'focus'; value is the running timer or null. */
+/**
+ * slot is 'task' or 'focus'; value is the running timer or null. A timer
+ * being started (its start is `now`) also records this device's clock
+ * offset as `off`, when that is known: see timerStart().
+ */
 export function setActive(state, slot, value, now = Date.now()) {
-  state.active = { ...state.active, [slot]: value, [slot + 'U']: stamp(state, state.active[slot + 'U'], now) };
+  const held = state.active[slot];
+  const starting = value && value.start === now && value.off === undefined && !(held && held.id === value.id);
+  const next = starting && clockOffset !== null ? { ...value, off: clockOffset } : value;
+  state.active = { ...state.active, [slot]: next, [slot + 'U']: stamp(state, state.active[slot + 'U'], now) };
   touch(state);
   return ['active'];
 }
@@ -276,16 +287,147 @@ export function docBody(state, docId) {
 // ---------------------------------------------------------------- merging
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const isStr = (v) => typeof v === 'string';
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const isDay = (v) => isStr(v) && DAY_RE.test(v);
 
-// Stored data can be damaged or hand-edited. A record that is not usable is
-// ignored rather than adopted, so that one bad entry cannot break saving.
-const validLog = (r) =>
-  r && typeof r.id === 'string' && isNum(r.start) && (r.del ? true : (r.kind === 'task' || r.kind === 'focus') && isNum(r.end) && isNum(r.ms));
-const validCheck = (c) =>
-  c && typeof c.habit === 'string' && typeof c.day === 'string' && DAY_RE.test(c.day) && c.id === checkId(c.habit, c.day) && [0, 1, 2].includes(c.v);
-const validHabit = (h) => h && typeof h.id === 'string' && (h.del ? true : typeof h.name === 'string' && Array.isArray(h.days));
-const validTimer = (t) => t && typeof t === 'object' && typeof t.id === 'string' && isNum(t.start);
+// Stored data can be damaged or hand-edited, and it arrives three ways: the
+// local copy, the account's documents, a backup file. A record whose
+// required fields are wrong is ignored rather than adopted. The rest of it
+// is not trusted either: every nested field the screens read is checked,
+// and a malformed one is removed or put back to its empty value, so that
+// one bad entry cannot break saving or stop a screen from drawing.
+// Each clean*() returns null for a record that cannot be used, the record
+// itself when nothing was wrong, or a repaired copy. A field that is simply
+// absent is left absent: only what is there and wrong is touched, so a
+// record this app wrote is never altered (two devices would otherwise
+// keep rewriting each other's copy).
+
+// Apply { field: fix } to a record. A fix returns the value to keep, or
+// undefined to remove the field.
+function repair(rec, fixes) {
+  let out = rec;
+  for (const key of Object.keys(fixes)) {
+    const v = rec[key];
+    if (v === undefined) continue;
+    const kept = fixes[key](v);
+    if (kept === v) continue;
+    if (out === rec) out = { ...rec };
+    if (kept === undefined) delete out[key];
+    else out[key] = kept;
+  }
+  return out;
+}
+
+const keepNum = (v) => (isNum(v) ? v : undefined);
+const keepStr = (v) => (isStr(v) ? v : undefined);
+const keepDay = (v) => (isDay(v) ? v : undefined);
+
+// A list with its unusable items dropped; the same list when all are fine;
+// undefined when it is not a list or nothing usable is left.
+function keepList(list, cleanItem) {
+  if (!Array.isArray(list)) return undefined;
+  const out = [];
+  let same = true;
+  for (const item of list) {
+    const kept = cleanItem(item);
+    if (!kept || kept !== item) same = false;
+    if (kept) out.push(kept);
+  }
+  if (!out.length) return undefined;
+  return same ? list : out;
+}
+
+// See core/targets.js for the shape. A target without a time is no target,
+// and one that names a past entry needs the day of that entry.
+function keepTarget(t) {
+  if (t === null) return null;
+  if (!isObj(t) || !isNum(t.ms) || t.ms < 0) return null;
+  const out = repair(t, { basis: keepStr, ghostId: keepStr, ghostDesc: keepStr, ghostDay: keepDay, days: keepNum });
+  return out.basis === 'ghost' && !out.ghostDay ? null : out;
+}
+
+// See core/steps.js: a step needs its name, and a time that is a number or
+// null (null = not done yet).
+function cleanStep(s) {
+  if (!isObj(s) || !isStr(s.name)) return null;
+  const out = repair(s, { at: keepNum, note: keepStr });
+  return out.ms === null || (isNum(out.ms) && out.ms >= 0) ? out : { ...out, ms: null };
+}
+const keepSteps = (v) => keepList(v, cleanStep);
+
+const keepFind = (f) => (isObj(f) && isStr(f.text) && isNum(f.tier) && (f.type === undefined || isStr(f.type)) ? f : undefined);
+const keepPattern = (p) => (isObj(p) && isStr(p.id) && isStr(p.kind) && isStr(p.text) && isStr(p.basis) ? p : undefined);
+
+const LOG_FIXES = {
+  u: keepNum,
+  desc: keepStr,
+  pausedMs: keepNum,
+  target: keepTarget,
+  steps: keepSteps,
+  note: keepStr,
+  why: keepStr,
+  find: keepFind,
+  pattern: keepPattern,
+};
+
+function cleanLog(r) {
+  if (!isObj(r) || !isStr(r.id) || !isNum(r.start)) return null;
+  if (r.del) return repair(r, { u: keepNum });
+  if (!(r.kind === 'task' || r.kind === 'focus') || !isNum(r.end) || !isNum(r.ms)) return null;
+  return repair(r, LOG_FIXES);
+}
+
+function cleanCheck(c) {
+  if (!isObj(c) || !isStr(c.habit) || !isDay(c.day) || c.id !== checkId(c.habit, c.day) || ![0, 1, 2].includes(c.v)) return null;
+  return repair(c, { u: keepNum, at: keepNum });
+}
+
+// See core/stats.js: the due days in force from a day on, and the
+// stretches when the habit was paused.
+const cleanSched = (x) => (isObj(x) && isDay(x.from) && Array.isArray(x.days) ? x : null);
+const cleanPause = (x) => (isObj(x) && isDay(x.from) && (x.to == null || isDay(x.to)) ? x : null);
+const HABIT_FIXES = {
+  u: keepNum,
+  created: keepNum,
+  order: keepNum,
+  sched: (v) => keepList(v, cleanSched),
+  pauses: (v) => keepList(v, cleanPause),
+};
+
+function cleanHabit(h) {
+  if (!isObj(h) || !isStr(h.id)) return null;
+  if (h.del) return repair(h, { u: keepNum });
+  if (!isStr(h.name) || !Array.isArray(h.days)) return null;
+  return repair(h, HABIT_FIXES);
+}
+
+// `off` is the starting device's clock offset (see timerStart below).
+const TIMER_FIXES = {
+  desc: keepStr,
+  pausedAt: (v) => (v === null || isNum(v) ? v : null),
+  pausedMs: keepNum,
+  lapAt: keepNum,
+  confirmed: keepNum,
+  off: keepNum,
+  target: keepTarget,
+  steps: keepSteps,
+};
+
+/** A running timer as stored, checked. */
+function cleanTimer(t) {
+  if (!isObj(t) || !isStr(t.id) || !isNum(t.start)) return null;
+  return repair(t, TIMER_FIXES);
+}
+
+// The stored settings over the defaults; a known switch that is not
+// true or false goes back to its default.
+function cleanSettings(s) {
+  const out = { ...DEFAULT_SETTINGS, ...s };
+  for (const k of Object.keys(DEFAULT_SETTINGS)) if (typeof out[k] !== 'boolean') out[k] = DEFAULT_SETTINGS[k];
+  return out;
+}
 
 // A fixed text form of a record, so two devices order two versions alike.
 function canon(v) {
@@ -310,21 +452,32 @@ export function mergeDoc(state, docId, body) {
     return res;
   }
 
-  const mergeMap = (map, items, belongs, valid) => {
+  const mergeMap = (map, items, belongs, clean) => {
     const wiped = state.flags.wipedAt || 0;
     const seen = new Set();
-    for (const item of Array.isArray(items) ? items : []) {
-      if (!valid(item)) {
+    for (const raw of Array.isArray(items) ? items : []) {
+      const item = clean(raw);
+      if (!item) {
         res.ahead = true; // rewrite the document without it
         continue;
       }
+      if (item !== raw) res.ahead = true; // rewrite the document with the repaired record
       const theirs = item.u || 0;
       if (wiped > 0 && theirs <= wiped) {
         res.ahead = true;
         continue;
       }
       seen.add(item.id);
-      const mine = map.get(item.id);
+      let mine = map.get(item.id);
+      // The copy held here is put through the same check, so that both
+      // sides of the comparison below follow the same rules. Otherwise a
+      // device holding the unrepaired version could send it back for ever.
+      const tidy = mine ? clean(mine) : null;
+      if (tidy && tidy !== mine) {
+        map.set(item.id, tidy);
+        mine = tidy;
+        res.changed = true;
+      }
       const mineU = mine ? mine.u || 0 : -1;
       if (theirs > mineU) {
         map.set(item.id, item);
@@ -365,19 +518,19 @@ export function mergeDoc(state, docId, body) {
     state.flags = flags;
     if ((flags.wipedAt || 0) > wipedBefore) sweep(state);
 
-    mergeMap(state.habits, body.habits, () => true, validHabit);
+    mergeMap(state.habits, body.habits, () => true, cleanHabit);
     const wiped = state.flags.wipedAt || 0;
     // A document with no settings in it simply has none to offer.
-    const settingsOk = body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings);
+    const settingsOk = isObj(body.settings);
     const settings =
       body.settings == null
         ? { take: false, ahead: state.settingsU > (isNum(body.settingsU) ? body.settingsU : 0) }
-        : mergeOne(state.settings, state.settingsU, settingsOk ? { ...DEFAULT_SETTINGS, ...body.settings } : null, body.settingsU, settingsOk, 0);
+        : mergeOne(state.settings, state.settingsU, settingsOk ? cleanSettings(body.settings) : null, body.settingsU, settingsOk, 0);
     if (settings.take) {
       state.settings = settings.value;
       state.settingsU = settings.u;
     }
-    const planOk = body.plan == null || (typeof body.plan === 'object' && typeof body.plan.desc === 'string');
+    const planOk = body.plan == null || (isObj(body.plan) && isStr(body.plan.desc));
     const plan = mergeOne(state.plan, state.planU, body.plan == null ? null : body.plan, body.planU, planOk, wiped);
     if (plan.take) {
       state.plan = plan.value;
@@ -391,20 +544,26 @@ export function mergeDoc(state, docId, body) {
     const active = { ...state.active };
     const wiped = state.flags.wipedAt || 0;
     for (const slot of ['task', 'focus']) {
-      const theirs = body[slot] == null ? null : body[slot];
-      const r = mergeOne(active[slot], active[slot + 'U'] || 0, theirs, body[slot + 'U'], theirs === null || validTimer(theirs), wiped);
+      const raw = body[slot] == null ? null : body[slot];
+      const theirs = raw === null ? null : cleanTimer(raw);
+      const tidy = active[slot] ? cleanTimer(active[slot]) : null;
+      if (tidy && tidy !== active[slot]) {
+        active[slot] = tidy; // as in mergeMap above
+        res.changed = true;
+      }
+      const r = mergeOne(active[slot], active[slot + 'U'] || 0, theirs, body[slot + 'U'], raw === null || theirs !== null, wiped);
       if (r.take) {
         active[slot] = r.value;
         active[slot + 'U'] = r.u;
         res.changed = true;
       }
-      if (r.ahead) res.ahead = true;
+      if (r.ahead || theirs !== raw) res.ahead = true;
     }
     state.active = active;
   } else if (docId.startsWith('log-')) {
-    mergeMap(state.log, body.items, (r) => logBucket(r) === docId, validLog);
+    mergeMap(state.log, body.items, (r) => logBucket(r) === docId, cleanLog);
   } else if (docId.startsWith('checks-')) {
-    mergeMap(state.checks, body.items, (c) => checkBucket(c) === docId, validCheck);
+    mergeMap(state.checks, body.items, (c) => checkBucket(c) === docId, cleanCheck);
   }
 
   if (res.changed) touch(state);
@@ -514,13 +673,14 @@ export function importAll(state, data, now = Date.now()) {
   for (const [docId, body] of Object.entries(data.docs)) {
     if (!DOC_ID.test(docId) || !body || typeof body !== 'object') continue;
     if (docId === 'meta') {
-      for (const h of Array.isArray(body.habits) ? body.habits : []) {
-        if (!validHabit(h) || h.del) continue;
+      for (const raw of Array.isArray(body.habits) ? body.habits : []) {
+        const h = cleanHabit(raw);
+        if (!h || h.del) continue;
         const mine = state.habits.get(h.id);
         if (!mine || mine.del || (h.u || 0) > (mine.u || 0)) add(putHabit(state, h, later(h)));
       }
-      if (!state.settingsU && isNum(body.settingsU) && body.settingsU > 0 && body.settings && typeof body.settings === 'object') {
-        add(setSettings(state, { ...DEFAULT_SETTINGS, ...body.settings }, now));
+      if (!state.settingsU && isNum(body.settingsU) && body.settingsU > 0 && isObj(body.settings)) {
+        add(setSettings(state, cleanSettings(body.settings), now));
       }
       // Pairs of tasks the person separated ("Not the same kind") are their
       // own work and come back too. Other flags are notices and are not.
@@ -530,14 +690,16 @@ export function importAll(state, data, now = Date.now()) {
         if (k.startsWith('unlike:') && isNum(ts) && ts > fileWiped && !hasFlag(state, k)) add(stampFlag(state, k, now));
       }
     } else if (docId.startsWith('log-')) {
-      for (const r of Array.isArray(body.items) ? body.items : []) {
-        if (!validLog(r) || r.del) continue;
+      for (const raw of Array.isArray(body.items) ? body.items : []) {
+        const r = cleanLog(raw);
+        if (!r || r.del) continue;
         const mine = state.log.get(r.id);
         if (!mine || mine.del || (r.u || 0) > (mine.u || 0)) add(putRec(state, r, later(r)));
       }
     } else if (docId.startsWith('checks-')) {
-      for (const c of Array.isArray(body.items) ? body.items : []) {
-        if (!validCheck(c) || !c.v) continue;
+      for (const raw of Array.isArray(body.items) ? body.items : []) {
+        const c = cleanCheck(raw);
+        if (!c || !c.v) continue;
         const mine = state.checks.get(c.id);
         if (!mine || !mine.v || (c.u || 0) > (mine.u || 0)) {
           if (!mine || mine.v !== c.v) {
@@ -578,16 +740,32 @@ export function wipeAll(state, now = Date.now()) {
   return [...dirty];
 }
 
-// A timer started on another device carries that device's clock. If that
-// clock runs ahead of this one, the start can be later than the moment this
-// device first saw the timer, which cannot be. This device then counts
-// from when it first saw the timer: a lower bound, but never nothing (the
-// alternative is a five-minute task thrown away as "under 20 seconds").
-// The store offers no shared clock, and a clock that runs behind cannot be
-// told apart from an ordinary delay, so that case is left alone.
-// The page calls noteTimer() whenever the state changes; nothing here
-// reads the clock by itself.
+// A timer started on another device carries that device's clock, and two
+// devices' clocks can differ by minutes.
+//
+// The store's clock is the one thing they share. Once per page load the
+// page asks it the time (platform/persist.js) and passes on this device's
+// offset from it: store time minus device time, in milliseconds. A timer
+// records its starting device's offset as `off`. A device that knows its
+// own offset as well can then say when the timer started by its own clock:
+// start + off - its own offset. Offsets within two seconds of each other
+// are taken as the same clock, since the measurement is no finer than that.
+//
+// Without both offsets (no account, or the store did not answer) only one
+// case can be told at all: a start that lies in this device's future, later
+// than the moment this device first saw the timer, which cannot be. The
+// device then counts from when it first saw the timer: a lower bound, but
+// never nothing (the alternative is a five-minute task thrown away as
+// "under 20 seconds"). A clock that runs behind cannot be told apart from
+// an ordinary delay, so that case is left alone.
+// The page calls noteTimer() whenever the state changes.
 const firstSeen = new Map();
+let clockOffset = null;
+
+/** This device's offset from the store's clock in ms, or null for "not known". */
+export function setClockOffset(ms) {
+  clockOffset = isNum(ms) ? ms : null;
+}
 
 /** Record when this device first saw a running timer. */
 export function noteTimer(active, now) {
@@ -596,22 +774,44 @@ export function noteTimer(active, now) {
   firstSeen.set(active.id, now);
 }
 
-/** When a running timer started, by this device's clock. */
-export function timerStart(active) {
+const sawLate = (active) => {
   const seen = firstSeen.get(active.id);
-  return seen !== undefined && active.start > seen + 5000 ? seen : active.start;
+  return seen !== undefined && active.start > seen + 5000;
+};
+
+/**
+ * When a running timer started, by this device's clock. `now` only caps a
+ * start worked out from two offsets: a timer cannot have started later
+ * than this moment.
+ */
+export function timerStart(active, now = Date.now()) {
+  if (isNum(active.off) && clockOffset !== null) {
+    if (Math.abs(active.off - clockOffset) <= 2000) return active.start;
+    return Math.min(active.start + active.off - clockOffset, now);
+  }
+  return sawLate(active) ? firstSeen.get(active.id) : active.start;
+}
+
+/**
+ * True when timerStart() is only a guess: it had to fall back to the
+ * moment this device first saw the timer. False when the start is exact,
+ * or worked out from the two devices' measured offsets.
+ */
+export function timerGuessed(active) {
+  if (!active || (isNum(active.off) && clockOffset !== null)) return false;
+  return sawLate(active);
 }
 
 /** Elapsed active time of a running task timer. */
 export function taskElapsed(active, now = Date.now()) {
   if (!active) return 0;
   const until = active.pausedAt || now;
-  const ms = until - timerStart(active) - (active.pausedMs || 0);
+  const ms = until - timerStart(active, now) - (active.pausedMs || 0);
   return Number.isFinite(ms) ? Math.max(0, ms) : 0;
 }
 
 /** Elapsed time of a running focus run. */
 export function focusElapsed(active, now = Date.now()) {
-  const ms = active ? now - timerStart(active) : 0;
+  const ms = active ? now - timerStart(active, now) : 0;
   return Number.isFinite(ms) ? Math.max(0, ms) : 0;
 }

@@ -3,11 +3,22 @@
 // A test marked `todo: 'BUG: ...'` would assert behaviour the README or the
 // comments in the code promise and that currently fails. There are none at
 // the moment.
+//
+// The other rule modules are imported for one suite only ("malformed fields
+// inside a usable record"): it runs the rules the screens call over what
+// the model let through.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from '../src/core/time.js';
 import * as M from '../src/core/model.js';
+import * as Sim from '../src/core/similarity.js';
+import * as Steps from '../src/core/steps.js';
+import * as Stats from '../src/core/stats.js';
+import * as Targets from '../src/core/targets.js';
+import * as Game from '../src/core/game.js';
+import * as Insights from '../src/core/insights.js';
+import * as Result from '../src/core/result.js';
 
 const { MIN, HOUR, DAY } = T;
 
@@ -1885,7 +1896,8 @@ describe('model: mergeDoc', () => {
   test('equal change times: one side gives way and the other is told to send its copy', () => {
     const start = NOW - HOUR;
     const bucket = bucketOf(start);
-    const target = { ms: 31 * MIN, basis: 'ghost', ghostId: 't_0', eased: false };
+    // A target as the app writes it: one that names a past entry carries that entry's day.
+    const target = { ms: 31 * MIN, basis: 'ghost', ghostId: 't_0', ghostDay: '2026-11-11', eased: false };
     const x = { ...task('t_1', start, { desc: 'one wording', target }), u: NOW };
     const y = { ...task('t_1', start, { desc: 'another wording', target }), u: NOW };
     const holdsX = M.emptyState();
@@ -3891,4 +3903,647 @@ describe('model: malformed documents', () => {
       M.importAll(t, json(file), NOW + HOUR);
       assert.deepEqual(M.importAll(t, json(file), NOW + 2 * HOUR), [], 'the second import');
     });
+});
+
+// ======================================================================
+// what is inside a usable record
+// ======================================================================
+
+describe('model: malformed fields inside a usable record', () => {
+  const START = NOW - HOUR;
+  const BUCKET = M.logBucket({ start: START });
+  const MONTH = 'checks-2026-11';
+  const GHOST = { ms: 31 * MIN, basis: 'ghost', ghostId: 't_0', ghostDesc: 'PCR setup', ghostDay: '2026-11-11', eased: true };
+  const STEPS = [{ name: 'Thaw reagents', ms: 4 * MIN, at: START + 4 * MIN, note: 'lot 42' }, { name: 'Master mix', ms: null, skip: 1 }, { name: 'Load', ms: null }];
+  // One of everything, every optional field filled in the way the app writes it.
+  const fullTask = () => ({
+    ...task('t_x', START, { desc: 'PCR setup', target: { ...GHOST }, steps: json(STEPS), why: 'bigger', edited: 1 }),
+    find: { type: 'record', tier: 2, text: 'Fastest of your 4 tasks of this kind.' },
+    pattern: { id: 'tod:am:pm', kind: 'Time of day', text: 'Runs last longest before noon.', basis: '6 and 7 runs' },
+    u: NOW,
+  });
+  const fullFocus = () => ({ ...focus('f_x', START, { note: 'PCR setup', why: 'phone', target: { ms: 20 * MIN, basis: 'scaled', over: true, ghostDesc: 'Reading', ghostDay: '2026-11-10', days: 14 } }), u: NOW });
+  const fullHabit = () => ({
+    ...habit('h_x', { archived: true }),
+    sched: [{ from: '2026-10-19', days: [false, true, false, true, false, true, false] }, { from: '2026-11-02', days: [true, true, true, true, true, true, true] }],
+    pauses: [{ from: '2026-11-05', to: '2026-11-08' }, { from: '2026-11-16', to: null }],
+    u: NOW,
+  });
+  const fullCheck = () => ({ id: 'h_x@2026-11-17', habit: 'h_x', day: '2026-11-17', v: 1, at: NOW - DAY, u: NOW - DAY });
+  const fullTimer = () => ({
+    id: 't_run', desc: 'PCR setup', start: NOW - 10 * MIN, pausedAt: NOW - MIN, pausedMs: 30_000, target: { ms: 0, basis: 'steps' }, steps: json(STEPS), lapAt: 4 * MIN, confirmed: NOW - 2 * MIN, off: -1500,
+  });
+  const fullFocusTimer = () => ({ id: 'f_run', start: NOW - 5 * MIN, target: { ms: 5 * MIN, basis: 'start' }, off: 250 });
+
+  const metaWith = (habits, extra = {}) => ({ v: 1, habits, settings: { sound: true, haptics: true, motion: true }, settingsU: 0, flags: {}, plan: null, planU: 0, ...extra });
+  const activeWith = (taskTimer, focusTimer = null) => ({ v: 1, task: taskTimer, taskU: taskTimer ? NOW : 0, focus: focusTimer, focusU: focusTimer ? NOW : 0 });
+
+  /** Merge one log record into an empty state; return what was kept and the merge result. */
+  const takeLog = (rec) => {
+    const s = M.emptyState();
+    const res = M.mergeDoc(s, M.logBucket(rec), { v: 1, items: [json(rec)] });
+    return { s, res, kept: s.log.get(rec.id) };
+  };
+  const takeHabit = (rec) => {
+    const s = M.emptyState();
+    const res = M.mergeDoc(s, 'meta', metaWith([json(rec)]));
+    return { s, res, kept: s.habits.get(rec.id) };
+  };
+  const takeTimer = (timer, slot = 'task') => {
+    const s = M.emptyState();
+    const res = M.mergeDoc(s, 'active', json(slot === 'task' ? activeWith(timer) : activeWith(null, timer)));
+    return { s, res, kept: s.active[slot] };
+  };
+  const NOT_TEXT = [null, 0, 7, true, [], ['a'], {}, { a: 1 }];
+  const NOT_A_NUMBER = [null, '', '7', 'soon', true, [], [1], {}, { a: 1 }];
+  const NOT_A_LIST = [null, 0, 7, 'text', true, {}, { 0: { name: 'A', ms: 1 } }];
+
+  test('records as the app writes them are taken exactly as they are, with nothing to write back', () => {
+    for (const rec of [fullTask(), fullFocus(), task('t_x', START), focus('f_x', START)]) {
+      const { res, kept } = takeLog(rec);
+      assert.deepEqual(res, { changed: true, ahead: false }, rec.id);
+      assert.deepEqual(kept, rec);
+    }
+    for (const basis of ['ghost', 'scaled', 'capped', 'start', 'first', 'steps']) {
+      const target = basis === 'ghost' ? { ...GHOST } : { ms: basis === 'first' || basis === 'steps' ? 0 : 20 * MIN, basis, harder: true };
+      const { res, kept } = takeLog({ ...task('t_x', START, { target }), u: NOW });
+      assert.deepEqual(res, { changed: true, ahead: false }, basis);
+      assert.deepEqual(kept.target, target, basis);
+    }
+    const h = takeHabit(fullHabit());
+    assert.deepEqual(h.res, { changed: true, ahead: false });
+    assert.deepEqual(h.kept, fullHabit());
+    const c = M.emptyState();
+    assert.deepEqual(M.mergeDoc(c, MONTH, { v: 1, items: [fullCheck()] }), { changed: true, ahead: false });
+    assert.deepEqual(c.checks.get(fullCheck().id), fullCheck());
+    const a = M.emptyState();
+    assert.deepEqual(M.mergeDoc(a, 'active', json(activeWith(fullTimer(), fullFocusTimer()))), { changed: true, ahead: false });
+    assert.deepEqual(a.active.task, fullTimer());
+    assert.deepEqual(a.active.focus, fullFocusTimer());
+  });
+
+  test('steps: an item that is not a step is dropped, and the field goes when nothing usable is left', () => {
+    const good = { name: 'Label tubes', ms: MIN };
+    const cases = [
+      [[null, good], [good]],
+      [[good, 7, 'x', [], {}, { ms: 5 }, { name: 7, ms: 5 }, { name: null }], [good]],
+      [[null], undefined],
+      [[], undefined],
+      [[{}, { name: 5 }], undefined],
+      ...NOT_A_LIST.map((v) => [v, undefined]),
+    ];
+    for (const [steps, want] of cases) {
+      const what = JSON.stringify(steps);
+      for (const take of [(st) => takeLog({ ...fullTask(), steps: st }), (st) => takeTimer({ ...fullTimer(), steps: st })]) {
+        const { res, kept } = take(steps);
+        assert.deepEqual(kept.steps, want, what);
+        assert.equal('steps' in kept, want !== undefined, what);
+        assert.deepEqual(res, { changed: true, ahead: true }, `${what}: the stored document is to be rewritten`);
+      }
+    }
+  });
+
+  test('steps: a time that is not a number becomes "not done", and a clock time or note of the wrong type is removed', () => {
+    for (const ms of [undefined, 'x', '60000', true, [], {}, NaN, -5]) {
+      const { kept } = takeLog({ ...fullTask(), steps: [ms === undefined ? { name: 'A' } : { name: 'A', ms }] });
+      assert.deepEqual(kept.steps, [{ name: 'A', ms: null }], `ms ${String(ms)}`);
+      assert.equal(Steps.currentIndex(kept.steps), 0, `ms ${String(ms)}: the step reads as not done`);
+    }
+    for (const at of NOT_A_NUMBER) {
+      assert.deepEqual(takeLog({ ...fullTask(), steps: [{ name: 'A', ms: 5, at }] }).kept.steps, [{ name: 'A', ms: 5 }], `at ${JSON.stringify(at)}`);
+    }
+    for (const note of NOT_TEXT) {
+      assert.deepEqual(takeLog({ ...fullTask(), steps: [{ name: 'A', ms: 5, note }] }).kept.steps, [{ name: 'A', ms: 5 }], `note ${JSON.stringify(note)}`);
+    }
+    // A zero time, an empty note and a skipped step are all fine as they are.
+    const fine = [{ name: '', ms: 0, note: '' }, { name: 'B', ms: null, skip: 1 }];
+    assert.deepEqual(takeLog({ ...fullTask(), steps: fine }), { ...takeLog({ ...fullTask(), steps: fine }), res: { changed: true, ahead: false } });
+    assert.deepEqual(takeLog({ ...fullTask(), steps: fine }).kept.steps, fine);
+  });
+
+  test('text fields that are not text, and numbers that are not numbers, are removed from a log record', () => {
+    for (const key of ['desc', 'note', 'why']) {
+      for (const bad of NOT_TEXT) {
+        const { res, kept } = takeLog({ ...fullTask(), note: 'n', [key]: bad });
+        assert.equal(key in kept, false, `${key} = ${JSON.stringify(bad)}`);
+        assert.deepEqual(res, { changed: true, ahead: true });
+      }
+    }
+    for (const key of ['pausedMs', 'u']) {
+      for (const bad of NOT_A_NUMBER) {
+        const { kept } = takeLog({ ...fullTask(), [key]: bad });
+        assert.equal(key in kept, false, `${key} = ${JSON.stringify(bad)}`);
+      }
+    }
+    // The rest of the record is untouched.
+    const { kept } = takeLog({ ...fullTask(), desc: 7 });
+    const { desc, ...rest } = fullTask();
+    assert.deepEqual(kept, rest);
+    // A deleted record keeps only what a deletion needs, and a bad change time goes.
+    assert.deepEqual(takeLog({ id: 't_x', kind: 'task', start: START, u: 'x', del: 1 }).kept, { id: 't_x', kind: 'task', start: START, del: 1 });
+  });
+
+  test('a target is kept only with a time that is a number; one that names a past entry needs that entry\'s day', () => {
+    const none = [
+      0, 7, 'text', true, [], [GHOST], {}, { basis: 'ghost' }, { ms: '1860000' }, { ms: null }, { ms: NaN }, { ms: -1 },
+      { ms: 5, basis: 'ghost' }, { ms: 5, basis: 'ghost', ghostDay: null }, { ms: 5, basis: 'ghost', ghostDay: 20261111 },
+      { ms: 5, basis: 'ghost', ghostDay: '11 Nov' }, { ms: 5, basis: 'ghost', ghostDay: '2026-11-11T10:00' },
+    ];
+    for (const target of none) {
+      const what = JSON.stringify(target);
+      for (const take of [(t) => takeLog({ ...fullTask(), target: t }), (t) => takeLog({ ...fullFocus(), target: t }), (t) => takeTimer({ ...fullTimer(), target: t }), (t) => takeTimer({ ...fullFocusTimer(), target: t }, 'focus')]) {
+        const { res, kept } = take(target);
+        assert.equal(kept.target, null, what);
+        assert.equal(res.ahead, true, what);
+        assert.equal(Targets.targetSource(kept.target, TODAY), '', what);
+      }
+    }
+    const trimmed = [
+      [{ ...GHOST, ghostDesc: 7, ghostId: {} }, { ms: GHOST.ms, basis: 'ghost', ghostDay: GHOST.ghostDay, eased: true }],
+      [{ ms: 5, basis: 7 }, { ms: 5 }],
+      [{ ms: 5, basis: 'scaled', over: true, ghostDay: 'last week', ghostDesc: ['x'] }, { ms: 5, basis: 'scaled', over: true }],
+      [{ ms: 5, basis: 'scaled', days: '14' }, { ms: 5, basis: 'scaled' }],
+    ];
+    for (const [target, want] of trimmed) {
+      const { res, kept } = takeLog({ ...fullTask(), target });
+      assert.deepEqual(kept.target, want, JSON.stringify(target));
+      assert.equal(res.ahead, true);
+      assert.doesNotThrow(() => Targets.targetSource(kept.target, TODAY), JSON.stringify(target));
+    }
+    assert.deepEqual(takeLog({ ...fullTask(), target: null }).res, { changed: true, ahead: false }, 'no target is a usable value');
+  });
+
+  test('a find or a pattern that cannot be shown is removed whole', () => {
+    const finds = [null, 0, 'x', [], {}, { text: 'x' }, { tier: 2 }, { text: 5, tier: 2 }, { text: 'x', tier: '2' }, { text: 'x', tier: 2, type: 5 }];
+    for (const find of finds) {
+      const { res, kept } = takeLog({ ...fullTask(), find });
+      assert.equal('find' in kept, false, JSON.stringify(find));
+      assert.equal(res.ahead, true);
+    }
+    const patterns = [null, 0, 'x', [], {}, { id: 'p', kind: 'k', text: 't' }, { id: 5, kind: 'k', text: 't', basis: 'b' }, { id: 'p', kind: null, text: 't', basis: 'b' }, { id: 'p', kind: 'k', text: [], basis: 'b' }, { id: 'p', kind: 'k', text: 't', basis: 7 }];
+    for (const pattern of patterns) {
+      const { res, kept, s } = takeLog({ ...fullFocus(), pattern });
+      assert.equal('pattern' in kept, false, JSON.stringify(pattern));
+      assert.equal(res.ahead, true);
+      assert.deepEqual(Insights.shownPatterns(s), []);
+    }
+  });
+
+  test('a habit keeps its usable schedule and pauses and loses the rest', () => {
+    const entry = { from: '2026-11-02', days: [true, true, true, true, true, true, true] };
+    const scheds = [
+      [[null], undefined],
+      [[null, entry], [entry]],
+      [[entry, 7, 'x', [], {}, { from: '2026-11-09' }, { days: entry.days }, { from: 20261109, days: entry.days }, { from: '9 Nov', days: entry.days }, { from: '2026-11-09', days: 'MWF' }], [entry]],
+      [[], undefined],
+      ...NOT_A_LIST.map((v) => [v, undefined]),
+    ];
+    for (const [sched, want] of scheds) {
+      const { res, kept } = takeHabit({ ...fullHabit(), sched });
+      assert.deepEqual(kept.sched, want, JSON.stringify(sched));
+      assert.equal('sched' in kept, want !== undefined);
+      assert.equal(res.ahead, true);
+      assert.doesNotThrow(() => Stats.isDue(kept, TODAY));
+    }
+    const closed = { from: '2026-11-05', to: '2026-11-08' };
+    const open = { from: '2026-11-16', to: null };
+    const pauses = [
+      [[null], undefined],
+      [[null, closed, open], [closed, open]],
+      [[closed, 7, 'x', {}, { to: '2026-11-08' }, { from: 5 }, { from: '2026-11-05', to: 7 }, { from: '2026-11-05', to: 'later' }, { from: '2026-11-10' }], [closed, { from: '2026-11-10' }]],
+      ...NOT_A_LIST.map((v) => [v, undefined]),
+    ];
+    for (const [list, want] of pauses) {
+      const { res, kept } = takeHabit({ ...fullHabit(), pauses: list });
+      assert.deepEqual(kept.pauses, want, JSON.stringify(list));
+      assert.equal(res.ahead, true);
+      assert.doesNotThrow(() => Stats.cellState(kept, '2026-11-06', 0, TODAY));
+    }
+    for (const key of ['created', 'order', 'u']) {
+      for (const bad of NOT_A_NUMBER) assert.equal(key in takeHabit({ ...fullHabit(), [key]: bad }).kept, false, `${key} = ${JSON.stringify(bad)}`);
+    }
+    for (const bad of NOT_A_NUMBER) {
+      const s = M.emptyState();
+      M.mergeDoc(s, MONTH, { v: 1, items: [{ ...fullCheck(), at: bad }] });
+      const { at, ...rest } = fullCheck();
+      assert.deepEqual(s.checks.get(rest.id), rest, `at = ${JSON.stringify(bad)}`);
+    }
+  });
+
+  test('a running timer keeps what is usable: text, times, target, steps and the clock offset are each checked', () => {
+    for (const bad of NOT_TEXT) assert.equal('desc' in takeTimer({ ...fullTimer(), desc: bad }).kept, false, `desc = ${JSON.stringify(bad)}`);
+    for (const key of ['pausedMs', 'lapAt', 'confirmed', 'off']) {
+      for (const bad of NOT_A_NUMBER) {
+        const { res, kept } = takeTimer({ ...fullTimer(), [key]: bad });
+        assert.equal(key in kept, false, `${key} = ${JSON.stringify(bad)}`);
+        assert.equal(res.ahead, true);
+        const { [key]: dropped, ...rest } = fullTimer();
+        assert.deepEqual(kept, rest);
+      }
+    }
+    // Paused at a moment that is not a number reads as not paused.
+    for (const bad of ['x', '5', true, [], {}]) {
+      const { kept } = takeTimer({ ...fullTimer(), pausedAt: bad });
+      assert.equal(kept.pausedAt, null, JSON.stringify(bad));
+      assert.ok(Number.isFinite(M.taskElapsed(kept, NOW)));
+    }
+    // The offset of the device that started it: any finite number, either sign.
+    for (const off of [0, 12, -600_000, 0.5, 86_400_000]) {
+      for (const [timer, slot] of [[fullTimer(), 'task'], [fullFocusTimer(), 'focus']]) {
+        const { res, kept } = takeTimer({ ...timer, off }, slot);
+        assert.equal(kept.off, off);
+        assert.deepEqual(res, { changed: true, ahead: false }, `off ${off}`);
+      }
+    }
+    assert.equal('off' in takeTimer({ id: 'f', start: NOW, off: 1e400 }, 'focus').kept, false, 'an offset that is not finite');
+    // Stored steps that hold a null: the usable ones go on, or the task runs without steps.
+    assert.deepEqual(takeTimer({ ...fullTimer(), steps: [null, { name: 'Load', ms: null }] }).kept.steps, [{ name: 'Load', ms: null }]);
+    assert.equal('steps' in takeTimer({ ...fullTimer(), steps: [null] }).kept, false);
+  });
+
+  test('settings: a switch that is not true or false goes back to its default; the queued task needs text', () => {
+    for (const bad of [null, 0, 1, 'yes', 'false', [], {}]) {
+      const s = M.emptyState();
+      M.mergeDoc(s, 'meta', metaWith([], { settings: { sound: bad, haptics: false, motion: bad, theme: 'x' }, settingsU: NOW }));
+      assert.deepEqual(s.settings, { sound: true, haptics: false, motion: true, theme: 'x' }, JSON.stringify(bad));
+      const t = M.emptyState();
+      M.importAll(t, { app: 'ghost-lap', v: 1, docs: { meta: metaWith([], { settings: { sound: bad, haptics: false }, settingsU: NOW }) } }, NOW + DAY);
+      assert.deepEqual(t.settings, { sound: true, haptics: false, motion: true }, `import ${JSON.stringify(bad)}`);
+    }
+    for (const plan of [7, 'essay', [], ['x'], {}, { desc: 7 }, { desc: null }, { desc: ['x'] }]) {
+      const s = M.emptyState();
+      const res = M.mergeDoc(s, 'meta', metaWith([], { plan, planU: NOW }));
+      assert.equal(s.plan, null, JSON.stringify(plan));
+      assert.equal(res.ahead, true);
+    }
+  });
+
+  test('a repaired record is written back once, and that settles it on this device and on the next', () => {
+    const bad = { ...fullTask(), steps: [null, STEPS[0]], target: { ms: 5, basis: 'ghost' }, find: 'x', note: 7 };
+    const store = {
+      [BUCKET]: { v: 1, items: [bad] },
+      meta: metaWith([{ ...fullHabit(), sched: [null], pauses: [{ from: 5 }], created: 'x' }]),
+      active: activeWith({ ...fullTimer(), steps: [null], target: 'fast', off: 'x' }, { ...fullFocusTimer(), target: { ms: -1 } }),
+      [MONTH]: { v: 1, items: [{ ...fullCheck(), at: 'noon' }] },
+    };
+    const a = M.emptyState();
+    const b = M.emptyState();
+    const first = syncWithStore(a, store);
+    assert.equal(first.changed, true);
+    assert.deepEqual([...first.wrote].sort(), [BUCKET, MONTH, 'active', 'meta'].sort());
+    assert.deepEqual(store[BUCKET].items[0].steps, [STEPS[0]]);
+    assert.equal(store[BUCKET].items[0].target, null);
+    assert.equal('sched' in store.meta.habits[0], false);
+    assert.equal('steps' in store.active.task, false);
+    assert.deepEqual(syncWithStore(a, store), { changed: false, wrote: [] });
+    assert.deepEqual(syncWithStore(b, store), { changed: true, wrote: [] });
+    assert.deepEqual(snapshot(a), snapshot(b));
+    assertSound(a);
+  });
+
+  test('a device that holds the unrepaired version does not send it back', () => {
+    // It got there without passing the checks (say, written by the app from another malformed value).
+    const bad = { ...fullTask(), target: { ms: 5, basis: 'ghost', ghostDay: 'NaN-NaN-NaN' } };
+    const holder = M.emptyState();
+    holder.log.set(bad.id, json(bad));
+    holder.active = { ...holder.active, task: { ...fullTimer(), target: json(bad.target) }, taskU: NOW };
+    const store = { [BUCKET]: { v: 1, items: [json(bad)] }, active: activeWith({ ...fullTimer(), target: json(bad.target) }) };
+    const fresh = M.emptyState();
+    assert.equal(settle([fresh, holder], store), 2, 'rounds until nothing moves');
+    assert.equal(store[BUCKET].items[0].target, null);
+    assert.equal(holder.log.get(bad.id).target, null, 'the holder took the repaired version');
+    assert.equal(holder.active.task.target, null);
+    assert.deepEqual(snapshot(fresh), snapshot(holder));
+  });
+
+  test('the same checks apply to a saved copy and to a backup file', () => {
+    const docs = {
+      [BUCKET]: { v: 1, items: [{ ...fullTask(), steps: [null, STEPS[0]], desc: 7, target: { ms: 5, basis: 'ghost' } }, { ...fullFocus(), note: {}, pattern: 'x' }] },
+      meta: metaWith([{ ...fullHabit(), sched: [null], pauses: 'always' }]),
+      [MONTH]: { v: 1, items: [{ ...fullCheck(), at: 'noon' }] },
+      active: activeWith({ ...fullTimer(), steps: [null] }),
+    };
+    for (const read of ['loadAll', 'importAll']) {
+      const s = M.emptyState();
+      M[read](s, json({ app: 'ghost-lap', v: 1, docs }), NOW + DAY);
+      const t = s.log.get('t_x');
+      assert.deepEqual(t.steps, [STEPS[0]], read);
+      assert.equal('desc' in t, false, read);
+      assert.equal(t.target, null, read);
+      const f = s.log.get('f_x');
+      assert.equal('note' in f || 'pattern' in f, false, read);
+      const h = s.habits.get('h_x');
+      assert.equal('sched' in h || 'pauses' in h, false, read);
+      assert.equal('at' in s.checks.get(fullCheck().id), read === 'importAll', `${read}: a restored tick gets a time; a loaded one is left without`);
+      if (read === 'loadAll') assert.equal('steps' in s.active.task, false);
+      assertSound(s, read);
+    }
+  });
+
+  test('the rules the screens run can read every record that is let through', () => {
+    const BAD = [
+      null, 0, 7, -3, 'x', '', true, [], [null], [5, 'x', null, {}], {}, { a: 1 }, '2026-13-45', 9e15,
+      [{ name: null }], [{ name: 'A', ms: 'x' }], [{ name: 'A' }], [{ from: 5, days: 1 }], [{ from: '2026-11-01' }], [{ from: '2026-11-01', to: 7 }],
+      { ms: 'x' }, { ms: 5, basis: 'ghost' }, { ms: 5, basis: 'ghost', ghostDay: 7, ghostDesc: {} }, { text: 5, tier: 'x' }, { id: 5 },
+    ];
+    const draw = (s) => {
+      const tasks = M.tasks(s);
+      const runs = M.focusRuns(s);
+      const valueOf = (h, d) => M.checkValue(s, h, d);
+      const unlike = Result.unlikeSet(s);
+      Game.totals(s); Game.week(s, NOW); Game.dipChange(s, NOW); Game.statusLine(s, NOW, {}); Game.openBoxes(s, NOW); Game.queued(s, NOW);
+      Insights.patterns(s, NOW); Insights.shownPatterns(s);
+      Stats.boards(runs, NOW, {}); Stats.dailyTotals(tasks, runs, TODAY, 14); Stats.whyBreakdown(runs, T.addDays(TODAY, -30));
+      Sim.suggestions('', tasks, 6, NOW);
+      Targets.targetSource(Targets.focusTarget(runs, NOW, {}).target, TODAY);
+      for (const h of M.habits(s)) {
+        Stats.habitSummary(h, valueOf, TODAY); Stats.habitGrid(h, valueOf, TODAY); Game.checkFeedback(s, h, TODAY, NOW);
+        Stats.withPause(Stats.withDueDays(h, [true, false, true, false, true, false, true], TODAY), !h.archived, TODAY);
+      }
+      for (const r of tasks) {
+        Result.taskResult(s, r); Targets.targetSource(r.target, TODAY); Steps.stepUsuals(r.steps, tasks); Steps.stepCounts(r.steps);
+        Targets.targetSource(Targets.taskTarget(r.desc, tasks, NOW, { unlike }).target, TODAY); Steps.lastStepsFor(r.desc, tasks, { unlike });
+        for (const st of r.steps || []) { T.clock(st.ms || 0); Steps.plannedMs(st.name); }
+        if (r.find) assert.equal(typeof r.find.text, 'string');
+      }
+      for (const r of runs) { Result.focusResult(s, r, NOW); Targets.targetSource(r.target, TODAY); }
+      const a = s.active.task;
+      if (a) {
+        assert.ok(Number.isFinite(M.taskElapsed(a, NOW)));
+        Targets.targetSource(a.target && a.target.ms ? a.target : null, TODAY);
+        Targets.taskMarks(a.target, Targets.taskTarget(a.desc, tasks, NOW, { unlike }).pool);
+        if (Array.isArray(a.steps) && a.steps.length) {
+          Steps.timeLeft(a.steps, Steps.stepUsuals(a.steps, tasks), 0);
+          Steps.backStep(Steps.skipStep(Steps.completeStep(a, M.taskElapsed(a, NOW), NOW)));
+          Steps.closeSteps(a, M.taskElapsed(a, NOW), NOW);
+        }
+      }
+      if (s.active.focus) Targets.focusMarks(runs, NOW, s.active.focus.target, {});
+      for (const k of Object.keys(M.DEFAULT_SETTINGS)) assert.equal(typeof s.settings[k], 'boolean', `setting ${k}`);
+      JSON.stringify(M.exportAll(s, NOW));
+    };
+    const required = { task: ['id', 'kind', 'start', 'end', 'ms'], habit: ['id', 'name', 'days'], timer: ['id', 'start'] };
+    const nested = {
+      target: ['ms', 'basis', 'ghostId', 'ghostDesc', 'ghostDay', 'days'],
+      steps: ['name', 'ms', 'at', 'note', 'skip'],
+      find: ['type', 'tier', 'text'],
+      pattern: ['id', 'kind', 'text', 'basis'],
+    };
+    let drawn = 0;
+    const attempt = (label, docs) => {
+      for (const read of ['loadAll', 'importAll']) {
+        const s = M.emptyState();
+        assert.doesNotThrow(() => {
+          M[read](s, json({ app: 'ghost-lap', v: 1, docs }), NOW);
+          draw(s);
+        }, `${read}: ${label}`);
+        // What would be saved is taken back unchanged.
+        const again = M.emptyState();
+        M.loadAll(again, json(M.exportAll(s, NOW)));
+        for (const id of M.docIds(again)) assert.deepEqual(M.mergeDoc(again, id, json(M.docBody(s, id))), { changed: false, ahead: false }, `${read}: ${label}: ${id}`);
+        drawn++;
+      }
+    };
+    const peer = { ...task('t_peer', START - 3 * DAY, { desc: 'PCR setup', steps: json(STEPS) }), u: NOW - 3 * DAY };
+    const logDocs = (rec) => {
+      const docs = { [M.logBucket(peer)]: { v: 1, items: [peer] } };
+      (docs[M.logBucket(rec)] = docs[M.logBucket(rec)] || { v: 1, items: [] }).items.push(rec);
+      return docs;
+    };
+    for (const bad of BAD) {
+      const tag = JSON.stringify(bad);
+      for (const key of Object.keys({ ...fullTask(), ...fullFocus() })) {
+        if (required.task.includes(key)) continue;
+        attempt(`task.${key} = ${tag}`, logDocs({ ...fullTask(), [key]: bad }));
+        attempt(`focus.${key} = ${tag}`, logDocs({ ...fullFocus(), pattern: fullTask().pattern, [key]: bad }));
+      }
+      for (const [field, keys] of Object.entries(nested)) {
+        for (const key of keys) {
+          const inner = field === 'steps' ? [{ ...STEPS[0], [key]: bad }, STEPS[2]] : { ...fullTask()[field], [key]: bad };
+          attempt(`task.${field}.${key} = ${tag}`, logDocs({ ...fullTask(), [field]: inner }));
+          if (field === 'target' || field === 'steps') attempt(`timer.${field}.${key} = ${tag}`, { ...logDocs(fullTask()), active: activeWith({ ...fullTimer(), [field]: inner }) });
+        }
+      }
+      for (const key of Object.keys(fullHabit())) {
+        if (required.habit.includes(key)) continue;
+        attempt(`habit.${key} = ${tag}`, { meta: metaWith([{ ...fullHabit(), [key]: bad }]), [MONTH]: { v: 1, items: [fullCheck()] } });
+      }
+      attempt(`habit.sched[0].from = ${tag}`, { meta: metaWith([{ ...fullHabit(), sched: [{ from: bad, days: [true] }, fullHabit().sched[1]] }]) });
+      attempt(`habit.pauses[0].to = ${tag}`, { meta: metaWith([{ ...fullHabit(), pauses: [{ from: '2026-11-05', to: bad }] }]) });
+      attempt(`check.at = ${tag}`, { meta: metaWith([fullHabit()]), [MONTH]: { v: 1, items: [{ ...fullCheck(), at: bad }] } });
+      for (const key of Object.keys(fullTimer())) {
+        if (required.timer.includes(key)) continue;
+        attempt(`timer.${key} = ${tag}`, { ...logDocs(fullTask()), active: activeWith({ ...fullTimer(), [key]: bad }, { ...fullFocusTimer(), [key]: bad }) });
+      }
+      attempt(`settings.sound = ${tag}`, { meta: metaWith([], { settings: { sound: bad }, settingsU: NOW }) });
+      attempt(`plan = ${tag}`, { meta: metaWith([], { plan: bad, planU: NOW }) });
+      attempt(`plan.desc = ${tag}`, { meta: metaWith([], { plan: { desc: bad }, planU: NOW }) });
+    }
+    assert.ok(drawn > 2000, `${drawn} malformed variants drawn`);
+  });
+
+  test('the scratch document `clock` is no part of the data: it is not merged, listed, wiped or carried in a copy', () => {
+    for (const body of [{}, { v: 1 }, { holder: 'abc', expiresAt: '2026-11-18T14:00:05Z' }, { items: [task('t_c', NOW)], habits: [habit('h_c')], task: fullTimer(), taskU: NOW + DAY, flags: { wipedAt: NOW + DAY } }]) {
+      const empty = M.emptyState();
+      assert.deepEqual(M.mergeDoc(empty, 'clock', json(body)), { changed: false, ahead: false });
+      assert.equal(empty.rev, 0);
+      const full = populated();
+      const before = snapshot(full);
+      assert.deepEqual(M.mergeDoc(full, 'clock', json(body)), { changed: false, ahead: false });
+      assert.deepEqual(snapshot(full), before);
+    }
+    const full = populated();
+    assert.deepEqual(M.mergeDoc(full, 'clock', null), { changed: false, ahead: false }, 'a missing clock document is nothing to send');
+    assert.equal(M.docIds(full).includes('clock'), false);
+    assert.equal(M.docBody(full, 'clock'), null);
+    assert.equal('clock' in M.exportAll(full, NOW).docs, false);
+    const copy = { app: 'ghost-lap', v: 1, docs: { clock: { items: [task('t_c', NOW)], habits: [habit('h_c')] } } };
+    for (const read of ['loadAll', 'importAll']) {
+      const s = M.emptyState();
+      assert.deepEqual(M[read](s, json(copy), NOW), [], read);
+      assert.equal(s.log.size + s.habits.size, 0, read);
+    }
+    assert.equal(M.wipeAll(full, NOW + DAY).includes('clock'), false);
+  });
+});
+
+// ======================================================================
+// timers and clocks that differ
+// ======================================================================
+
+describe('model: a timer handed to a device whose clock differs', () => {
+  // The offset is kept in the module, so every test puts it back to "not known".
+  const withOffset = (ms, fn) => {
+    M.setClockOffset(ms);
+    try {
+      return fn();
+    } finally {
+      M.setClockOffset(null);
+    }
+  };
+  let n = 0;
+  const timer = (start, extra = {}) => ({ id: `t_clock_${++n}`, desc: 'Essay draft', start, pausedAt: null, pausedMs: 0, target: null, ...extra });
+
+  test('with no offset known, a started timer carries none', () => {
+    const s = M.emptyState();
+    M.setActive(s, 'task', timer(NOW), NOW);
+    M.setActive(s, 'focus', { id: 'f_plain', start: NOW }, NOW);
+    assert.equal('off' in s.active.task, false);
+    assert.equal('off' in s.active.focus, false);
+  });
+
+  test('a timer being started records this device\'s offset; changing it or putting it back does not', () => {
+    withOffset(-600_000, () => {
+      const s = M.emptyState();
+      const t = timer(NOW);
+      assert.deepEqual(M.setActive(s, 'task', t, NOW), ['active']);
+      assert.deepEqual(s.active.task, { ...t, off: -600_000 });
+      assert.equal('off' in t, false, 'the object passed in is not changed');
+      M.setActive(s, 'focus', { id: 'f_started', start: NOW }, NOW);
+      assert.equal(s.active.focus.off, -600_000);
+      // An offset of zero is an offset.
+      withOffset(0, () => {
+        const z = M.emptyState();
+        M.setActive(z, 'task', timer(NOW), NOW);
+        assert.equal(z.active.task.off, 0);
+      });
+      // Pausing later, on a device whose own offset is different: the starter's offset stays.
+      M.setClockOffset(42);
+      M.setActive(s, 'task', { ...s.active.task, pausedAt: NOW + MIN }, NOW + MIN);
+      assert.equal(s.active.task.off, -600_000);
+      // A timer from elsewhere that carries no offset is not given this device's:
+      // changed here (same timer, later moment) ...
+      const other = M.emptyState();
+      M.mergeDoc(other, 'active', { task: timer(NOW - HOUR), taskU: NOW - HOUR, focus: null, focusU: 0 });
+      M.setActive(other, 'task', { ...other.active.task, desc: 'Renamed' }, NOW);
+      assert.equal('off' in other.active.task, false);
+      // ... or put back after being discarded (Undo).
+      const undone = other.active.task;
+      M.setActive(other, 'task', null, NOW + 1);
+      M.setActive(other, 'task', undone, NOW + 2);
+      assert.equal('off' in other.active.task, false);
+      // Clearing a slot still works.
+      M.setActive(s, 'task', null, NOW + 2 * MIN);
+      assert.equal(s.active.task, null);
+    });
+  });
+
+  test('both offsets known and more than 2 s apart: the start is moved onto this device\'s clock', () => {
+    // The starter's clock is 10 minutes fast (its offset from the store is -10 min); it started 5 real minutes ago.
+    const fast = timer(NOW + 5 * MIN, { off: -10 * MIN });
+    withOffset(0, () => {
+      assert.equal(M.timerStart(fast, NOW), NOW - 5 * MIN);
+      assert.equal(M.taskElapsed(fast, NOW), 5 * MIN);
+      assert.equal(M.focusElapsed({ id: 'f_fast', start: NOW + 5 * MIN, off: -10 * MIN }, NOW), 5 * MIN);
+      assert.equal(M.timerGuessed(fast), false);
+    });
+    // The other way round: the starter's clock is right and this device's is 10 minutes fast.
+    const right = timer(NOW - 15 * MIN, { off: 0 });
+    withOffset(-10 * MIN, () => {
+      assert.equal(M.timerStart(right, NOW), NOW - 5 * MIN);
+      assert.equal(M.taskElapsed(right, NOW), 5 * MIN);
+    });
+    // The starter's clock is 10 minutes slow.
+    withOffset(0, () => assert.equal(M.timerStart(timer(NOW - 15 * MIN, { off: 10 * MIN }), NOW), NOW - 5 * MIN));
+    // Paused time is still taken off.
+    withOffset(0, () => assert.equal(M.taskElapsed({ ...fast, pausedMs: MIN, pausedAt: NOW - MIN }, NOW), 3 * MIN));
+  });
+
+  test('offsets within 2 s of each other count as one clock: the start is left as it is', () => {
+    for (const [off, own] of [[0, 0], [1500, 0], [0, 2000], [-600_000, -598_000], [300, -1700]]) {
+      withOffset(own, () => {
+        const t = timer(NOW - 5 * MIN, { off });
+        assert.equal(M.timerStart(t, NOW), NOW - 5 * MIN, `${off} and ${own}`);
+        assert.equal(M.timerGuessed(t), false);
+      });
+    }
+    withOffset(0, () => assert.equal(M.timerStart(timer(NOW - 5 * MIN, { off: 2001 }), NOW), NOW - 5 * MIN + 2001, 'just over 2 s apart'));
+  });
+
+  test('a start worked out from two offsets is never later than now', () => {
+    withOffset(0, () => {
+      const t = timer(NOW - MIN, { off: 10 * MIN });
+      assert.equal(M.timerStart(t, NOW), NOW);
+      assert.equal(M.taskElapsed(t, NOW), 0);
+      assert.equal(M.timerStart(t, NOW + HOUR), NOW + 9 * MIN, 'later on it is simply the worked-out start');
+      assert.ok(M.timerStart(t) <= Date.now(), 'with no moment given, the device clock is the limit');
+    });
+  });
+
+  test('when either offset is not known, the timer is read as before', () => {
+    // A start in the past is taken as written, whatever is or is not known.
+    const plain = timer(NOW - 5 * MIN);
+    M.noteTimer(plain, NOW - 4 * MIN);
+    assert.equal(M.timerStart(plain, NOW), NOW - 5 * MIN);
+    assert.equal(M.timerGuessed(plain), false);
+    withOffset(-10 * MIN, () => assert.equal(M.timerStart(plain, NOW), NOW - 5 * MIN, 'own offset known, the timer\'s not'));
+    const carried = timer(NOW - 5 * MIN, { off: -10 * MIN });
+    assert.equal(M.timerStart(carried, NOW), NOW - 5 * MIN, 'the timer\'s offset known, this device\'s not');
+    assert.equal(M.timerGuessed(carried), false);
+
+    // A start in this device's future: count from when this device first saw the timer, and say it is a guess.
+    const ahead = timer(NOW + 5 * MIN);
+    assert.equal(M.timerStart(ahead, NOW), NOW + 5 * MIN, 'not yet seen: nothing to fall back on');
+    assert.equal(M.timerGuessed(ahead), false);
+    M.noteTimer(ahead, NOW - MIN);
+    M.noteTimer(ahead, NOW); // only the first sighting counts
+    assert.equal(M.timerStart(ahead, NOW), NOW - MIN);
+    assert.equal(M.taskElapsed(ahead, NOW), MIN);
+    assert.equal(M.timerGuessed(ahead), true);
+    withOffset(0, () => {
+      assert.equal(M.timerStart(ahead, NOW), NOW - MIN, 'own offset alone changes nothing');
+      assert.equal(M.timerGuessed(ahead), true);
+    });
+    // Up to 5 s ahead of the first sighting is an ordinary delay, not a clock difference.
+    const close = timer(NOW + 5000);
+    M.noteTimer(close, NOW);
+    assert.equal(M.timerStart(close, NOW), NOW + 5000);
+    assert.equal(M.timerGuessed(close), false);
+  });
+
+  test('a guess gives way to the worked-out start once both offsets are there', () => {
+    const t = timer(NOW + 5 * MIN, { off: -10 * MIN });
+    M.noteTimer(t, NOW - 20_000);
+    assert.equal(M.timerStart(t, NOW), NOW - 20_000, 'before this device knows its own offset: counted from first sight');
+    assert.equal(M.timerGuessed(t), true);
+    withOffset(0, () => {
+      assert.equal(M.timerStart(t, NOW), NOW - 5 * MIN);
+      assert.equal(M.timerGuessed(t), false);
+    });
+    // Offsets that agree mean the start is exact, even though it reads as later than the first sighting.
+    const same = timer(NOW + MIN, { off: 500 });
+    M.noteTimer(same, NOW);
+    withOffset(0, () => {
+      assert.equal(M.timerStart(same, NOW), NOW + MIN);
+      assert.equal(M.timerGuessed(same), false);
+    });
+  });
+
+  test('timerGuessed is false when there is no timer, and an offset that is not a number counts as not known', () => {
+    assert.equal(M.timerGuessed(null), false);
+    assert.equal(M.timerGuessed(undefined), false);
+    for (const bad of [undefined, null, NaN, Infinity, '5', {}]) {
+      M.setClockOffset(-10 * MIN);
+      M.setClockOffset(bad);
+      const s = M.emptyState();
+      M.setActive(s, 'task', timer(NOW), NOW);
+      assert.equal('off' in s.active.task, false, String(bad));
+      assert.equal(M.timerStart(timer(NOW - MIN, { off: 10 * MIN }), NOW), NOW - MIN, String(bad));
+    }
+    M.setClockOffset(null);
+  });
+
+  test('the offset travels with the timer through a merge and a saved copy, and never reaches the finished record by itself', () => {
+    withOffset(-10 * MIN, () => {
+      const a = M.emptyState();
+      M.setActive(a, 'task', timer(NOW), NOW);
+      const b = M.emptyState();
+      assert.deepEqual(M.mergeDoc(b, 'active', json(M.docBody(a, 'active'))), { changed: true, ahead: false });
+      assert.equal(b.active.task.off, -10 * MIN);
+      const c = M.emptyState();
+      M.loadAll(c, json(M.exportAll(a, NOW)));
+      assert.equal(c.active.task.off, -10 * MIN);
+      assert.deepEqual(pull(a, b), { changed: false, ahead: false });
+    });
+  });
 });
