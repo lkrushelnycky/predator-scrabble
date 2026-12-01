@@ -1650,6 +1650,11 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
         if (!state.settingsU && isNum(body.settingsU) && body.settingsU > 0 && body.settings && typeof body.settings === "object") {
           add(setSettings(state, { ...DEFAULT_SETTINGS, ...body.settings }, now));
         }
+        const flags = body.flags && typeof body.flags === "object" ? body.flags : {};
+        const fileWiped = isNum(flags.wipedAt) ? flags.wipedAt : 0;
+        for (const [k3, ts] of Object.entries(flags)) {
+          if (k3.startsWith("unlike:") && isNum(ts) && ts > fileWiped && !hasFlag(state, k3)) add(stampFlag(state, k3, now));
+        }
       } else if (docId.startsWith("log-")) {
         for (const r3 of Array.isArray(body.items) ? body.items : []) {
           if (!validLog(r3) || r3.del) continue;
@@ -1661,7 +1666,12 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
           if (!validCheck(c3) || !c3.v) continue;
           const mine = state.checks.get(c3.id);
           if (!mine || !mine.v || (c3.u || 0) > (mine.u || 0)) {
-            if (!mine || mine.v !== c3.v) add(setCheck(state, c3.habit, c3.day, c3.v, later(c3), c3.at || c3.u || now));
+            if (!mine || mine.v !== c3.v) {
+              const rec = { ...c3, at: c3.at || c3.u || now, u: stamp(state, mine && mine.u, later(c3)) };
+              state.checks.set(rec.id, rec);
+              touch(state);
+              add([checkBucket(rec)]);
+            }
           }
         }
       }
@@ -1684,14 +1694,24 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     touch(state);
     return [...dirty];
   }
+  var firstSeen = /* @__PURE__ */ new Map();
+  function noteTimer(active, now) {
+    if (!active || typeof active.id !== "string" || firstSeen.has(active.id)) return;
+    if (firstSeen.size > 40) firstSeen.delete(firstSeen.keys().next().value);
+    firstSeen.set(active.id, now);
+  }
+  function timerStart(active) {
+    const seen = firstSeen.get(active.id);
+    return seen !== void 0 && active.start > seen + 5e3 ? seen : active.start;
+  }
   function taskElapsed(active, now = Date.now()) {
     if (!active) return 0;
     const until = active.pausedAt || now;
-    const ms = until - active.start - (active.pausedMs || 0);
+    const ms = until - timerStart(active) - (active.pausedMs || 0);
     return Number.isFinite(ms) ? Math.max(0, ms) : 0;
   }
   function focusElapsed(active, now = Date.now()) {
-    const ms = active ? now - active.start : 0;
+    const ms = active ? now - timerStart(active) : 0;
     return Number.isFinite(ms) ? Math.max(0, ms) : 0;
   }
 
@@ -6070,7 +6090,9 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   var DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
   function HabitSheet({ sheet }) {
     const { state, actions: actions2, ui } = useApp();
-    const existing = sheet.id ? state.habits.get(sheet.id) : null;
+    const found = sheet.id ? state.habits.get(sheet.id) : null;
+    const existing = found && !found.del ? found : null;
+    const gone = Boolean(sheet.id) && !existing;
     const preset = sheet.preset || {};
     const [name, setName] = h2(existing ? existing.name : preset.name || "");
     const [days, setDays] = h2(existing ? existing.days : preset.days || [false, true, true, true, true, true, false]);
@@ -6085,9 +6107,10 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
             e3.preventDefault();
             const text = name.trim().slice(0, 60);
             if (!text || !anyDay) return;
-            actions2.saveHabit({ ...existing ? { id: existing.id } : {}, name: text, days });
+            const saved = gone ? null : actions2.saveHabit({ ...existing ? { id: existing.id } : {}, name: text, days });
             close();
-            ui.toast(existing ? "Habit saved." : `${text} added. Its boxes are on Run each day it is due.`);
+            if (!saved) ui.toast("That habit has been deleted, so there was nothing to save.");
+            else ui.toast(existing ? "Habit saved." : `${text} added. Its boxes are on Run each day it is due.`);
           },
           children: [
             /* @__PURE__ */ u3("div", { children: [
@@ -6242,12 +6265,12 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           /* @__PURE__ */ u3("span", { children: "focus" })
         ] })
       ] }) }),
-      /* @__PURE__ */ u3("main", { class: `view ${tab === "run" || tab === "progress" ? "wide" : ""}`, id: "main", children: [
+      /* @__PURE__ */ u3("main", { class: `view ${tab === "run" || tab === "progress" ? "wide" : ""}`, id: "main", children: store2.loading ? /* @__PURE__ */ u3("p", { class: "muted", id: "loading", role: "status", children: "Loading your data." }) : /* @__PURE__ */ u3(b, { children: [
         tab === "run" && /* @__PURE__ */ u3(Run, {}),
         tab === "boards" && /* @__PURE__ */ u3(Boards, {}),
         tab === "habits" && /* @__PURE__ */ u3(Habits, {}),
         tab === "progress" && /* @__PURE__ */ u3(Progress, {})
-      ] }),
+      ] }) }),
       sheet && /* @__PURE__ */ u3(SheetHost, { sheet }),
       /* @__PURE__ */ u3("div", { class: "toasts", "aria-live": "polite", children: toasts.map((x3) => /* @__PURE__ */ u3("div", { class: "toast", children: [
         /* @__PURE__ */ u3("span", { children: x3.text }),
@@ -6269,6 +6292,11 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   // src/platform/persist.js
   var LS_DATA = "ghost-lap:v1:data";
   var LS_OWNER = "ghost-lap:v1:owner";
+  var LS_USER = "ghost-lap:v1:user:";
+  var LS_LAST = "ghost-lap:v1:last";
+  var LS_PENDING = "ghost-lap:v1:pending";
+  var WRITE_TIMEOUT = 3e4;
+  var REFUSED_FOR = 10 * 6e4;
   var readLS = (key) => {
     try {
       return window.localStorage.getItem(key);
@@ -6284,85 +6312,142 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       return false;
     }
   };
+  var removeLS = (key) => {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+    }
+  };
+  var GONE = /* @__PURE__ */ new Set(["revoked", "not_granted", "capability_disabled", "capability_removed"]);
+  var REFUSED = /* @__PURE__ */ new Set(["quota_exceeded", "invalid_argument", "transform_error"]);
+  var NOT_SAVING = "This browser is not letting the page save. Export a backup from Progress before closing it.";
+  var WAITING = "Changes are kept on this device and sent when the connection returns.";
   function createStore({ onChange: onChange2, onStatus: onStatus2 }) {
-    let state = emptyState();
+    const state = emptyState();
     let collection = null;
     let unsubscribe = null;
+    let live2 = false;
+    let lost = "";
     const dirty = /* @__PURE__ */ new Set();
-    const writing = /* @__PURE__ */ new Set();
-    const retries = /* @__PURE__ */ new Map();
+    const writing = /* @__PURE__ */ new Map();
+    const tries = /* @__PURE__ */ new Map();
+    const retryAt = /* @__PURE__ */ new Map();
+    const refused = /* @__PURE__ */ new Map();
     let localTimer = null;
     let flushTimer = null;
     let status = { mode: "device", state: "starting", detail: "" };
     let localOk = true;
     let resubscribes = 0;
+    let dataKey = null;
+    let loading = false;
     function setStatus(patch) {
       const next = { ...status, ...patch };
       if (next.mode === status.mode && next.state === status.state && next.detail === status.detail) return;
       status = next;
       onStatus2(status);
     }
-    function loadLocal() {
-      const raw = readLS(LS_DATA);
-      if (!raw) return;
+    function loadFrom(key) {
+      const raw = readLS(key);
+      if (!raw) return false;
       try {
-        loadAll(state, JSON.parse(raw));
+        const changed = loadAll(state, JSON.parse(raw));
+        return Boolean(changed && changed.length);
       } catch {
+        return false;
       }
     }
     function saveLocalNow() {
       clearTimeout(localTimer);
       localTimer = null;
-      localOk = writeLS(LS_DATA, JSON.stringify(exportAll(state)));
-      if (!collection) {
-        setStatus(localOk ? { state: "saved", detail: "" } : { state: "problem", detail: "This browser is not letting the page save. Export a backup from Progress before closing it." });
+      localOk = writeLS(dataKey || LS_PENDING, JSON.stringify(exportAll(state)));
+      if (collection) {
+        refreshStatus();
+      } else if (!loading) {
+        if (!localOk) setStatus({ mode: "device", state: "problem", detail: NOT_SAVING });
+        else if (lost) setStatus({ mode: "device", state: "problem", detail: lost });
+        else setStatus({ mode: "device", state: "saved", detail: "" });
       }
     }
     function saveLocalSoon() {
       if (!localTimer) localTimer = setTimeout(saveLocalNow, 250);
     }
+    const inViewer = Boolean(window.claude && typeof window.claude.use === "function");
+    if (!inViewer) {
+      dataKey = LS_DATA;
+      loadFrom(LS_DATA);
+    } else {
+      loadFrom(LS_PENDING);
+      if (readLS(LS_LAST) || readLS(LS_OWNER)) loading = true;
+      else loadFrom(LS_DATA);
+    }
+    function adoptLocal(uid) {
+      const legacyOwner = readLS(LS_OWNER);
+      const last = readLS(LS_LAST);
+      if (uid) {
+        dataKey = LS_USER + uid;
+        loadFrom(dataKey);
+        if (readLS(LS_DATA)) {
+          if (!legacyOwner || legacyOwner === uid) loadFrom(LS_DATA);
+          else if (!readLS(LS_USER + legacyOwner)) writeLS(LS_USER + legacyOwner, readLS(LS_DATA));
+          removeLS(LS_DATA);
+          removeLS(LS_OWNER);
+        }
+        writeLS(LS_LAST, uid);
+      } else if (last) {
+        dataKey = LS_USER + last;
+        loadFrom(dataKey);
+      } else {
+        dataKey = LS_DATA;
+        loadFrom(LS_DATA);
+      }
+      loading = false;
+      saveLocalNow();
+      if (localOk) removeLS(LS_PENDING);
+      onChange2();
+    }
     async function connect() {
-      const claude = window.claude;
-      if (!claude || typeof claude.use !== "function") {
+      if (!inViewer) {
         setStatus({ mode: "device", state: "saved" });
         return;
       }
       let db = null;
       let uid = null;
       try {
-        const [dbNs, user] = await Promise.all([claude.use("db"), claude.use("user")]);
+        const [dbNs, user] = await Promise.all([window.claude.use("db"), window.claude.use("user")]);
         db = dbNs;
         uid = user ? await user.id() : null;
       } catch {
         db = null;
       }
-      if (!db || !uid) {
-        setStatus({ mode: "device", state: "saved" });
-        return;
-      }
-      const owner = readLS(LS_OWNER);
-      if (owner && owner !== uid) {
-        state = emptyState();
-        saveLocalNow();
-        onChange2();
-      }
-      writeLS(LS_OWNER, uid);
+      adoptLocal(uid || null);
+      if (!db || !uid) return;
       try {
         collection = db.collection("data/users/" + uid);
       } catch {
         collection = null;
-        setStatus({ mode: "device", state: "saved" });
+        saveLocalNow();
         return;
       }
       setStatus({ mode: "account", state: "starting", detail: "" });
       subscribe();
+    }
+    function accountOff(detail) {
+      collection = null;
+      live2 = false;
+      lost = detail;
+      setStatus({ mode: "device", state: "problem", detail });
+    }
+    function queueBehind(id) {
+      const r3 = refused.get(id);
+      if (r3 && r3.until > Date.now()) return;
+      dirty.add(id);
     }
     function subscribe() {
       if (!collection) return;
       const col = collection;
       let waiting = setTimeout(() => {
         waiting = null;
-        setStatus({ mode: "account", state: "unreachable", detail: "Changes are kept on this device and sent when the connection returns." });
+        setStatus({ mode: "account", state: "unreachable", detail: WAITING });
       }, 1e4);
       const lastSeen = /* @__PURE__ */ new Map();
       unsubscribe = col.limit(1e3).onSnapshot(
@@ -6375,7 +6460,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
             lastSeen.set(doc.id, doc);
             const res = mergeDoc(state, doc.id, doc.data());
             if (res.changed) changed = true;
-            if (res.ahead) dirty.add(doc.id);
+            if (res.ahead) queueBehind(doc.id);
           }
           if (!snap.metadata.fromCache) {
             if (waiting) {
@@ -6383,8 +6468,9 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
               waiting = null;
             }
             resubscribes = 0;
+            live2 = true;
             for (const id of docIds(state)) {
-              if (!seen.has(id) && mergeDoc(state, id, null).ahead) dirty.add(id);
+              if (!seen.has(id) && mergeDoc(state, id, null).ahead) queueBehind(id);
             }
             refreshStatus(true);
           }
@@ -6397,82 +6483,123 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         (err) => {
           if (waiting) clearTimeout(waiting);
           unsubscribe = null;
+          live2 = false;
           const code = err && err.code || "unavailable";
-          const gone = code === "revoked" || code === "not_granted" || code === "capability_disabled" || code === "capability_removed";
+          const gone = GONE.has(code);
           if (!gone && resubscribes < 5) {
             resubscribes++;
-            setStatus({ mode: "account", state: "unreachable", detail: "Changes are kept on this device and sent when the connection returns." });
+            setStatus({ mode: "account", state: "unreachable", detail: WAITING });
             setTimeout(subscribe, 3e4 * resubscribes);
             return;
           }
-          collection = null;
-          setStatus({
-            mode: "device",
-            state: "problem",
-            detail: gone ? "This page lost access to your account storage. Changes are kept on this device." : "Account storage stopped responding. Changes are kept on this device; reload to reconnect."
-          });
+          accountOff(
+            gone ? "This page lost access to your account storage. Changes are kept on this device." : "Account storage stopped responding. Changes are kept on this device; reload to reconnect."
+          );
         }
       );
     }
     function refreshStatus(answered = false) {
       if (!collection) return;
-      if (status.mode === "account" && status.state === "problem") return;
-      if (status.mode === "account" && status.state === "unreachable" && !answered) return;
+      const unsent = dirty.size > 0 || writing.size > 0 || refused.size > 0 || !live2;
+      if (!localOk && unsent) {
+        setStatus({
+          mode: "account",
+          state: "problem",
+          detail: "This browser is not letting the page keep a copy on this device, and the latest changes have not reached your account yet. Keep this page open, or export a backup from Progress."
+        });
+        return;
+      }
+      if (refused.size) {
+        setStatus({ mode: "account", state: "problem", detail: [...refused.values()][0].detail });
+        return;
+      }
+      if (!live2) return;
+      if (status.state === "unreachable" && !answered) return;
       setStatus({ mode: "account", state: dirty.size || writing.size ? "saving" : "saved", detail: "" });
     }
     function flushSoon(delay) {
       clearTimeout(flushTimer);
-      flushTimer = setTimeout(flush, delay);
+      flushTimer = setTimeout(flush, Math.max(0, delay));
+    }
+    function writeFailed(id, err) {
+      const code = err && err.code || "unavailable";
+      if (GONE.has(code)) {
+        dirty.add(id);
+        accountOff("This page lost access to your account storage. Changes are kept on this device.");
+        return;
+      }
+      if (REFUSED.has(code)) {
+        refused.set(id, {
+          until: Date.now() + REFUSED_FOR,
+          detail: code === "quota_exceeded" ? "Account storage for this page is full. Your data is safe on this device; export a backup from Progress." : "One change could not be saved to your account. It is kept on this device."
+        });
+        return;
+      }
+      const n2 = (tries.get(id) || 0) + 1;
+      tries.set(id, n2);
+      dirty.add(id);
+      const base2 = code === "resource_exhausted" ? 1e4 : 1500;
+      retryAt.set(id, Date.now() + Math.min(6e4, base2 * 2 ** (n2 - 1)) * (0.75 + Math.random() / 2));
+      if (n2 >= 3) setStatus({ mode: "account", state: "unreachable", detail: WAITING });
     }
     function flush() {
       flushTimer = null;
-      if (!collection) return;
+      if (!collection || !live2) return;
+      const now = Date.now();
+      let nextAt = Infinity;
       for (const id of [...dirty]) {
         if (writing.has(id)) continue;
-        dirty.delete(id);
-        writing.add(id);
+        const due = retryAt.get(id) || 0;
+        if (due > now) {
+          nextAt = Math.min(nextAt, due);
+          continue;
+        }
         let body;
         try {
           body = JSON.parse(JSON.stringify(docBody(state, id)));
         } catch {
-          writing.delete(id);
+          dirty.delete(id);
           continue;
         }
-        collection.doc(id).set(body).then(
-          () => {
-            retries.delete(id);
-            if (status.mode === "account" && status.state !== "saved") setStatus({ state: "saving", detail: "" });
-            refreshStatus(true);
-          },
-          (err) => {
-            const code = err && err.code || "unavailable";
-            const tries = (retries.get(id) || 0) + 1;
-            retries.set(id, tries);
-            if (code === "quota_exceeded") {
-              setStatus({ mode: "account", state: "problem", detail: "Account storage for this page is full. Your data is safe on this device; export a backup from Progress." });
-            } else if (code === "invalid_argument" || code === "transform_error") {
-              setStatus({ mode: "account", state: "problem", detail: "One change could not be saved to your account. It is kept on this device." });
-            } else if (code === "revoked" || code === "not_granted" || code === "capability_disabled" || code === "capability_removed") {
-              collection = null;
-              setStatus({ mode: "device", state: "problem", detail: "This page lost access to your account storage. Changes are kept on this device." });
-            } else {
-              dirty.add(id);
-              if (tries >= 3) {
-                setStatus({ mode: "account", state: "unreachable", detail: "Changes are kept on this device and sent when the connection returns." });
-              }
-              setTimeout(() => flushSoon(0), Math.min(6e4, 1500 * 2 ** (tries - 1)) * (0.75 + Math.random() / 2));
-            }
-          }
-        ).finally(() => {
+        dirty.delete(id);
+        const token = {};
+        writing.set(id, token);
+        const settle = (ok, err) => {
+          if (writing.get(id) !== token) return;
+          clearTimeout(limit);
           writing.delete(id);
-          if (dirty.has(id) && !retries.get(id)) flushSoon(200);
-          refreshStatus();
-        });
+          if (ok) {
+            tries.delete(id);
+            retryAt.delete(id);
+            refused.delete(id);
+            refreshStatus(true);
+          } else {
+            writeFailed(id, err);
+            refreshStatus();
+          }
+          if (dirty.size) flushSoon(200);
+        };
+        const limit = setTimeout(() => settle(false, { code: "unavailable" }), WRITE_TIMEOUT);
+        let sent;
+        try {
+          sent = collection.doc(id).set(body);
+        } catch (err) {
+          sent = Promise.reject(err);
+        }
+        Promise.resolve(sent).then(
+          () => settle(true),
+          (err) => settle(false, err)
+        );
       }
+      if (nextAt < Infinity && collection) flushSoon(nextAt - Date.now() + 50);
       refreshStatus();
     }
     function commit(ids, { urgent = false } = {}) {
-      for (const id of ids || []) dirty.add(id);
+      for (const id of ids || []) {
+        dirty.add(id);
+        const r3 = refused.get(id);
+        if (r3) r3.until = 0;
+      }
       saveLocalSoon();
       if (collection) {
         refreshStatus();
@@ -6482,26 +6609,25 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     }
     function flushNow() {
       saveLocalNow();
-      if (collection && dirty.size) {
+      if (collection && live2 && dirty.size) {
         clearTimeout(flushTimer);
         flush();
       }
     }
     function restore(data) {
-      const dirty2 = importAll(state, data);
-      if (!dirty2) return false;
-      commit(dirty2, { urgent: true });
-      return { changed: dirty2.length };
+      const changed = importAll(state, data);
+      if (!changed) return false;
+      commit(changed, { urgent: true });
+      return { changed: changed.length };
     }
     function onStorage(ev) {
-      if (ev.key !== LS_DATA || !ev.newValue) return;
+      if (!dataKey || ev.key !== dataKey || !ev.newValue) return;
       try {
         const changed = loadAll(state, JSON.parse(ev.newValue));
         if (changed && changed.length) onChange2();
       } catch {
       }
     }
-    loadLocal();
     window.addEventListener("storage", onStorage);
     window.addEventListener("pagehide", flushNow);
     document.addEventListener("visibilitychange", () => {
@@ -6509,6 +6635,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       else if (collection && dirty.size) flushSoon(0);
     });
     window.addEventListener("online", () => {
+      retryAt.clear();
       if (collection && dirty.size) flushSoon(0);
     });
     connect();
@@ -6518,6 +6645,9 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       },
       get status() {
         return status;
+      },
+      get loading() {
+        return loading;
       },
       commit,
       flushNow,
@@ -6790,14 +6920,15 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       const a3 = S2().active.task;
       if (!a3) return null;
       const end = endAt || a3.pausedAt || now;
-      const ms = Math.max(0, end - a3.start - (a3.pausedMs || 0));
+      const start = timerStart(a3);
+      const ms = Math.max(0, end - start - (a3.pausedMs || 0));
       if (ms < 2e4 && !force) {
         store2.commit(setActive(S2(), "task", null, now), { urgent: true });
         return { tooShort: true, ms, undo: a3 };
       }
-      const rec = { id: a3.id, kind: "task", desc: a3.desc, start: a3.start, end, ms, pausedMs: a3.pausedMs || 0, target: a3.target };
+      const rec = { id: a3.id, kind: "task", desc: a3.desc, start, end, ms, pausedMs: a3.pausedMs || 0, target: a3.target };
       if (a3.steps && a3.steps.length) rec.steps = closeSteps(a3, ms, end);
-      if (endAt) rec.edited = 1;
+      if (endAt || start !== a3.start) rec.edited = 1;
       const out = saveFinished(rec, now);
       out.ids.push(...setActive(S2(), "task", null, now));
       noteAction();
@@ -6809,14 +6940,15 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       const a3 = S2().active.focus;
       if (!a3) return null;
       const end = endAt || now;
-      const ms = Math.max(0, end - a3.start);
+      const start = timerStart(a3);
+      const ms = Math.max(0, end - start);
       if (ms < MIN_SAVED_MS && !force) {
         store2.commit(setActive(S2(), "focus", null, now), { urgent: true });
         return { tooShort: true, ms, undo: a3 };
       }
       const running = S2().active.task;
-      const rec = { id: a3.id, kind: "focus", start: a3.start, end, ms, note: running ? running.desc : "", why: "", target: a3.target };
-      if (endAt) rec.edited = 1;
+      const rec = { id: a3.id, kind: "focus", start, end, ms, note: running ? running.desc : "", why: "", target: a3.target };
+      if (endAt || start !== a3.start) rec.edited = 1;
       const out = saveFinished(rec, now);
       out.ids.push(...setActive(S2(), "focus", null, now));
       noteAction();
@@ -6911,6 +7043,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     }
     function saveHabit(habit, now = Date.now()) {
       const existing = habit.id ? S2().habits.get(habit.id) : null;
+      if (habit.id && (!existing || existing.del)) return null;
       let rec;
       if (existing) {
         const today = dayKey(now);
@@ -6982,10 +7115,19 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   };
   var onStatus = () => {
   };
+  var noteTimers = () => {
+    const now = Date.now();
+    noteTimer(store.state.active.task, now);
+    noteTimer(store.state.active.focus, now);
+  };
   var store = createStore({
-    onChange: () => onChange(),
+    onChange: () => {
+      noteTimers();
+      onChange();
+    },
     onStatus: (s3) => onStatus(s3)
   });
+  noteTimers();
   var actions = createActions(store);
   window.ghostLap = { store, actions };
   B(

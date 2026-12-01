@@ -522,6 +522,13 @@ export function importAll(state, data, now = Date.now()) {
       if (!state.settingsU && isNum(body.settingsU) && body.settingsU > 0 && body.settings && typeof body.settings === 'object') {
         add(setSettings(state, { ...DEFAULT_SETTINGS, ...body.settings }, now));
       }
+      // Pairs of tasks the person separated ("Not the same kind") are their
+      // own work and come back too. Other flags are notices and are not.
+      const flags = body.flags && typeof body.flags === 'object' ? body.flags : {};
+      const fileWiped = isNum(flags.wipedAt) ? flags.wipedAt : 0;
+      for (const [k, ts] of Object.entries(flags)) {
+        if (k.startsWith('unlike:') && isNum(ts) && ts > fileWiped && !hasFlag(state, k)) add(stampFlag(state, k, now));
+      }
     } else if (docId.startsWith('log-')) {
       for (const r of Array.isArray(body.items) ? body.items : []) {
         if (!validLog(r) || r.del) continue;
@@ -533,7 +540,13 @@ export function importAll(state, data, now = Date.now()) {
         if (!validCheck(c) || !c.v) continue;
         const mine = state.checks.get(c.id);
         if (!mine || !mine.v || (c.u || 0) > (mine.u || 0)) {
-          if (!mine || mine.v !== c.v) add(setCheck(state, c.habit, c.day, c.v, later(c), c.at || c.u || now));
+          if (!mine || mine.v !== c.v) {
+            // The record is kept whole (example data carries a mark, for one).
+            const rec = { ...c, at: c.at || c.u || now, u: stamp(state, mine && mine.u, later(c)) };
+            state.checks.set(rec.id, rec);
+            touch(state);
+            add([checkBucket(rec)]);
+          }
         }
       }
     }
@@ -565,16 +578,40 @@ export function wipeAll(state, now = Date.now()) {
   return [...dirty];
 }
 
+// A timer started on another device carries that device's clock. If that
+// clock runs ahead of this one, the start can be later than the moment this
+// device first saw the timer, which cannot be. This device then counts
+// from when it first saw the timer: a lower bound, but never nothing (the
+// alternative is a five-minute task thrown away as "under 20 seconds").
+// The store offers no shared clock, and a clock that runs behind cannot be
+// told apart from an ordinary delay, so that case is left alone.
+// The page calls noteTimer() whenever the state changes; nothing here
+// reads the clock by itself.
+const firstSeen = new Map();
+
+/** Record when this device first saw a running timer. */
+export function noteTimer(active, now) {
+  if (!active || typeof active.id !== 'string' || firstSeen.has(active.id)) return;
+  if (firstSeen.size > 40) firstSeen.delete(firstSeen.keys().next().value);
+  firstSeen.set(active.id, now);
+}
+
+/** When a running timer started, by this device's clock. */
+export function timerStart(active) {
+  const seen = firstSeen.get(active.id);
+  return seen !== undefined && active.start > seen + 5000 ? seen : active.start;
+}
+
 /** Elapsed active time of a running task timer. */
 export function taskElapsed(active, now = Date.now()) {
   if (!active) return 0;
   const until = active.pausedAt || now;
-  const ms = until - active.start - (active.pausedMs || 0);
+  const ms = until - timerStart(active) - (active.pausedMs || 0);
   return Number.isFinite(ms) ? Math.max(0, ms) : 0;
 }
 
 /** Elapsed time of a running focus run. */
 export function focusElapsed(active, now = Date.now()) {
-  const ms = active ? now - active.start : 0;
+  const ms = active ? now - timerStart(active) : 0;
   return Number.isFinite(ms) ? Math.max(0, ms) : 0;
 }

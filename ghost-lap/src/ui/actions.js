@@ -3,7 +3,7 @@
 
 import {
   newId, putRec, removeRec, putHabit, removeHabit, setCheck, setSettings, setFlag, stampFlag, setActive, setPlan,
-  tasks, focusRuns, checkValue, taskElapsed, focusElapsed, wipeAll, activeHabits,
+  tasks, focusRuns, checkValue, taskElapsed, focusElapsed, timerStart, wipeAll, activeHabits,
 } from '../core/model.js';
 import { dayKey, dayStartTs, weekStart, MIN, HOUR } from '../core/time.js';
 import { taskTarget, focusTarget, shortStartTarget, stepsTarget, difficulty, recentRecord, beatTarget, taskMarks, focusMarks } from '../core/targets.js';
@@ -280,14 +280,18 @@ export function createActions(store) {
     const a = S().active.task;
     if (!a) return null;
     const end = endAt || a.pausedAt || now;
-    const ms = Math.max(0, end - a.start - (a.pausedMs || 0));
+    // By this device's clock (see model.js timerStart).
+    const start = timerStart(a);
+    const ms = Math.max(0, end - start - (a.pausedMs || 0));
     if (ms < 20_000 && !force) {
       store.commit(setActive(S(), 'task', null, now), { urgent: true });
       return { tooShort: true, ms, undo: a };
     }
-    const rec = { id: a.id, kind: 'task', desc: a.desc, start: a.start, end, ms, pausedMs: a.pausedMs || 0, target: a.target };
+    const rec = { id: a.id, kind: 'task', desc: a.desc, start, end, ms, pausedMs: a.pausedMs || 0, target: a.target };
     if (a.steps && a.steps.length) rec.steps = Steps.closeSteps(a, ms, end);
-    if (endAt) rec.edited = 1;
+    // A length worked out across two clocks is a best guess: tagged like
+    // any other corrected entry, and left out of targets.
+    if (endAt || start !== a.start) rec.edited = 1;
     const out = saveFinished(rec, now);
     out.ids.push(...setActive(S(), 'task', null, now));
     noteAction();
@@ -304,14 +308,15 @@ export function createActions(store) {
     const a = S().active.focus;
     if (!a) return null;
     const end = endAt || now;
-    const ms = Math.max(0, end - a.start);
+    const start = timerStart(a);
+    const ms = Math.max(0, end - start);
     if (ms < MIN_SAVED_MS && !force) {
       store.commit(setActive(S(), 'focus', null, now), { urgent: true });
       return { tooShort: true, ms, undo: a };
     }
     const running = S().active.task;
-    const rec = { id: a.id, kind: 'focus', start: a.start, end, ms, note: running ? running.desc : '', why: '', target: a.target };
-    if (endAt) rec.edited = 1;
+    const rec = { id: a.id, kind: 'focus', start, end, ms, note: running ? running.desc : '', why: '', target: a.target };
+    if (endAt || start !== a.start) rec.edited = 1;
     const out = saveFinished(rec, now);
     out.ids.push(...setActive(S(), 'focus', null, now));
     noteAction();
@@ -443,6 +448,9 @@ export function createActions(store) {
 
   function saveHabit(habit, now = Date.now()) {
     const existing = habit.id ? S().habits.get(habit.id) : null;
+    // Deleted on another device while its editor was open here: there is
+    // nothing left to change, and a deleted habit is not brought back.
+    if (habit.id && (!existing || existing.del)) return null;
     let rec;
     if (existing) {
       // Changes to the due days and pauses take effect from today; the

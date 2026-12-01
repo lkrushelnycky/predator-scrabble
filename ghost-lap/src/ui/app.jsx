@@ -136,10 +136,18 @@ export function App({ store, actions, bind }) {
         </header>
 
         <main class={`view ${tab === 'run' || tab === 'progress' ? 'wide' : ''}`} id="main">
-          {tab === 'run' && <Run />}
-          {tab === 'boards' && <Boards />}
-          {tab === 'habits' && <Habits />}
-          {tab === 'progress' && <Progress />}
+          {store.loading ? (
+            <p class="muted" id="loading" role="status">
+              Loading your data.
+            </p>
+          ) : (
+            <>
+              {tab === 'run' && <Run />}
+              {tab === 'boards' && <Boards />}
+              {tab === 'habits' && <Habits />}
+              {tab === 'progress' && <Progress />}
+            </>
+          )}
         </main>
 
         {sheet && <SheetHost sheet={sheet} />}

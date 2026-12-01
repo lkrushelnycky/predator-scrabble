@@ -430,7 +430,9 @@ const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
 
 function HabitSheet({ sheet }) {
   const { state, actions, ui } = useApp();
-  const existing = sheet.id ? state.habits.get(sheet.id) : null;
+  const found = sheet.id ? state.habits.get(sheet.id) : null;
+  const existing = found && !found.del ? found : null;
+  const gone = Boolean(sheet.id) && !existing;
   const preset = sheet.preset || {};
   const [name, setName] = useState(existing ? existing.name : preset.name || '');
   const [days, setDays] = useState(existing ? existing.days : preset.days || [false, true, true, true, true, true, false]);
@@ -444,9 +446,10 @@ function HabitSheet({ sheet }) {
           e.preventDefault();
           const text = name.trim().slice(0, 60);
           if (!text || !anyDay) return;
-          actions.saveHabit({ ...(existing ? { id: existing.id } : {}), name: text, days });
+          const saved = gone ? null : actions.saveHabit({ ...(existing ? { id: existing.id } : {}), name: text, days });
           close();
-          ui.toast(existing ? 'Habit saved.' : `${text} added. Its boxes are on Run each day it is due.`);
+          if (!saved) ui.toast('That habit has been deleted, so there was nothing to save.');
+          else ui.toast(existing ? 'Habit saved.' : `${text} added. Its boxes are on Run each day it is due.`);
         }}
       >
         <div>
