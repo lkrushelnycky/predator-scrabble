@@ -15,7 +15,7 @@ import {
 import { patternReady } from '../core/insights.js';
 import { unlikeSet } from '../core/result.js';
 import { addDemo, removeDemo } from '../core/demo.js';
-import { quantile } from '../core/stats.js';
+import { quantile, withDueDays, withPause } from '../core/stats.js';
 import { noteAction, hovering, lastSeenBefore } from './device.js';
 import { celebrate, sound, buzz } from './fx.js';
 
@@ -442,9 +442,18 @@ export function createActions(store) {
 
   function saveHabit(habit, now = Date.now()) {
     const existing = habit.id ? S().habits.get(habit.id) : null;
-    const rec = existing
-      ? { ...existing, ...habit }
-      : { id: newId('h', now), created: now, order: activeHabits(S()).length, archived: false, ...habit };
+    let rec;
+    if (existing) {
+      // Changes to the due days and pauses take effect from today; the
+      // boxes of earlier days stay as they were (see core/stats.js).
+      const today = dayKey(now);
+      const { days, archived, ...rest } = habit;
+      rec = { ...existing, ...rest };
+      if (Array.isArray(days)) rec = withDueDays(rec, days, today);
+      if (typeof archived === 'boolean' && archived !== Boolean(existing.archived)) rec = withPause(rec, archived, today);
+    } else {
+      rec = { id: newId('h', now), created: now, order: activeHabits(S()).length, archived: false, ...habit };
+    }
     store.commit(putHabit(S(), rec, now));
     return rec;
   }

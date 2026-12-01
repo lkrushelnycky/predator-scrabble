@@ -730,16 +730,16 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
 .cell.done:not(.small) svg { animation: pop 0.22s ease both; }
 .cell.excused { border: 1.5px dashed var(--line-strong); background: transparent; }
 .cell.excused::after { content: ""; width: 12px; height: 2px; background: var(--ink-3); border-radius: 2px; }
-.cell.off::after, .cell.before::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--line-strong); }
+.cell.off::after, .cell.before::after, .cell.gap::after, .cell.paused::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--line-strong); }
 .cell.future { cursor: default; }
 .cell.future:not(.due)::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--line); }
 .cell.small.future:not(.due)::after { width: 3px; height: 3px; }
 .cell.future.due { border-style: dashed; border-color: var(--line-strong); opacity: 0.7; }
 .cell.today.due:not(.done) { box-shadow: 0 0 0 3px var(--ghost-wash); }
-.cell.before.due { border-color: transparent; background: transparent; }
+.cell.before.due, .cell.gap.due, .cell.paused.due { border-color: transparent; background: transparent; }
 .cell.small { min-height: 0; max-height: 26px; border-radius: 6px; }
 .cell.small.excused::after { width: 8px; }
-.cell.small.off::after, .cell.small.before::after { width: 3px; height: 3px; }
+.cell.small.off::after, .cell.small.before::after, .cell.small.gap::after, .cell.small.paused::after { width: 3px; height: 3px; }
 
 .history { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .heat { display: flex; flex-direction: column; gap: 4px; }

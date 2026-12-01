@@ -4,7 +4,8 @@
 // "47:00, from 'Stats problem set 4', Tuesday". It is an ordinary entry from
 // about a week ago, never the personal best, and it is chosen so that it
 // gets beaten about seven times in ten. A miss makes the next target easier
-// by more than twice as much as a win makes it harder, and after two misses
+// by more than twice as much as a win makes it harder, and the target that
+// follows a miss is never harder than the one just missed. After two misses
 // in a row the target is held to what recent runs actually reached, so in a
 // bad stretch the targets come down to meet the person within two timers.
 //
@@ -21,6 +22,9 @@
 //                    (see core/steps.js)
 //   harder true when the person swapped to the harder option themselves
 //   eased  true when it was set while targets were being eased
+//   days   14 when a worked-out target used only the last 14 days
+//   over   true when it is a little over the one earlier time of the kind
+//          (ghostDesc and ghostDay then name that entry)
 //
 // 'ghost', 'scaled' and 'capped' targets move the difficulty. The fixed
 // short ones do not: they are deliberately easy and must not make later
@@ -38,8 +42,15 @@ export const TASK_WIN_SLACK = 1.03;
 export const FOCUS_FLOOR = 5 * MIN;
 export const FOCUS_CAP = 90 * MIN;
 export const SHORT_START = 5 * MIN;
+/** A timer shorter than this is not saved, so no target goes below it. */
+export const MIN_SAVED_MS = 2 * MIN;
 
 const COUNTED = new Set(['ghost', 'scaled', 'capped']);
+
+// Does this record's outcome count towards difficulty? Not when the end
+// time was set by hand, and not when the task was stopped partway: a short
+// time there is not a fast one.
+const counts = (rec) => Boolean(rec.target) && COUNTED.has(rec.target.basis) && !rec.edited && rec.why !== 'partway';
 
 /** Did this record beat its target? null when it had none to beat. */
 export function beatTarget(rec) {
@@ -62,8 +73,8 @@ export function difficulty(recs) {
   let p = P_START;
   let missRun = 0;
   for (const rec of recs) {
+    if (!counts(rec)) continue;
     const t = rec.target;
-    if (!t || !COUNTED.has(t.basis) || rec.edited) continue;
     const win = beatTarget(rec);
     if (win === null) continue;
     if (win) {
@@ -80,14 +91,17 @@ export function difficulty(recs) {
   return p;
 }
 
-/** Wins and misses over the last n counted targets: { wins, total, missRun }. */
+/**
+ * Wins and misses over the last n counted targets: { wins, total, missRun }.
+ * As in difficulty(), a miss on a harder target the person chose themselves
+ * is left out.
+ */
 export function recentRecord(recs, n = 8) {
   const outcomes = [];
   for (const rec of recs) {
-    const t = rec.target;
-    if (!t || !COUNTED.has(t.basis) || rec.edited) continue;
+    if (!counts(rec)) continue;
     const win = beatTarget(rec);
-    if (win === null) continue;
+    if (win === null || (!win && rec.target.harder)) continue;
     outcomes.push(win);
   }
   const last = outcomes.slice(-n);
@@ -96,9 +110,22 @@ export function recentRecord(recs, n = 8) {
   return { wins: last.filter(Boolean).length, total: last.length, missRun };
 }
 
-// Entries with a hand-set end time, or marked as a bigger job than usual,
-// stay in the log but are not used to set targets.
-const usable = (rec) => !rec.edited && rec.why !== 'bigger';
+// Entries with a hand-set end time, marked as a bigger job than usual, or
+// stopped partway stay in the log but are not used to set targets.
+const usable = (rec) => !rec.edited && rec.why !== 'bigger' && rec.why !== 'partway';
+
+// The target of the most recent counted record, if that record missed it;
+// otherwise 0. The next target must be no harder than this. `recs` is
+// newest first.
+function lastMissed(recs) {
+  for (const rec of recs) {
+    if (!counts(rec)) continue;
+    const win = beatTarget(rec);
+    if (win === null || (!win && rec.target.harder)) continue;
+    return win ? 0 : rec.target.ms;
+  }
+  return 0;
+}
 const ageDays = (rec, today) => daysBetween(dayKey(rec.end), today);
 const band = (ts) => {
   const h = new Date(ts).getHours();
@@ -179,43 +206,64 @@ export function taskTarget(desc, taskList, now, opts = {}) {
   }
   const times = pool.map((t) => t.ms);
   const usualMs = median(times);
+  const fastest = Math.min(...times);
+  // Never the personal best: the fastest entry is out unless it is tied.
+  const eligible = pool.filter((t) => t.ms > fastest || times.filter((ms) => ms === fastest).length > 1);
   let target;
-  if (n <= 2) {
+  if (n === 1) {
+    // One earlier time is both the slowest and the best of its kind. Aim a
+    // little over it, so the second go is not a race against a record.
+    target = { ms: Math.round((1.15 * pool[0].ms) / 1000) * 1000, basis: 'scaled', over: true, ghostDesc: pool[0].desc || '', ghostDay: dayKey(pool[0].end) };
+  } else if (n === 2) {
     // Too few to speak of a usual time: aim at the slower of them.
-    target = ghostTarget(n === 1 || pool[0].ms >= pool[1].ms ? pool[0] : pool[1]);
+    target = ghostTarget(pool[0].ms >= pool[1].ms ? pool[0] : pool[1]);
   } else {
     let p = opts.p ?? P_START;
     if (eased) p = Math.max(p, P_EASED_FLOOR);
     if (held) p = Math.max(p, 0.85);
     const q = quantile(times, p);
-    const fastest = Math.min(...times);
-    const eligible = pool.filter((t) => t.ms > fastest || times.filter((ms) => ms === fastest).length > 1);
     let near = eligible.filter((t) => Math.abs(t.ms - q) <= q * 0.1);
     if (near.length > 1 && opts.lastGhostId) near = near.filter((t) => t.id !== opts.lastGhostId);
     let pick = pickPreferred(near, today, now);
     if (!pick) {
-      // No entry sits near the quantile: take the next slower one.
+      // No entry sits near the quantile: take the next slower one, unless
+      // that is a long way off (one freak long task among ordinary ones).
       const slower = eligible.filter((t) => t.ms >= q).sort((a, b) => a.ms - b.ms);
       pick = slower[0] || [...eligible].sort((a, b) => b.ms - a.ms)[0] || pool[0];
     }
-    target = ghostTarget(pick);
+    if (pick.ms > q * 1.25) {
+      target = { ms: q, basis: 'scaled' };
+      if (pool.every((t) => ageDays(t, today) <= 14)) target.days = 14;
+    } else {
+      target = ghostTarget(pick);
+    }
   }
   if (eased) target.eased = true;
-  // After two misses in a row, hold the target to what the last two tasks
-  // of this kind actually took: a little over the quicker of them. The pool
-  // may still be full of faster times from a better stretch; this anchors
-  // on what the person is doing now. Taking the quicker of two means one
-  // unusually long task does not set the target by itself.
+  const recent = similar
+    .map((x) => x.task)
+    .sort((a, b) => b.end - a.end);
+  // After two misses in a row, hold the target to what the last tasks of
+  // this kind actually took: a little over the slower of the last two, and
+  // after a third miss over the slowest of the last three. The pool may
+  // still be full of faster times from a better stretch; this anchors on
+  // what the person is doing now. One freak long task does not set the
+  // target by itself: the slower time counts for at most twice the quicker.
   if (held) {
-    const lastTwo = similar
-      .map((x) => x.task)
-      .filter(usable)
-      .sort((a, b) => b.end - a.end)
-      .slice(0, 2);
-    // After a third miss, the slower of the two: a fourth should not happen.
-    const times2 = lastTwo.map((t) => t.ms);
-    const cap = Math.round(1.05 * ((opts.missRun || 0) >= 3 ? Math.max(...times2) : Math.min(...times2)));
-    if (lastTwo.length === 2 && cap > target.ms) target = { ms: cap, basis: 'capped', eased: true };
+    const last = recent.filter(usable).slice(0, (opts.missRun || 0) >= 3 ? 3 : 2).map((t) => t.ms);
+    if (last.length >= 2) {
+      const slow = Math.min(Math.max(...last), 2 * (last.length === 3 ? median(last) : Math.min(...last)));
+      const cap = Math.round((last.length === 3 ? 1.2 : 1.15) * slow);
+      if (cap > target.ms) target = { ms: cap, basis: 'capped', eased: true };
+    }
+  }
+  // The target after a miss is never harder than the one just missed: the
+  // next slower real entry, or failing that the same time again.
+  const missed = lastMissed(recent);
+  if (missed && target.ms < missed) {
+    let slower = eligible.filter((t) => t.ms >= missed).sort((a, b) => a.ms - b.ms);
+    if (slower.length > 1 && opts.lastGhostId) slower = slower.filter((t) => t.id !== opts.lastGhostId);
+    target = slower.length ? ghostTarget(slower[0]) : { ms: missed, basis: 'scaled' };
+    if (eased) target.eased = true;
   }
   const harder = n >= 3 && usualMs < target.ms * 0.97 ? { ms: usualMs, basis: 'scaled', harder: true } : null;
   return { target, similar, pool, usualMs, harder };
@@ -280,19 +328,34 @@ export function focusTarget(runs, now, opts = {}) {
   const all = runs.filter((r) => usable(r) && r.ms >= MIN);
   const pool = focusPool(runs, today);
   const usualMs = pool.length ? median(pool.map((r) => r.ms)) : 0;
-  const clamp = (ms, cap = FOCUS_CAP) => Math.min(cap, Math.max(FOCUS_FLOOR, Math.round(ms)));
-  const fixed = (ms) => ({ target: { ms, basis: 'start', eased: true }, pool, usualMs, harder: null });
-
   if (!all.length) return { target: { ms: SHORT_START, basis: 'start' }, pool, usualMs, harder: null };
+
+  // No target goes under five minutes, except for someone whose runs are
+  // shorter than that: there the floor comes down to meet them, as far as
+  // the two minutes from which a run is saved.
+  const floor = Math.max(MIN_SAVED_MS, Math.min(FOCUS_FLOOR, Math.round(0.8 * median(all.slice(-5).map((r) => r.ms)))));
+  const clamp = (ms, cap = FOCUS_CAP) => Math.min(cap, Math.max(floor, Math.round(ms)));
+  // The target after a miss is never longer than the one just missed.
+  const missed = lastMissed([...runs].reverse());
+  const result = (target, harder = null) => ({ target, pool, usualMs, harder });
+  const fixed = (ms) => result({ ms: missed ? Math.min(ms, missed) : ms, basis: 'start', eased: true });
 
   // The first run back after days away must not be a miss: a small fixed
   // target, smaller the longer the gap, and never above what was normal.
   if (opts.back && opts.back.done === 0) {
     const away = opts.back.away;
     const ms = away >= 21 ? 2 * MIN : away >= 7 ? 3 * MIN : 5 * MIN;
-    return fixed(Math.min(ms, Math.max(2 * MIN, quantile(all.slice(-20).map((r) => r.ms), 0.25))));
+    return fixed(Math.min(ms, Math.max(MIN_SAVED_MS, quantile(all.slice(-20).map((r) => r.ms), 0.25))));
   }
-  if (opts.hover) return fixed(2 * MIN);
+  if (opts.hover) return fixed(MIN_SAVED_MS);
+
+  // The real run nearest to `q` from below, within 15%.
+  const ghostNear = (q) => {
+    let near = pool.filter((r) => r.ms <= q && r.ms >= q * 0.85 && r.ms >= floor);
+    if (near.length > 1 && opts.lastGhostId) near = near.filter((r) => r.id !== opts.lastGhostId);
+    const pick = pickPreferred(near, today, now, true);
+    return pick ? ghostTarget(pick) : null;
+  };
 
   let regular;
   if (all.length < 4) {
@@ -301,12 +364,10 @@ export function focusTarget(runs, now, opts = {}) {
     let p = opts.p ?? P_START;
     if (eased) p = Math.max(p, P_EASED_FLOOR);
     const q = clamp(quantile(pool.map((r) => r.ms), 1 - p));
-    // The real run nearest to q from below, within 15%.
-    let near = pool.filter((r) => r.ms <= q && r.ms >= q * 0.85 && r.ms >= FOCUS_FLOOR);
-    if (near.length > 1 && opts.lastGhostId) near = near.filter((r) => r.id !== opts.lastGhostId);
-    const pick = pickPreferred(near, today, now, true);
-    regular = pick ? ghostTarget(pick) : { ms: q, basis: 'scaled' };
+    regular = ghostNear(q) || { ms: q, basis: 'scaled' };
+    if (regular.basis === 'scaled' && pool.every((r) => ageDays(r, today) <= 14)) regular.days = 14;
   }
+  if (missed && regular.ms > missed) regular = ghostNear(missed) || { ms: missed, basis: 'scaled' };
   if (eased) regular.eased = true;
 
   // Hold the target to what recent runs actually reached when things are
@@ -315,24 +376,24 @@ export function focusTarget(runs, now, opts = {}) {
   // percentile of the last few weeks still contains the good days; this
   // anchors on what the person is doing now. After two misses the target
   // drops to three quarters of the shorter of the last two runs, and after
-  // three to the five-minute floor, so a third and fourth miss are unlikely.
-  const last = runs[runs.length - 1];
+  // three to the floor, so a third and fourth miss are unlikely.
+  const last = all[all.length - 1];
   const missRun = opts.missRun || 0;
-  const justShort = last && last.target && last.target.ms && now - last.end <= 60 * MIN && last.ms < last.target.ms * 0.7;
+  const justShort = last.target && last.target.ms && now - last.end <= 60 * MIN && last.ms < last.target.ms * 0.7;
   const backRecently = opts.back && opts.back.done < 4;
   if (missRun >= 2 || justShort || backRecently) {
-    const recent = all.slice(-5).map((r) => r.ms);
-    let cap = Math.min(0.9 * median(recent), 1.2 * (last ? last.ms : Infinity));
-    if (justShort) cap = Math.min(cap, 1.5 * last.ms);
+    // In a hold the floor also gives way to the run that just ended.
+    const low = Math.max(MIN_SAVED_MS, Math.min(floor, Math.round(1.2 * last.ms)));
+    let cap = Math.min(0.9 * median(all.slice(-5).map((r) => r.ms)), 1.2 * last.ms);
     if (missRun >= 2) cap = Math.min(cap, 0.75 * Math.min(...all.slice(-2).map((r) => r.ms)));
-    if (missRun >= 3) cap = FOCUS_FLOOR;
+    if (missRun >= 3) cap = low;
     if (backRecently) cap = Math.min(cap, [5, 8, 12, 15][opts.back.done] * MIN);
-    cap = clamp(cap);
-    if (cap < regular.ms) return { target: { ms: cap, basis: 'capped', eased: true }, pool, usualMs, harder: null };
+    cap = Math.min(FOCUS_CAP, Math.max(low, Math.round(cap)));
+    if (cap < regular.ms) return result({ ms: cap, basis: 'capped', eased: true });
   }
 
-  const harder = usualMs > regular.ms * 1.05 ? { ms: clamp(usualMs), basis: 'scaled', harder: true } : null;
-  return { target: regular, pool, usualMs, harder };
+  const h = clamp(usualMs);
+  return result(regular, h > regular.ms * 1.05 ? { ms: h, basis: 'scaled', harder: true } : null);
 }
 
 /** The fixed target behind the "5-minute focus" button. */
@@ -358,30 +419,39 @@ export function focusMarks(runs, now, target, opts = {}) {
   const raw = [];
   if (target && target.ms) raw.push({ ms: target.ms, kind: 'target', label: 'your target' });
   week.slice(0, 3).forEach((r, i) => raw.push({ ms: r.ms + 1000, kind: 'week', label: `${ord[i]} this week` }));
-  if (!week.length) raw.push({ ms: MIN, kind: 'week', label: '1st this week' });
+  // An empty week: the top spot opens at the shortest run that is saved.
+  if (!week.length) raw.push({ ms: MIN_SAVED_MS, kind: 'week', label: '1st this week' });
   if (!opts.eased) {
     if (month.length >= 3) raw.push({ ms: month[0].ms + 1000, kind: 'month', label: 'longest in 30 days' });
     if (all.length >= 5) all.slice(0, 3).forEach((r, i) => raw.push({ ms: r.ms + 1000, kind: 'all', label: `${ord[i]} of all time` }));
   }
   raw.sort((a, b) => a.ms - b.ms || rankOf(b.kind) - rankOf(a.kind));
 
-  // Drop marks that crowd the one before; keep the more notable of a pair.
+  // Where two marks crowd each other, one is kept: the target always; of
+  // two places on the same board the higher (the later one); otherwise the
+  // more notable.
   const marks = [];
   for (const m of raw) {
     if (m.ms > FOCUS_CAP && m.kind !== 'all') continue;
     const prev = marks[marks.length - 1];
-    if (prev && m.ms - prev.ms < Math.max(2 * MIN, prev.ms * 0.1)) {
-      if (prev.kind !== 'target' && rankOf(m.kind) > rankOf(prev.kind)) marks[marks.length - 1] = m;
+    // Beside the target two minutes is room enough; elsewhere a tenth of
+    // the time so far, so the late marks do not pile up.
+    const room = prev && (prev.kind === 'target' || m.kind === 'target') ? 2 * MIN : prev ? Math.max(2 * MIN, prev.ms * 0.1) : 0;
+    if (prev && m.ms - prev.ms < room) {
+      const keepNew = m.kind === 'target' || (prev.kind !== 'target' && rankOf(m.kind) >= rankOf(prev.kind));
+      if (keepNew) marks[marks.length - 1] = m;
       continue;
     }
     marks.push(m);
   }
 
-  // Fill gaps of more than six minutes with round marks.
+  // Fill gaps of more than six minutes with round marks, none of them
+  // within two minutes of a real one.
+  const roundAfter = (ms) => Math.ceil((ms + 2 * MIN) / (5 * MIN)) * 5 * MIN;
   const out = [];
   let at = 0;
   for (const m of marks) {
-    let next = Math.ceil((at + MIN) / (5 * MIN)) * 5 * MIN;
+    let next = at ? roundAfter(at) : 5 * MIN;
     while (m.ms - at > 6 * MIN && next < m.ms - 2 * MIN && next <= FOCUS_CAP) {
       out.push({ ms: next, kind: 'round', label: `${next / MIN} minutes` });
       at = next;
@@ -391,7 +461,7 @@ export function focusMarks(runs, now, target, opts = {}) {
     at = m.ms;
   }
   // Beyond the last real mark, round marks carry on to the cap.
-  let next = Math.ceil((at + MIN) / (5 * MIN)) * 5 * MIN;
+  let next = at ? roundAfter(at) : 5 * MIN;
   while (next <= FOCUS_CAP) {
     out.push({ ms: next, kind: 'round', label: `${next / MIN} minutes` });
     next += next >= 30 * MIN ? 10 * MIN : 5 * MIN;
@@ -443,6 +513,11 @@ export function targetSource(target, today) {
     case 'steps':
       return 'Timed step by step, with no target to race';
     default:
-      return target.harder ? 'Your usual time' : target.eased ? 'Set from your last 14 days' : 'Set from your recent times';
+      if (target.harder) return 'Your usual time';
+      if (target.over && target.ghostDay) {
+        const when = relDay(target.ghostDay, today);
+        return target.ghostDesc ? `A little over \u2018${target.ghostDesc}\u2019, ${when}` : `A little over your time ${when}`;
+      }
+      return target.eased && target.days === 14 ? 'Set from your last 14 days' : 'Set from your recent times';
   }
 }

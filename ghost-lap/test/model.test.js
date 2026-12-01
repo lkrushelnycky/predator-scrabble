@@ -161,10 +161,16 @@ function rng(seed) {
   };
 }
 
-/** A burst of random edits on one device. `clock()` must never repeat. */
-function randomEdits(state, rand, clock, tag, { wipes = true } = {}) {
+/**
+ * A burst of random edits on one device, at most `max` + 1 of them.
+ * `slots: false` leaves out the settings, the queued task and the running
+ * timers. Those three have no tie-break, so with `slots` on, two devices
+ * must never give the same change time to different contents (see the todo
+ * test in "model: two devices").
+ */
+function randomEdits(state, rand, clock, tag, { wipes = true, slots = true, max = 12 } = {}) {
   const pick = (arr) => arr[Math.floor(rand() * arr.length)];
-  const n = 2 + Math.floor(rand() * 12);
+  const n = 2 + Math.floor(rand() * max);
   for (let i = 0; i < n; i++) {
     const t = clock();
     const r = rand();
@@ -177,12 +183,88 @@ function randomEdits(state, rand, clock, tag, { wipes = true } = {}) {
     else if (r < 0.5) M.putHabit(state, habit(habitId, { name: `${tag}-${i}` }), t);
     else if (r < 0.55) M.removeHabit(state, habitId, t);
     else if (r < 0.7) M.setCheck(state, habitId, T.addDays('2026-12-30', Math.floor(rand() * 4)), Math.floor(rand() * 3), t);
-    else if (r < 0.75) M.setSettings(state, { sound: rand() < 0.5, motion: rand() < 0.5 }, t);
-    else if (r < 0.8) M.setFlag(state, 'flag' + Math.floor(rand() * 3), t);
+    else if (r < 0.75) {
+      if (slots) M.setSettings(state, { sound: rand() < 0.5, motion: rand() < 0.5 }, t);
+    } else if (r < 0.8) M.setFlag(state, 'flag' + Math.floor(rand() * 3), t);
     else if (r < 0.85) M.stampFlag(state, 'flag' + Math.floor(rand() * 3), t);
-    else if (r < 0.9) M.setPlan(state, rand() < 0.5 ? { desc: `${tag}-${i}` } : null, t);
-    else if (r < 0.97 || !wipes) M.setActive(state, rand() < 0.5 ? 'task' : 'focus', rand() < 0.6 ? { id: `${tag}-${i}`, start: t } : null, t);
-    else M.wipeAll(state, t);
+    else if (r < 0.9) {
+      if (slots) M.setPlan(state, rand() < 0.5 ? { desc: `${tag}-${i}` } : null, t);
+    } else if (r < 0.97 || !wipes) {
+      if (slots) M.setActive(state, rand() < 0.5 ? 'task' : 'focus', rand() < 0.6 ? { id: `${tag}-${i}`, start: t } : null, t);
+    } else M.wipeAll(state, t);
+  }
+}
+
+/** A record without its change time, to compare a restored copy with the original. */
+const strip = ({ u, ...rest }) => rest;
+const byId = (list) => [...list].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+/** Run fn on the state; return what it returned and the ids of the documents whose stored body it changed. */
+function docsChangedBy(state, fn) {
+  const ids = M.docIds(state);
+  const before = new Map(ids.map((id) => [id, JSON.stringify(M.docBody(state, id))]));
+  const blank = M.emptyState();
+  const result = fn();
+  const changed = [...new Set([...ids, ...M.docIds(state)])]
+    .filter((id) => JSON.stringify(M.docBody(state, id)) !== (before.get(id) ?? JSON.stringify(M.docBody(blank, id))))
+    .sort();
+  return { result, changed };
+}
+
+/** The live records, habits and ticked boxes of a state, by id. */
+function liveParts(state) {
+  return {
+    log: new Map([...state.log.values()].filter((r) => !r.del).map((r) => [r.id, r])),
+    habits: new Map([...state.habits.values()].filter((h) => !h.del).map((h) => [h.id, h])),
+    checks: new Map([...state.checks.values()].filter((c) => c.v).map((c) => [c.id, c])),
+  };
+}
+
+/**
+ * Every stored value has the shape the rest of the app reads without
+ * checking: this is what mergeDoc's validation is for.
+ */
+function assertSound(state, label = '') {
+  const num = (v) => typeof v === 'number' && Number.isFinite(v);
+  for (const [key, r] of state.log) {
+    const at = `${label} log ${key}`;
+    assert.equal(r.id, key, at);
+    assert.equal(typeof r.id, 'string', at);
+    assert.ok(num(r.start), `${at}: start ${r.start}`);
+    if (!r.del) {
+      assert.ok(r.kind === 'task' || r.kind === 'focus', `${at}: kind ${r.kind}`);
+      assert.ok(num(r.end) && num(r.ms), `${at}: end ${r.end}, ms ${r.ms}`);
+    }
+  }
+  for (const [key, c] of state.checks) {
+    const at = `${label} check ${key}`;
+    assert.equal(c.id, key, at);
+    assert.equal(typeof c.habit, 'string', at);
+    assert.match(String(c.day), /^\d{4}-\d{2}-\d{2}$/, at);
+    assert.equal(typeof c.day, 'string', at);
+    assert.ok([0, 1, 2].includes(c.v), `${at}: v ${c.v}`);
+  }
+  for (const [key, h] of state.habits) {
+    const at = `${label} habit ${key}`;
+    assert.equal(h.id, key, at);
+    assert.equal(typeof h.id, 'string', at);
+    if (!h.del) assert.ok(typeof h.name === 'string' && Array.isArray(h.days), at);
+  }
+  for (const slot of ['task', 'focus']) {
+    const t = state.active[slot];
+    assert.ok(t === null || (typeof t === 'object' && typeof t.id === 'string' && num(t.start)), `${label} active.${slot} = ${JSON.stringify(t)}`);
+    assert.ok(num(state.active[slot + 'U']), `${label} active.${slot}U`);
+  }
+  assert.ok(num(M.taskElapsed(state.active.task, NOW)) && num(M.focusElapsed(state.active.focus, NOW)), `${label} elapsed`);
+  assert.ok(state.plan === null || typeof state.plan.desc === 'string', `${label} plan`);
+  assert.ok(num(state.settingsU) && num(state.planU), `${label} settingsU / planU`);
+  assert.ok(state.settings && typeof state.settings === 'object', `${label} settings`);
+  for (const [name, ts] of Object.entries(state.flags)) assert.ok(num(ts), `${label} flag ${name} = ${ts}`);
+  const wiped = state.flags.wipedAt || 0;
+  if (wiped) {
+    for (const map of [state.log, state.habits, state.checks]) {
+      for (const r of map.values()) assert.ok(r.u > wiped, `${label} ${r.id} is at or before the watermark`);
+    }
   }
 }
 
@@ -427,47 +509,64 @@ describe('time: daylight saving', () => {
     }
   });
 
-  test('04:00 to 04:59 on the morning the clocks go forward belongs to that day',
-    { todo: 'BUG: dayKey subtracts four real hours, so on the spring-forward day the rollover happens at 05:00' },
-    (t) => {
-      if (!zoneWorks('America/New_York')) return t.skip('no time zone data');
-      withTZ('America/New_York', () => {
-        // README / time.js: "A day rolls over at 04:00 local time".
-        assert.equal(T.dayKey(local(2026, 3, 8, 4, 0)), '2026-03-08');
-        assert.equal(T.dayKey(local(2026, 3, 8, 4, 30)), '2026-03-08');
-        assert.equal(T.dayKey(local(2026, 3, 8, 4, 59)), '2026-03-08');
-      });
+  test('04:00 to 04:59 on the morning the clocks go forward belongs to that day', (t) => {
+    if (!zoneWorks('America/New_York')) return t.skip('no time zone data');
+    withTZ('America/New_York', () => {
+      // README / time.js: "A day rolls over at 04:00 local time".
+      assert.equal(T.dayKey(local(2026, 3, 8, 3, 59, 59, 999)), '2026-03-07');
+      assert.equal(T.dayKey(local(2026, 3, 8, 4, 0)), '2026-03-08');
+      assert.equal(T.dayKey(local(2026, 3, 8, 4, 30)), '2026-03-08');
+      assert.equal(T.dayKey(local(2026, 3, 8, 4, 59)), '2026-03-08');
+      // 02:00 to 02:59 does not exist that night; the hour either side of the gap is still the 7th.
+      assert.equal(T.dayKey(local(2026, 3, 8, 1, 59, 59, 999)), '2026-03-07');
+      assert.equal(T.dayKey(local(2026, 3, 8, 1, 59, 59, 999) + 1), '2026-03-07');
+      // So the 7th lasts 23 hours.
+      assert.equal(T.dayStartTs('2026-03-08') - T.dayStartTs('2026-03-07'), 23 * HOUR);
     });
+  });
 
-  test('03:00 to 03:59 on the morning the clocks go back still belongs to the day before',
-    { todo: 'BUG: dayKey subtracts four real hours, so on the fall-back day the rollover happens at 03:00' },
-    (t) => {
-      if (!zoneWorks('America/New_York')) return t.skip('no time zone data');
-      withTZ('America/New_York', () => {
-        assert.equal(T.dayKey(local(2026, 11, 1, 3, 0)), '2026-10-31');
-        assert.equal(T.dayKey(local(2026, 11, 1, 3, 30)), '2026-10-31');
-        assert.equal(T.dayKey(local(2026, 11, 1, 3, 59)), '2026-10-31');
-      });
+  test('03:00 to 03:59 on the morning the clocks go back still belongs to the day before', (t) => {
+    if (!zoneWorks('America/New_York')) return t.skip('no time zone data');
+    withTZ('America/New_York', () => {
+      assert.equal(T.dayKey(local(2026, 11, 1, 3, 0)), '2026-10-31');
+      assert.equal(T.dayKey(local(2026, 11, 1, 3, 30)), '2026-10-31');
+      assert.equal(T.dayKey(local(2026, 11, 1, 3, 59)), '2026-10-31');
+      assert.equal(T.dayKey(local(2026, 11, 1, 3, 59, 59, 999)), '2026-10-31');
+      assert.equal(T.dayKey(local(2026, 11, 1, 3, 59, 59, 999) + 1), '2026-11-01');
+      // 01:30 happens twice that night; both belong to the 31st.
+      assert.equal(T.dayKey(local(2026, 11, 1, 0, 30) + HOUR), '2026-10-31');
+      assert.equal(T.dayKey(local(2026, 11, 1, 0, 30) + 2 * HOUR), '2026-10-31');
+      // So the 31st lasts 25 hours.
+      assert.equal(T.dayStartTs('2026-11-01') - T.dayStartTs('2026-10-31'), 25 * HOUR);
     });
+  });
 
-  test('dayStartTs(k) is the first instant dayKey calls k, on every day of 2026 in zones with daylight saving',
-    { todo: 'BUG: dayKey(dayStartTs("2026-03-08")) is "2026-03-07" in New York; the two functions disagree twice a year' },
-    (t) => {
-      const bad = [];
-      for (const zone of ['America/New_York', 'Europe/Berlin', 'Australia/Sydney']) {
-        if (!zoneWorks(zone)) continue;
-        withTZ(zone, () => {
-          let k = '2026-01-01';
-          for (let i = 0; i < 365; i++) {
-            const start = T.dayStartTs(k);
-            if (T.dayKey(start) !== k) bad.push(`${zone}: dayKey(dayStartTs(${k})) = ${T.dayKey(start)}`);
-            if (T.dayKey(start - 1) !== T.addDays(k, -1)) bad.push(`${zone}: 1 ms before ${k} starts is ${T.dayKey(start - 1)}`);
-            k = T.addDays(k, 1);
-          }
-        });
+  test('dayStartTs(k) is the first instant dayKey calls k, on every day of 2026 in every zone', (t) => {
+    const bad = [];
+    for (const zone of Object.keys(ZONES)) {
+      if (!zoneWorks(zone)) {
+        t.diagnostic(`skipped ${zone}: no time zone data`);
+        continue;
       }
-      assert.deepEqual(bad, []);
-    });
+      withTZ(zone, () => {
+        let k = '2026-01-01';
+        for (let i = 0; i < 365; i++) {
+          const next = T.addDays(k, 1);
+          const start = T.dayStartTs(k);
+          const end = T.dayStartTs(next);
+          if (T.dayKey(start) !== k) bad.push(`${zone}: dayKey(dayStartTs(${k})) = ${T.dayKey(start)}`);
+          if (T.dayKey(start - 1) !== T.addDays(k, -1)) bad.push(`${zone}: 1 ms before ${k} starts is ${T.dayKey(start - 1)}`);
+          // Every half hour from one 04:00 to the next belongs to the day, however long the day is.
+          if (end - start < 23 * HOUR || end - start > 25 * HOUR) bad.push(`${zone}: ${k} lasts ${(end - start) / HOUR} h`);
+          for (let ts = start; ts < end; ts += 30 * MIN) {
+            if (T.dayKey(ts) !== k) bad.push(`${zone}: ${new Date(ts).toString()} is ${T.dayKey(ts)}, not ${k}`);
+          }
+          k = next;
+        }
+      });
+    }
+    assert.deepEqual(bad.slice(0, 10), []);
+  });
 });
 
 describe('time: clock, words, signedClock', () => {
@@ -527,12 +626,32 @@ describe('time: clock, words, signedClock', () => {
     }
   });
 
-  test('words rounds to the nearest minute',
-    { todo: 'BUG: words rounds to seconds and then to minutes, so 89.5 s (1.49 min) reads "2 min"' },
-    () => {
-      assert.equal(T.words(89_500), '1 min'); // 1 min 29.5 s
-      assert.equal(T.words(59 * MIN + 29_500), '59 min'); // 59 min 29.5 s is not an hour
-    });
+  test('words rounds to the nearest minute', () => {
+    assert.equal(T.words(89_500), '1 min'); // 1 min 29.5 s
+    assert.equal(T.words(89_999), '1 min');
+    assert.equal(T.words(90_000), '2 min');
+    assert.equal(T.words(59 * MIN + 29_500), '59 min'); // 59 min 29.5 s is not an hour
+    assert.equal(T.words(59 * MIN + 29_999), '59 min');
+    assert.equal(T.words(HOUR + 29_999), '1 h');
+    assert.equal(T.words(HOUR + 30_000), '1 h 1 min');
+    assert.equal(T.words(2 * HOUR - 30_001), '1 h 59 min');
+    assert.equal(T.words(2 * HOUR - 30_000), '2 h');
+  });
+
+  test('from a minute up, words is never more than half a minute from the true time', () => {
+    const minutes = (w) => {
+      const m = /^(?:(\d+) h)?(?: ?(\d+) min)?$/.exec(w);
+      assert.ok(m && (m[1] || m[2]), w);
+      return Number(m[1] || 0) * 60 + Number(m[2] || 0);
+    };
+    let last = 0;
+    for (let ms = 60_000; ms < 4 * HOUR; ms += 211) {
+      const shown = minutes(T.words(ms));
+      assert.ok(Math.abs(shown * MIN - ms) <= 30_000, `${ms} ms reads "${T.words(ms)}"`);
+      assert.ok(shown >= last, `${ms} ms reads less than a shorter time did`);
+      last = shown;
+    }
+  });
 
   test('signedClock shows the documented examples with a true minus sign', () => {
     assert.equal(T.signedClock(130_000), '+2:10');
@@ -541,15 +660,26 @@ describe('time: clock, words, signedClock', () => {
     assert.equal(T.signedClock(-HOUR - 1_000), '−1:00:01');
   });
 
-  test('a difference that displays as zero carries no minus sign',
-    { todo: 'BUG: signedClock(-1) is "−0:00"; any difference from −1 to −999 ms shows as minus zero' },
-    () => {
-      // clock() drops the part of a second, so these all display 0:00.
-      for (const ms of [-1, -500, -999]) {
-        assert.match(T.signedClock(ms), /0:00$/);
-        assert.doesNotMatch(T.signedClock(ms), /^−/, `signedClock(${ms}) = ${T.signedClock(ms)}`);
-      }
-    });
+  test('a difference that displays as zero carries no minus sign', () => {
+    // clock() drops the part of a second, so these all display 0:00.
+    for (const ms of [-1, -500, -999]) {
+      assert.match(T.signedClock(ms), /0:00$/);
+      assert.doesNotMatch(T.signedClock(ms), /^−/, `signedClock(${ms}) = ${T.signedClock(ms)}`);
+    }
+  });
+
+  test('anything under one second either way reads +0:00, and the sign starts at a full second', () => {
+    for (const ms of [-999, -500, -1, -0, 0, 1, 500, 999]) assert.equal(T.signedClock(ms), '+0:00', `signedClock(${ms})`);
+    assert.equal(T.signedClock(-1_000), '−0:01');
+    assert.equal(T.signedClock(1_000), '+0:01');
+    assert.equal(T.signedClock(-1_999), '−0:01');
+    assert.equal(T.signedClock(-59_999), '−0:59');
+    assert.equal(T.signedClock(-60_000), '−1:00');
+    // Whatever is shown after the sign is what clock() shows for the size of the difference.
+    for (let ms = -5 * MIN; ms <= 5 * MIN; ms += 137) {
+      assert.equal(T.signedClock(ms).slice(1), T.clock(Math.abs(ms)), `signedClock(${ms})`);
+    }
+  });
 });
 
 describe('time: names and relative days', () => {
@@ -699,11 +829,22 @@ describe('model: record buckets', () => {
     assert.equal(M.logBucket(s.log.get('t_1')), bucket);
   });
 
-  test('checks are bucketed by the year of the day they are for', () => {
-    assert.equal(M.checkBucket({ day: '2026-11-18' }), 'checks-2026');
-    assert.equal(M.checkBucket({ day: '2026-12-31' }), 'checks-2026');
-    assert.equal(M.checkBucket({ day: '2027-01-01' }), 'checks-2027');
+  test('checks are bucketed by the month of the day they are for', () => {
+    assert.equal(M.checkBucket({ day: '2026-11-01' }), 'checks-2026-11');
+    assert.equal(M.checkBucket({ day: '2026-11-18' }), 'checks-2026-11');
+    assert.equal(M.checkBucket({ day: '2026-11-30' }), 'checks-2026-11');
+    assert.equal(M.checkBucket({ day: '2026-12-01' }), 'checks-2026-12');
+    assert.equal(M.checkBucket({ day: '2026-12-31' }), 'checks-2026-12');
+    assert.equal(M.checkBucket({ day: '2027-01-01' }), 'checks-2027-01');
+    assert.equal(M.checkBucket({ day: '2028-02-29' }), 'checks-2028-02');
     assert.equal(M.checkId('h_gym', '2026-11-18'), 'h_gym@2026-11-18');
+    // On every day of two years it is the month of the day key, and a name mergeDoc takes for a checks document.
+    let k = '2026-01-01';
+    for (let i = 0; i < 731; i++) {
+      assert.equal(M.checkBucket({ day: k }), 'checks-' + T.monthOf(k));
+      assert.match(M.checkBucket({ day: k }), /^checks-\d{4}-(0[1-9]|1[0-2])$/);
+      k = T.addDays(k, 1);
+    }
   });
 
   test('a week with forty timers a day stays under the 256 KiB document limit', () => {
@@ -726,7 +867,9 @@ describe('model: record buckets', () => {
     assert.ok(bytes < 256 * 1024, `${bytes} bytes`);
   });
 
-  test('a year of daily use makes about 55 documents', () => {
+  test('a year of daily use makes one document a week and one a month: under 70 in all', () => {
+    // model.js still says "about 55 a year", which was the count with one
+    // checks document a year. With one a month it is 53 + 12 + 2.
     const s = M.emptyState();
     for (let d = 0; d < 365; d++) {
       const day = T.addDays('2026-01-01', d);
@@ -735,23 +878,45 @@ describe('model: record buckets', () => {
       M.setCheck(s, 'h_gym', day, 1, start);
     }
     const ids = M.docIds(s);
-    assert.ok(ids.length >= 54 && ids.length <= 57, `${ids.length} documents`);
-    assert.equal(ids.filter((id) => id.startsWith('checks-')).length, 1);
+    const months = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
+    assert.deepEqual(ids.filter((id) => id.startsWith('checks-')), months.map((m) => `checks-2026-${m}`));
+    // 1 January and 31 December 2026 are both Thursdays: 53 weeks are touched.
+    assert.equal(ids.filter((id) => id.startsWith('log-')).length, 53);
+    assert.equal(ids.length, 53 + 12 + 2);
   });
 
-  test('a year of checks for seven daily habits stays under the 256 KiB document limit',
-    { todo: 'BUG: checks-YYYY is one document a year; 7 daily habits make it about 268 KB, over the store limit model.js quotes' },
-    () => {
-      const s = M.emptyState();
-      const ids = [];
-      for (let i = 0; i < 7; i++) ids.push(M.newId('h', NOW + i));
-      for (let d = 0; d < 365; d++) {
-        const day = T.addDays('2026-01-01', d);
-        for (const h of ids) M.setCheck(s, h, day, 1, NOW + d);
-      }
-      const bytes = Buffer.byteLength(JSON.stringify(M.docBody(s, 'checks-2026')));
-      assert.ok(bytes < 256 * 1024, `${bytes} bytes for ${s.checks.size} checks`);
-    });
+  test('a year of checks for seven daily habits: every monthly document stays under the 256 KiB limit', () => {
+    const s = M.emptyState();
+    const habitIds = [];
+    for (let i = 0; i < 7; i++) habitIds.push(M.newId('h', NOW + i));
+    for (let d = 0; d < 365; d++) {
+      const day = T.addDays('2026-01-01', d);
+      for (const h of habitIds) M.setCheck(s, h, day, 1, NOW + d);
+    }
+    const docs = M.docIds(s).filter((id) => id.startsWith('checks-'));
+    assert.equal(docs.length, 12);
+    let stored = 0;
+    for (const id of docs) {
+      const body = M.docBody(s, id);
+      stored += body.items.length;
+      const bytes = Buffer.byteLength(JSON.stringify(body));
+      assert.ok(bytes < 256 * 1024, `${id}: ${bytes} bytes for ${body.items.length} checks`);
+    }
+    assert.equal(stored, 7 * 365, 'every check is in one of the twelve');
+    // The old yearly document, which went over the limit, is no longer written to.
+    assert.deepEqual(M.docBody(s, 'checks-2026').items, []);
+  });
+
+  test('a 31-day month of checks for thirty daily habits still fits in one document', () => {
+    const s = M.emptyState();
+    for (let i = 0; i < 30; i++) {
+      const h = M.newId('h', NOW + i);
+      for (let d = 1; d <= 31; d++) M.setCheck(s, h, `2026-12-${String(d).padStart(2, '0')}`, 1 + (d % 2), NOW + d);
+    }
+    assert.deepEqual(M.docIds(s).filter((id) => id.startsWith('checks-')), ['checks-2026-12']);
+    const bytes = Buffer.byteLength(JSON.stringify(M.docBody(s, 'checks-2026-12')));
+    assert.ok(bytes < 256 * 1024, `${bytes} bytes for ${s.checks.size} checks`);
+  });
 });
 
 describe('model: reads', () => {
@@ -919,16 +1084,34 @@ describe('model: mutators', () => {
     assert.deepEqual(M.habits(s).map((x) => x.id), ['h_gym']);
   });
 
-  test('setCheck writes one record per habit and day, in the year of the day', () => {
+  test('setCheck writes one record per habit and day, in the month of the day', () => {
     const s = M.emptyState();
-    assert.deepEqual(M.setCheck(s, 'h_gym', '2026-11-18', 1, NOW), ['checks-2026']);
-    assert.deepEqual(s.checks.get('h_gym@2026-11-18'), { id: 'h_gym@2026-11-18', habit: 'h_gym', day: '2026-11-18', v: 1, u: NOW });
-    // Ticking 31 December after midnight on 1 January still saves to the old year.
+    assert.deepEqual(M.setCheck(s, 'h_gym', '2026-11-18', 1, NOW), ['checks-2026-11']);
+    assert.deepEqual(s.checks.get('h_gym@2026-11-18'), { id: 'h_gym@2026-11-18', habit: 'h_gym', day: '2026-11-18', v: 1, at: NOW, u: NOW });
+    // Ticking 31 December after midnight on 1 January still saves to December.
     const jan1 = local(2027, 1, 1, 1, 0);
-    assert.deepEqual(M.setCheck(s, 'h_gym', T.dayKey(jan1), 1, jan1), ['checks-2026']);
+    assert.deepEqual(M.setCheck(s, 'h_gym', T.dayKey(jan1), 1, jan1), ['checks-2026-12']);
     assert.equal(M.checkValue(s, 'h_gym', '2026-12-31'), 1);
-    assert.deepEqual(M.setCheck(s, 'h_gym', '2027-01-01', 2, jan1 + DAY), ['checks-2027']);
+    assert.deepEqual(M.setCheck(s, 'h_gym', '2027-01-01', 2, jan1 + DAY), ['checks-2027-01']);
     assert.equal(s.checks.size, 3);
+    // Setting the same box again rewrites its one record.
+    assert.deepEqual(M.setCheck(s, 'h_gym', '2026-11-18', 2, NOW + 1), ['checks-2026-11']);
+    assert.equal(s.checks.size, 3);
+  });
+
+  test('a check records when its box was ticked, apart from the day it is for and its change time', () => {
+    const s = M.emptyState();
+    // Ticked now, for a day last week: `at` is now.
+    M.setCheck(s, 'h_gym', '2026-11-11', 1, NOW);
+    assert.equal(s.checks.get('h_gym@2026-11-11').at, NOW);
+    // `at` is kept as given (a restored backup passes the original time).
+    M.setCheck(s, 'h_gym', '2026-11-12', 1, NOW, NOW - 6 * DAY);
+    assert.deepEqual(s.checks.get('h_gym@2026-11-12'), { id: 'h_gym@2026-11-12', habit: 'h_gym', day: '2026-11-12', v: 1, at: NOW - 6 * DAY, u: NOW });
+    // Changing the value later moves `at` to that moment.
+    M.setCheck(s, 'h_gym', '2026-11-11', 2, NOW + HOUR);
+    assert.deepEqual(s.checks.get('h_gym@2026-11-11'), { id: 'h_gym@2026-11-11', habit: 'h_gym', day: '2026-11-11', v: 2, at: NOW + HOUR, u: NOW + HOUR });
+    // It is stored, so it travels with the document.
+    assert.deepEqual(json(M.docBody(s, 'checks-2026-11')).items.map((c) => c.at).sort(), [NOW - 6 * DAY, NOW + HOUR].sort());
   });
 
   test('clearing a check keeps a record so the clear can reach other devices', () => {
@@ -936,7 +1119,7 @@ describe('model: mutators', () => {
     M.setCheck(s, 'h_gym', TODAY, 1, NOW);
     M.setCheck(s, 'h_gym', TODAY, 0, NOW + 1);
     assert.equal(M.checkValue(s, 'h_gym', TODAY), 0);
-    assert.deepEqual(s.checks.get('h_gym@' + TODAY), { id: 'h_gym@' + TODAY, habit: 'h_gym', day: TODAY, v: 0, u: NOW + 1 });
+    assert.deepEqual(s.checks.get('h_gym@' + TODAY), { id: 'h_gym@' + TODAY, habit: 'h_gym', day: TODAY, v: 0, at: NOW + 1, u: NOW + 1 });
     assert.equal(s.checks.size, 1);
   });
 
@@ -1023,6 +1206,267 @@ describe('model: mutators', () => {
     assert.equal(M.focusElapsed({ id: 'f', start: NOW - 42 * MIN }, NOW), 42 * MIN);
     assert.equal(M.focusElapsed({ id: 'f', start: NOW + MIN }, NOW), 0);
   });
+
+  test('taskElapsed and focusElapsed give 0, never NaN, for a timer they cannot read', () => {
+    const unreadable = [
+      'garbage', 7, true, [], {}, { id: 't' }, { id: 't', start: 'now' }, { id: 't', start: NaN }, { id: 't', start: {} },
+      { id: 't', start: NOW, pausedMs: 'long' }, { id: 't', start: NOW, pausedAt: 'then' },
+    ];
+    for (const timer of unreadable) {
+      assert.equal(M.taskElapsed(timer, NOW + MIN), 0, `taskElapsed(${JSON.stringify(timer)})`);
+    }
+    for (const timer of unreadable.slice(0, 9)) {
+      assert.equal(M.focusElapsed(timer, NOW + MIN), 0, `focusElapsed(${JSON.stringify(timer)})`);
+    }
+    for (const nothing of [null, undefined, 0, '', false]) {
+      assert.equal(M.taskElapsed(nothing, NOW), 0);
+      assert.equal(M.focusElapsed(nothing, NOW), 0);
+    }
+    // A timer that can be read still counts.
+    assert.equal(M.taskElapsed({ id: 't', start: NOW }, NOW + MIN), MIN);
+    assert.equal(M.focusElapsed({ id: 'f', start: NOW }, NOW + MIN), MIN);
+  });
+});
+
+// model.js: "A change always gets a `u` later than the copy it replaces,
+// even if this device's clock is behind the one that wrote that copy."
+describe('model: change times', () => {
+  const FAST = 90_000; // how far ahead of the true time the other device's clock is
+
+  /** One of everything, all stamped by a device whose clock is 90 s fast. */
+  function fromFastDevice() {
+    const s = M.emptyState();
+    const t = NOW + FAST;
+    M.putRec(s, task('t_1', NOW - HOUR), t);
+    M.putRec(s, focus('f_1', NOW - 2 * HOUR), t);
+    M.putHabit(s, habit('h_gym'), t);
+    M.putHabit(s, habit('h_class', { name: 'Stats lecture', order: 1 }), t);
+    M.setCheck(s, 'h_gym', TODAY, 1, t);
+    M.setSettings(s, { sound: false }, t);
+    M.setPlan(s, { desc: 'History essay draft' }, t);
+    M.setActive(s, 'task', { id: 't_run', desc: 'Chem lab report', start: t }, t);
+    M.setActive(s, 'focus', { id: 'f_run', start: t }, t);
+    M.stampFlag(s, 'dip:on', t);
+    return s;
+  }
+
+  test('with nothing newer in the way, the change time is the time given', () => {
+    const s = fromFastDevice();
+    const later = NOW + FAST + HOUR;
+    M.putRec(s, task('t_1', NOW - HOUR, { desc: 'Renamed' }), later);
+    M.removeRec(s, 'f_1', later);
+    M.putHabit(s, habit('h_gym', { name: 'Pool' }), later);
+    M.removeHabit(s, 'h_class', later);
+    M.setCheck(s, 'h_gym', TODAY, 2, later);
+    M.setSettings(s, { motion: false }, later);
+    M.setPlan(s, null, later);
+    M.setActive(s, 'task', null, later);
+    M.stampFlag(s, 'dip:on', later);
+    M.putRec(s, task('t_new', NOW), later);
+    const stamps = {
+      t_1: s.log.get('t_1').u, f_1: s.log.get('f_1').u, t_new: s.log.get('t_new').u, h_gym: s.habits.get('h_gym').u, h_class: s.habits.get('h_class').u,
+      check: s.checks.get('h_gym@' + TODAY).u, settings: s.settingsU, plan: s.planU, task: s.active.taskU, flag: s.flags['dip:on'],
+    };
+    for (const [what, u] of Object.entries(stamps)) assert.equal(u, later, what);
+    assert.equal(s.active.focusU, NOW + FAST, 'the slot that was not touched keeps its time');
+  });
+
+  test('on a clock that is behind, every mutator stamps just after the copy it replaces', () => {
+    const s = fromFastDevice();
+    const prev = NOW + FAST;
+    // This device's clock says NOW, 90 s before those stamps.
+    M.putRec(s, task('t_1', NOW - HOUR, { desc: 'Renamed' }), NOW);
+    assert.deepEqual(s.log.get('t_1'), { ...task('t_1', NOW - HOUR, { desc: 'Renamed' }), u: prev + 1 });
+    M.removeRec(s, 'f_1', NOW);
+    assert.deepEqual(s.log.get('f_1'), { id: 'f_1', kind: 'focus', start: NOW - 2 * HOUR, u: prev + 1, del: 1 });
+    M.putHabit(s, habit('h_gym', { name: 'Pool' }), NOW);
+    assert.deepEqual(s.habits.get('h_gym'), { ...habit('h_gym', { name: 'Pool' }), u: prev + 1 });
+    M.removeHabit(s, 'h_class', NOW);
+    assert.deepEqual(s.habits.get('h_class'), { id: 'h_class', u: prev + 1, del: 1 });
+    // The box was ticked at NOW by this clock; only the change time is pushed on.
+    M.setCheck(s, 'h_gym', TODAY, 2, NOW);
+    assert.deepEqual(s.checks.get('h_gym@' + TODAY), { id: 'h_gym@' + TODAY, habit: 'h_gym', day: TODAY, v: 2, at: NOW, u: prev + 1 });
+    M.setSettings(s, { motion: false }, NOW);
+    assert.equal(s.settingsU, prev + 1);
+    M.setPlan(s, null, NOW);
+    assert.equal(s.planU, prev + 1);
+    M.setActive(s, 'task', null, NOW);
+    assert.deepEqual(s.active, { task: null, taskU: prev + 1, focus: { id: 'f_run', start: prev }, focusU: prev });
+    M.stampFlag(s, 'dip:on', NOW);
+    assert.equal(s.flags['dip:on'], prev + 1);
+    // A second change on the slow clock goes one further again.
+    M.putRec(s, task('t_1', NOW - HOUR, { desc: 'Renamed twice' }), NOW + 1000);
+    assert.equal(s.log.get('t_1').u, prev + 2);
+    // Something with no earlier copy is stamped with this clock.
+    M.putRec(s, task('t_new', NOW), NOW);
+    assert.equal(s.log.get('t_new').u, NOW);
+    M.setCheck(s, 'h_gym', '2026-11-17', 1, NOW);
+    assert.equal(s.checks.get('h_gym@2026-11-17').u, NOW);
+  });
+
+  test('changes made in the same millisecond get rising change times', () => {
+    const s = M.emptyState();
+    const rec = task('t_1', NOW - HOUR);
+    M.putRec(s, rec, NOW);
+    M.putRec(s, { ...rec, desc: 'Renamed' }, NOW);
+    assert.equal(s.log.get('t_1').u, NOW + 1);
+    M.removeRec(s, 't_1', NOW);
+    assert.equal(s.log.get('t_1').u, NOW + 2);
+    M.putRec(s, rec, NOW); // undo of the delete
+    assert.equal(s.log.get('t_1').u, NOW + 3);
+    assert.equal(s.log.get('t_1').del, undefined);
+    M.putHabit(s, habit('h_1'), NOW);
+    M.putHabit(s, habit('h_1', { archived: true }), NOW);
+    M.removeHabit(s, 'h_1', NOW);
+    assert.equal(s.habits.get('h_1').u, NOW + 2);
+    M.setCheck(s, 'h_1', TODAY, 1, NOW);
+    M.setCheck(s, 'h_1', TODAY, 0, NOW);
+    M.setCheck(s, 'h_1', TODAY, 1, NOW);
+    assert.deepEqual(s.checks.get('h_1@' + TODAY), { id: 'h_1@' + TODAY, habit: 'h_1', day: TODAY, v: 1, at: NOW, u: NOW + 2 });
+    M.setSettings(s, { sound: false }, NOW);
+    M.setSettings(s, { sound: true }, NOW);
+    assert.equal(s.settingsU, NOW + 1);
+    M.setPlan(s, { desc: 'a' }, NOW);
+    M.setPlan(s, { desc: 'b' }, NOW);
+    assert.equal(s.planU, NOW + 1);
+    M.setActive(s, 'focus', { id: 'f', start: NOW }, NOW);
+    M.setActive(s, 'focus', null, NOW);
+    assert.equal(s.active.focusU, NOW + 1);
+    assert.equal(s.active.taskU, 0);
+    M.stampFlag(s, 'dip:on', NOW);
+    M.stampFlag(s, 'dip:on', NOW);
+    assert.equal(s.flags['dip:on'], NOW + 1);
+  });
+
+  test('a clock that is set back does not make new changes look older than the old ones', () => {
+    const s = M.emptyState();
+    M.putRec(s, task('t_1', NOW - HOUR), NOW);
+    M.setActive(s, 'task', { id: 't_run', start: NOW }, NOW);
+    // The clock is corrected by a day, backwards.
+    M.putRec(s, task('t_1', NOW - HOUR, { desc: 'Renamed' }), NOW - DAY);
+    M.setActive(s, 'task', null, NOW - DAY);
+    assert.equal(s.log.get('t_1').u, NOW + 1);
+    assert.equal(s.active.taskU, NOW + 1);
+    // The copy saved before the correction cannot undo either change.
+    const before = M.emptyState();
+    M.putRec(before, task('t_1', NOW - HOUR), NOW);
+    M.setActive(before, 'task', { id: 't_run', start: NOW }, NOW);
+    assert.deepEqual(pull(s, before), { changed: false, ahead: true });
+    assert.equal(s.log.get('t_1').desc, 'Renamed');
+    assert.equal(s.active.task, null);
+  });
+
+  test('a change made here is not undone by the very copy it replaced', () => {
+    const start = NOW - 3 * DAY;
+    const bucket = M.logBucket({ start });
+    const tomb = { id: 't_demo_000', kind: 'task', start, u: NOW, del: 1 };
+    const s = M.emptyState();
+    M.mergeDoc(s, bucket, { items: [json(tomb)] }); // deleted an hour ago, as the store knows
+    // Put the record back with a stamp from the past, as demo.js addDemo does (u = rec.end).
+    M.putRec(s, task('t_demo_000', start), start + 30 * MIN);
+    assert.equal(M.tasks(s).length, 1);
+    assert.equal(s.log.get('t_demo_000').u, NOW + 1);
+    // The store still holds the tombstone and delivers it again.
+    const res = M.mergeDoc(s, bucket, { items: [json(tomb)] });
+    assert.equal(M.tasks(s).length, 1, 'the record that was just put back is still there');
+    assert.deepEqual(res, { changed: false, ahead: true }, 'and it is sent to the store');
+  });
+
+  test('an edit, a delete and a cleared box made on the slower clock outlive the copies they replaced', () => {
+    const store = {};
+    const phone = fromFastDevice();
+    const laptop = M.emptyState();
+    assert.notEqual(settle([phone, laptop], store), -1);
+    // Thirty real seconds later, on the laptop, whose clock is right:
+    const t = NOW + 30_000;
+    M.putRec(laptop, task('t_1', NOW - HOUR, { desc: 'Renamed on the laptop' }), t);
+    M.removeRec(laptop, 'f_1', t);
+    M.putHabit(laptop, habit('h_gym', { name: 'Pool' }), t);
+    M.removeHabit(laptop, 'h_class', t);
+    M.setCheck(laptop, 'h_gym', TODAY, 0, t);
+    M.setSettings(laptop, { sound: true, motion: false }, t);
+    M.setPlan(laptop, { desc: 'Lab report' }, t);
+    M.setActive(laptop, 'focus', null, t);
+    const mine = snapshot(laptop);
+    // The store still holds the phone's copies and delivers them again.
+    const r = syncWithStore(laptop, store);
+    assert.equal(r.changed, false, 'nothing here is replaced by the older copy');
+    assert.deepEqual(snapshot(laptop), mine);
+    assert.deepEqual([...r.wrote].sort(), ['active', 'checks-2026-11', M.logBucket({ start: NOW - HOUR }), 'meta'].sort());
+    // And the phone takes every one of the changes.
+    assert.notEqual(settle([phone, laptop], store), -1);
+    assert.deepEqual(snapshot(phone), mine);
+    assert.equal(phone.log.get('t_1').desc, 'Renamed on the laptop');
+    assert.deepEqual(M.focusRuns(phone), []);
+    assert.deepEqual(M.habits(phone).map((h) => h.name), ['Pool']);
+    assert.equal(M.checkValue(phone, 'h_gym', TODAY), 0);
+    assert.deepEqual(phone.settings, { sound: true, haptics: true, motion: false });
+    assert.deepEqual(phone.plan, { desc: 'Lab report' });
+    assert.equal(phone.active.focus, null);
+    assert.equal(phone.active.task.id, 't_run', 'the timer nobody touched is still running');
+  });
+
+  test('a timer stopped here stays stopped even if the device that started it has a fast clock', () => {
+    const store = {};
+    const phone = M.emptyState();
+    const laptop = M.emptyState();
+    M.setActive(phone, 'task', { id: 't_1', desc: 'Essay', start: NOW + FAST }, NOW + FAST);
+    syncWithStore(phone, store);
+    syncWithStore(laptop, store);
+    assert.equal(laptop.active.task.id, 't_1');
+    // 30 real seconds later the laptop finishes the task.
+    M.putRec(laptop, task('t_1', NOW), NOW + 30_000);
+    M.setActive(laptop, 'task', null, NOW + 30_000);
+    assert.equal(laptop.active.taskU, NOW + FAST + 1);
+    syncWithStore(laptop, store);
+    assert.equal(laptop.active.task, null);
+    // The phone, which started it, sees it stopped and the finished task saved.
+    syncWithStore(phone, store);
+    assert.equal(phone.active.task, null);
+    assert.deepEqual(M.tasks(phone).map((r) => r.id), ['t_1']);
+    assert.notEqual(settle([phone, laptop], store), -1);
+    assert.equal(laptop.active.task, null);
+    assert.equal(store.active.task, null);
+  });
+
+  test('a timer started here replaces one from a device with a fast clock', () => {
+    const store = {};
+    const phone = M.emptyState();
+    const laptop = M.emptyState();
+    M.setActive(phone, 'focus', { id: 'f_phone', start: NOW + FAST }, NOW + FAST);
+    settle([phone, laptop], store);
+    M.setActive(laptop, 'focus', null, NOW + 10_000);
+    M.setActive(laptop, 'focus', { id: 'f_laptop', start: NOW + 20_000 }, NOW + 20_000);
+    assert.equal(laptop.active.focusU, NOW + FAST + 2);
+    assert.notEqual(settle([phone, laptop], store), -1);
+    assert.equal(phone.active.focus.id, 'f_laptop');
+    assert.equal(laptop.active.focus.id, 'f_laptop');
+  });
+
+  test('randomised: whatever the clocks say, a change made after syncing is still there after the next sync', () => {
+    for (let seed = 1; seed <= 120; seed++) {
+      const rand = rng(seed * 104729);
+      let tick = NOW;
+      const offsets = [0, -3 * MIN, 7 * MIN]; // one clock right, one slow, one fast
+      const devices = [M.emptyState(), M.emptyState(), M.emptyState()];
+      const store = {};
+      for (let step = 0; step < 20; step++) {
+        const i = Math.floor(rand() * 3);
+        const label = `seed ${seed}, step ${step}, device ${i}`;
+        syncWithStore(devices[i], store);
+        randomEdits(devices[i], rand, () => (tick += 1 + Math.floor(rand() * 5)) + offsets[i], `d${i}s${step}`, { max: 3 });
+        const mine = snapshot(devices[i]);
+        // Nobody else has written since this device read the store, so the store can only hold older copies.
+        assert.equal(syncWithStore(devices[i], store).changed, false, `${label}: the store undid a change`);
+        assert.deepEqual(snapshot(devices[i]), mine, label);
+        assert.deepEqual(syncWithStore(devices[i], store), { changed: false, wrote: [] }, `${label}: not quiet after saving`);
+        assertSound(devices[i], label);
+      }
+      assert.notEqual(settle(devices, store), -1, `seed ${seed}: never went quiet`);
+      assert.deepEqual(snapshot(devices[1]), snapshot(devices[0]), `seed ${seed}`);
+      assert.deepEqual(snapshot(devices[2]), snapshot(devices[0]), `seed ${seed}`);
+    }
+  });
 });
 
 describe('model: documents', () => {
@@ -1033,7 +1477,7 @@ describe('model: documents', () => {
     assert.deepEqual(ids, [...ids].sort());
     assert.equal(new Set(ids).size, ids.length);
     assert.ok(ids.includes('meta') && ids.includes('active'));
-    assert.ok(ids.includes('checks-2025') && ids.includes('checks-2026'));
+    assert.deepEqual(ids.filter((id) => id.startsWith('checks-')), ['checks-2025-12', 'checks-2026-11']);
     const expectedLog = new Set([...s.log.values()].map((r) => M.logBucket(r)));
     assert.deepEqual(ids.filter((id) => id.startsWith('log-')), [...expectedLog].sort());
   });
@@ -1049,8 +1493,14 @@ describe('model: documents', () => {
     const active = M.docBody(s, 'active');
     assert.deepEqual(Object.keys(active).sort(), ['focus', 'focusU', 'task', 'taskU', 'v']);
     assert.equal(active.task.id, 't_run');
-    assert.deepEqual(M.docBody(s, 'checks-2025').items.map((c) => c.id), ['h_gym@2025-12-31']);
-    assert.equal(M.docBody(s, 'checks-2026').items.length, 4, 'cleared checks are stored too');
+    assert.deepEqual(M.docBody(s, 'checks-2025-12').items.map((c) => c.id), ['h_gym@2025-12-31']);
+    const november = M.docBody(s, 'checks-2026-11');
+    assert.deepEqual(Object.keys(november).sort(), ['items', 'v']);
+    assert.equal(november.items.length, 4, 'cleared checks are stored too');
+    for (const c of november.items) assert.deepEqual(Object.keys(c).sort(), ['at', 'day', 'habit', 'id', 'u', 'v']);
+    // Nothing is filed under the old yearly names any more.
+    assert.deepEqual(M.docBody(s, 'checks-2025').items, []);
+    assert.deepEqual(M.docBody(s, 'checks-2026').items, []);
     assert.equal(M.docBody(s, 'something-else'), null);
   });
 
@@ -1068,6 +1518,7 @@ describe('model: documents', () => {
   test('a document for a bucket with nothing in it is an empty list, not null', () => {
     const s = M.emptyState();
     assert.deepEqual(M.docBody(s, 'log-w1'), { v: M.SCHEMA, items: [] });
+    assert.deepEqual(M.docBody(s, 'checks-1999-01'), { v: M.SCHEMA, items: [] });
     assert.deepEqual(M.docBody(s, 'checks-1999'), { v: M.SCHEMA, items: [] });
   });
 });
@@ -1160,7 +1611,7 @@ describe('model: mergeDoc', () => {
     assert.deepEqual(M.tasks(s).map((r) => r.id).sort(), ['t_mine', 't_theirs']);
     // A document for another week is not "behind" because of records that are not its own.
     assert.deepEqual(M.mergeDoc(s, otherBucket, { items: [] }), { changed: false, ahead: false });
-    assert.deepEqual(M.mergeDoc(s, 'checks-2026', { items: [] }), { changed: false, ahead: false });
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026-11', { items: [] }), { changed: false, ahead: false });
   });
 
   test('log: a tombstone newer than the live copy deletes it', () => {
@@ -1207,7 +1658,7 @@ describe('model: mergeDoc', () => {
 
   test('a missing document: ahead exactly when this state has content for it', () => {
     const empty = M.emptyState();
-    for (const id of ['meta', 'active', 'log-w2968', 'checks-2026', 'unknown']) {
+    for (const id of ['meta', 'active', 'log-w2968', 'checks-2026-11', 'checks-2026', 'unknown']) {
       for (const body of [null, undefined]) {
         assert.deepEqual(M.mergeDoc(empty, id, body), { changed: false, ahead: false }, id);
       }
@@ -1218,7 +1669,10 @@ describe('model: mergeDoc', () => {
       assert.deepEqual(M.mergeDoc(s, id, null), { changed: false, ahead: true }, id);
     }
     assert.deepEqual(M.mergeDoc(s, 'log-w1', null), { changed: false, ahead: false });
-    assert.deepEqual(M.mergeDoc(s, 'checks-1999', null), { changed: false, ahead: false });
+    assert.deepEqual(M.mergeDoc(s, 'checks-1999-01', null), { changed: false, ahead: false });
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026-10', null), { changed: false, ahead: false }, 'a month with no checks');
+    // Nothing here belongs in a yearly checks document, so a missing one is not something to write.
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026', null), { changed: false, ahead: false });
   });
 
   test('missing document, meta: each kind of content on its own makes the state ahead', () => {
@@ -1332,12 +1786,64 @@ describe('model: mergeDoc', () => {
         { id: 'h_gym@2026-11-18', habit: 'h_gym', day: '2026-11-18', v: 2, u: NOW },
       ],
     };
-    assert.deepEqual(M.mergeDoc(s, 'checks-2026', body), { changed: true, ahead: true });
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026-11', body), { changed: true, ahead: true });
     assert.equal(M.checkValue(s, 'h_gym', '2026-11-16'), 0);
     assert.equal(M.checkValue(s, 'h_gym', '2026-11-17'), 1);
     assert.equal(M.checkValue(s, 'h_gym', '2026-11-18'), 2);
-    // Another year's document is not behind because of these.
-    assert.deepEqual(M.mergeDoc(s, 'checks-2027', { items: [] }), { changed: false, ahead: false });
+    // Another month's document is not behind because of these.
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026-12', { items: [] }), { changed: false, ahead: false });
+    assert.deepEqual(M.mergeDoc(s, 'checks-2027-11', { items: [] }), { changed: false, ahead: false });
+    // This month's is, if it lacks them.
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026-11', { items: [] }), { changed: false, ahead: true });
+  });
+
+  test('checks: an old yearly document is still read, and its records are filed by month', () => {
+    const nov = { id: 'h_gym@2026-11-17', habit: 'h_gym', day: '2026-11-17', v: 1, u: NOW - DAY };
+    const jan = { id: 'h_gym@2026-01-05', habit: 'h_gym', day: '2026-01-05', v: 2, u: NOW - 300 * DAY };
+    const cleared = { id: 'h_gym@2026-01-06', habit: 'h_gym', day: '2026-01-06', v: 0, u: NOW - 299 * DAY };
+    const s = M.emptyState();
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026', { v: 1, items: [nov, jan, cleared] }), { changed: true, ahead: false });
+    assert.equal(M.checkValue(s, 'h_gym', '2026-11-17'), 1);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-01-05'), 2);
+    assert.deepEqual(s.checks.get('h_gym@2026-01-06'), cleared, 'a record written before `at` existed is kept as it is');
+    assert.deepEqual(M.docIds(s), ['active', 'checks-2026-01', 'checks-2026-11', 'meta']);
+    // The same document again brings nothing, and is not something to rewrite.
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026', { v: 1, items: [nov, jan, cleared] }), { changed: false, ahead: false });
+    // The monthly documents do not exist in the store yet, so they are to be written.
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026-11', null), { changed: false, ahead: true });
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026-01', null), { changed: false, ahead: true });
+    // Once a box in it has been changed here, the yearly copy is stale and is rewritten (as an empty list).
+    M.setCheck(s, 'h_gym', '2026-11-17', 0, NOW);
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026', { v: 1, items: [nov, jan, cleared] }), { changed: false, ahead: true });
+    assert.equal(M.checkValue(s, 'h_gym', '2026-11-17'), 0);
+    assert.deepEqual(M.docBody(s, 'checks-2026').items, []);
+  });
+
+  test('a store still in the old layout (monthly log documents, yearly check documents) is taken over by two devices', () => {
+    const rec = { ...task('t_1', NOW - DAY), u: NOW - DAY + HOUR };
+    const nov = { id: 'h_gym@2026-11-17', habit: 'h_gym', day: '2026-11-17', v: 1, u: NOW - DAY };
+    const jan = { id: 'h_gym@2026-01-05', habit: 'h_gym', day: '2026-01-05', v: 2, u: NOW - 300 * DAY };
+    const store = { 'log-2026-11': { v: 1, items: [rec] }, 'checks-2026': { v: 1, items: [nov, jan] } };
+    const a = M.emptyState();
+    const b = M.emptyState();
+    assert.notEqual(settle([a, b], store), -1);
+    assert.deepEqual(snapshot(a), snapshot(b));
+    assert.deepEqual(M.tasks(b).map((r) => r.id), ['t_1']);
+    assert.equal(M.checkValue(b, 'h_gym', '2026-01-05'), 2);
+    // The data now also lives under the present names.
+    for (const id of [M.logBucket(rec), 'checks-2026-01', 'checks-2026-11']) assert.equal(store[id].items.length, 1, id);
+    // A delete and a cleared box made now are not undone by the copies in the old documents.
+    M.removeRec(a, 't_1', NOW);
+    M.setCheck(a, 'h_gym', '2026-11-17', 0, NOW);
+    assert.notEqual(settle([a, b], store), -1);
+    assert.deepEqual(M.tasks(b), []);
+    assert.equal(M.checkValue(b, 'h_gym', '2026-11-17'), 0);
+    const fresh = M.emptyState();
+    syncWithStore(fresh, store);
+    assert.deepEqual(snapshot(fresh), snapshot(a));
+    assert.deepEqual(M.tasks(fresh), []);
+    assert.equal(M.checkValue(fresh, 'h_gym', '2026-11-17'), 0);
+    assert.equal(M.checkValue(fresh, 'h_gym', '2026-01-05'), 2);
   });
 
   test('a document id the model does not know is ignored', () => {
@@ -1362,54 +1868,87 @@ describe('model: mergeDoc', () => {
     assert.deepEqual(holders, [M.logBucket({ start: monday + HOUR })]);
   });
 
-  test('two copies of one record with the same change time but different contents are reconciled',
-    { todo: 'BUG: on equal u mergeDoc reports neither changed nor ahead, so both sides keep their own copy for good' },
-    () => {
-      const start = NOW - HOUR;
-      const a = M.emptyState();
-      const b = M.emptyState();
-      M.putRec(a, task('t_1', start, { desc: 'written on the phone' }), NOW);
-      M.putRec(b, task('t_1', start, { desc: 'written on the laptop' }), NOW);
-      const first = pull(a, b);
-      const second = pull(b, a);
-      assert.ok(first.changed || first.ahead || second.changed || second.ahead, 'somebody notices the difference');
-      assert.equal(a.log.get('t_1').desc, b.log.get('t_1').desc);
-    });
+  test('two copies of one record with the same change time but different contents are reconciled', () => {
+    const start = NOW - HOUR;
+    const a = M.emptyState();
+    const b = M.emptyState();
+    M.putRec(a, task('t_1', start, { desc: 'written on the phone' }), NOW);
+    M.putRec(b, task('t_1', start, { desc: 'written on the laptop' }), NOW);
+    const first = pull(a, b);
+    const second = pull(b, a);
+    assert.ok(first.changed || first.ahead || second.changed || second.ahead, 'somebody notices the difference');
+    assert.equal(a.log.get('t_1').desc, b.log.get('t_1').desc);
+    assert.deepEqual(snapshot(a), snapshot(b));
+    // And then it is settled.
+    assert.deepEqual(pull(a, b), { changed: false, ahead: false });
+    assert.deepEqual(pull(b, a), { changed: false, ahead: false });
+  });
 
-  test('a change made here is not undone by the very copy it replaced',
-    { todo: 'BUG: mutators stamp u = now even when the copy being replaced is newer, so the store copy wins the next merge (hits "Load example data" after removing it, and devices whose clocks differ)' },
-    () => {
-      const start = NOW - 3 * DAY;
-      const bucket = M.logBucket({ start });
-      const tomb = { id: 't_demo_000', kind: 'task', start, u: NOW, del: 1 };
+  test('equal change times: one side gives way and the other is told to send its copy', () => {
+    const start = NOW - HOUR;
+    const bucket = bucketOf(start);
+    const target = { ms: 31 * MIN, basis: 'ghost', ghostId: 't_0', eased: false };
+    const x = { ...task('t_1', start, { desc: 'one wording', target }), u: NOW };
+    const y = { ...task('t_1', start, { desc: 'another wording', target }), u: NOW };
+    const holdsX = M.emptyState();
+    holdsX.log.set('t_1', json(x));
+    const holdsY = M.emptyState();
+    holdsY.log.set('t_1', json(y));
+    const rx = M.mergeDoc(holdsX, bucket, { items: [json(y)] });
+    const ry = M.mergeDoc(holdsY, bucket, { items: [json(x)] });
+    assert.deepEqual([rx, ry].map((r) => `changed ${r.changed}, ahead ${r.ahead}`).sort(), ['changed false, ahead true', 'changed true, ahead false']);
+    assert.deepEqual(holdsX.log.get('t_1'), holdsY.log.get('t_1'));
+    const winner = json(holdsX.log.get('t_1'));
+    const loser = winner.desc === x.desc ? y : x;
+    // A store may hand the fields back in another order, at any depth. That changes nothing.
+    const reversed = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).reverse().map(([k, val]) => [k, reversed(val)])) : v);
+    assert.notEqual(JSON.stringify(reversed(winner)), JSON.stringify(winner));
+    const rev = holdsX.rev;
+    assert.deepEqual(M.mergeDoc(holdsX, bucket, { items: [reversed(winner)] }), { changed: false, ahead: false });
+    assert.deepEqual(M.mergeDoc(holdsX, bucket, { items: [reversed(loser)] }), { changed: false, ahead: true });
+    assert.equal(holdsX.rev, rev);
+    const other = M.emptyState();
+    other.log.set('t_1', json(loser));
+    assert.deepEqual(M.mergeDoc(other, bucket, { items: [reversed(winner)] }), { changed: true, ahead: false });
+    assert.deepEqual(json(other.log.get('t_1')), winner);
+  });
+
+  test('equal change times: both devices keep the same version whichever merges first', () => {
+    const start = NOW - HOUR;
+    const make = (who) => {
       const s = M.emptyState();
-      M.mergeDoc(s, bucket, { items: [json(tomb)] }); // deleted an hour ago, as the store knows
-      // Put the record back with a stamp from the past, as demo.js addDemo does (u = rec.end).
-      M.putRec(s, task('t_demo_000', start), start + 30 * MIN);
-      assert.equal(M.tasks(s).length, 1);
-      // The store still holds the tombstone and delivers it again.
-      const res = M.mergeDoc(s, bucket, { items: [json(tomb)] });
-      assert.equal(M.tasks(s).length, 1, 'the record that was just put back is still there');
-      assert.equal(res.ahead, true, 'and it is sent to the store');
-    });
-
-  test('a timer stopped here stays stopped even if the device that started it has a fast clock',
-    { todo: 'BUG: setActive stamps the stop with this device\'s clock; if the starter\'s clock was ahead, the next merge starts the timer again' },
-    () => {
-      const skew = 90_000; // the phone's clock is 90 s fast
-      const store = {};
-      const phone = M.emptyState();
-      const laptop = M.emptyState();
-      M.setActive(phone, 'task', { id: 't_1', desc: 'Essay', start: NOW + skew }, NOW + skew);
-      syncWithStore(phone, store);
-      syncWithStore(laptop, store);
-      assert.equal(laptop.active.task.id, 't_1');
-      // 30 real seconds later the laptop finishes the task.
-      M.putRec(laptop, task('t_1', NOW), NOW + 30_000);
-      M.setActive(laptop, 'task', null, NOW + 30_000);
-      syncWithStore(laptop, store);
-      assert.equal(laptop.active.task, null);
-    });
+      M.putRec(s, task('t_words', start, { desc: `written on the ${who}` }), NOW);
+      M.putRec(s, who === 'phone' ? task('t_kind', start) : focus('t_kind', start), NOW);
+      M.putRec(s, task('t_steps', start, { steps: [{ name: 'Weigh', ms: who === 'phone' ? 60_000 : 61_000, skip: false, note: '' }] }), NOW);
+      // The phone deleted this one in the same millisecond the laptop edited it.
+      M.putRec(s, task('t_gone', start, { desc: who }), NOW - 1);
+      if (who === 'phone') M.removeRec(s, 't_gone', NOW);
+      else M.putRec(s, task('t_gone', start, { desc: 'edited' }), NOW);
+      M.putHabit(s, habit('h_1', { name: `Gym (${who})` }), NOW);
+      M.putHabit(s, habit('h_2', { days: who === 'phone' ? [true] : [false] }), NOW);
+      M.setCheck(s, 'h_1', TODAY, who === 'phone' ? 1 : 2, NOW);
+      M.setCheck(s, 'h_2', TODAY, who === 'phone' ? 0 : 1, NOW);
+      return s;
+    };
+    const [a1, b1] = [make('phone'), make('laptop')];
+    pull(a1, b1);
+    pull(b1, a1);
+    const [a2, b2] = [make('phone'), make('laptop')];
+    pull(b2, a2);
+    pull(a2, b2);
+    assert.deepEqual(snapshot(a1), snapshot(b1));
+    assert.deepEqual(snapshot(a2), snapshot(b2));
+    assert.deepEqual(snapshot(a1), snapshot(a2));
+    assert.deepEqual(pull(a1, b1), { changed: false, ahead: false });
+    assert.deepEqual(pull(b1, a1), { changed: false, ahead: false });
+    // Through a store, with a third device that starts empty.
+    const [a3, b3, c3] = [make('phone'), make('laptop'), M.emptyState()];
+    const store = {};
+    assert.notEqual(settle([b3, c3, a3], store), -1);
+    assert.deepEqual(snapshot(a3), snapshot(a1));
+    assert.deepEqual(snapshot(b3), snapshot(a1));
+    assert.deepEqual(snapshot(c3), snapshot(a1));
+  });
 });
 
 describe('model: two devices', () => {
@@ -1498,13 +2037,15 @@ describe('model: two devices', () => {
     pull(b, a);
     assert.ok(!M.tasks(b).some((r) => r.id === 't_1'));
     // An old copy of b's data (another tab, an old cache) does not bring it back.
-    M.importAll(a, json(staleCopyOfB));
-    M.importAll(b, json(staleCopyOfB));
+    assert.notEqual(M.loadAll(a, json(staleCopyOfB)), null);
+    assert.notEqual(M.loadAll(b, json(staleCopyOfB)), null);
     assert.ok(!M.tasks(a).some((r) => r.id === 't_1'));
     assert.ok(!M.tasks(b).some((r) => r.id === 't_1'));
+    assert.equal(a.log.get('t_1').del, 1);
+    assert.equal(b.log.get('t_1').del, 1);
   });
 
-  test('randomised: three copies merged in any order give the same result, and merging again changes nothing', () => {
+  test('randomised: three copies loaded in any order give the same result, and loading again changes nothing', () => {
     for (let seed = 1; seed <= 150; seed++) {
       const rand = rng(seed);
       let tick = NOW;
@@ -1519,15 +2060,16 @@ describe('model: two devices', () => {
       const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
       const results = orders.map((order) => {
         const s = M.emptyState();
-        for (const i of order) assert.notEqual(M.importAll(s, json(exports[i])), null);
+        for (const i of order) assert.notEqual(M.loadAll(s, json(exports[i])), null);
         return s;
       });
       const first = snapshot(results[0]);
       for (const [i, s] of results.entries()) assert.deepEqual(snapshot(s), first, `seed ${seed}, order ${orders[i]}`);
       const rev = results[0].rev;
-      for (const e of exports) assert.deepEqual(M.importAll(results[0], json(e)), [], `seed ${seed}`);
+      for (const e of exports) assert.deepEqual(M.loadAll(results[0], json(e)), [], `seed ${seed}`);
       assert.equal(results[0].rev, rev, `seed ${seed}`);
       assert.deepEqual(snapshot(results[0]), first, `seed ${seed}`);
+      assertSound(results[0], `seed ${seed}`);
     }
   });
 
@@ -1553,8 +2095,74 @@ describe('model: two devices', () => {
       assert.deepEqual(snapshot(fresh), first, `seed ${seed}: a new device reads the same data from the store`);
       const stored = Object.values(store).flatMap((body) => (body.items || []).map((r) => r.id));
       assert.equal(new Set(stored).size, stored.length, `seed ${seed}: a record is stored twice`);
+      assertSound(devices[0], `seed ${seed}`);
     }
   });
+
+  /**
+   * Three devices edit and sync at random, then sync until quiet. They must
+   * end identical, and a new device must read the same from the store.
+   * `clockOf(i, rand)` gives device i its clock.
+   */
+  function convergence(seeds, clockOf, options) {
+    for (let seed = 1; seed <= seeds; seed++) {
+      const rand = rng(seed * 6007);
+      const clocks = [0, 1, 2].map((i) => clockOf(i, rand));
+      const devices = [M.emptyState(), M.emptyState(), M.emptyState()];
+      const store = {};
+      for (let step = 0; step < 10; step++) {
+        const i = Math.floor(rand() * 3);
+        randomEdits(devices[i], rand, clocks[i], `d${i}s${step}`, options);
+        if (rand() < 0.5) syncWithStore(devices[Math.floor(rand() * 3)], store);
+      }
+      assert.notEqual(settle(devices, store), -1, `seed ${seed}: never went quiet`);
+      const first = snapshot(devices[0]);
+      assert.deepEqual(snapshot(devices[1]), first, `seed ${seed}`);
+      assert.deepEqual(snapshot(devices[2]), first, `seed ${seed}`);
+      const fresh = M.emptyState();
+      syncWithStore(fresh, store);
+      assert.deepEqual(snapshot(fresh), first, `seed ${seed}: a new device reads the same data from the store`);
+      for (const d of devices) assertSound(d, `seed ${seed}`);
+    }
+  }
+
+  test('randomised: devices whose clocks are minutes apart end identical and quiet (records, habits, checks, flags, wipes)', () => {
+    let tick = NOW;
+    const offsets = [0, -3 * MIN, 7 * MIN];
+    convergence(150, (i, rand) => () => (tick += 1 + Math.floor(rand() * 5)) + offsets[i], { slots: false });
+  });
+
+  test('randomised: edits that share a handful of change times still end identical and quiet (records, habits, checks, flags, wipes)', () => {
+    convergence(150, (i, rand) => () => NOW + Math.floor(rand() * 3), { slots: false });
+  });
+
+  test('two devices that change the same timer, queued task or settings with the same change time end up agreeing',
+    { todo: 'BUG: settings, the queued task and the timer slots have no tie-break: on an equal stamp with different contents mergeDoc reports neither changed nor ahead, and the "previous + 1" stamps make equal stamps likely once one clock is fast' },
+    () => {
+      const store = {};
+      const phone = M.emptyState(); // its clock is seven minutes fast
+      const laptop = M.emptyState();
+      const tablet = M.emptyState();
+      const fast = NOW + 7 * MIN;
+      M.setActive(phone, 'task', { id: 't_1', desc: 'Essay', start: fast, pausedAt: null, pausedMs: 0 }, fast);
+      M.setPlan(phone, { desc: 'Lab report' }, fast);
+      M.setSettings(phone, { sound: false }, fast);
+      settle([phone, laptop, tablet], store);
+      // Inside those seven minutes, before they sync again, the laptop and the tablet each change all three.
+      M.setActive(laptop, 'task', null, NOW + MIN);
+      M.setPlan(laptop, null, NOW + MIN);
+      M.setSettings(laptop, { motion: false }, NOW + MIN);
+      M.setActive(tablet, 'task', { id: 't_1', desc: 'Essay', start: fast, pausedAt: NOW + 2 * MIN, pausedMs: 0 }, NOW + 2 * MIN);
+      M.setPlan(tablet, { desc: 'Reading' }, NOW + 2 * MIN);
+      M.setSettings(tablet, { haptics: false }, NOW + 2 * MIN);
+      // Each stamped its changes "the phone's time + 1", so the two sets of changes carry the same times.
+      assert.notEqual(settle([phone, laptop, tablet], store), -1);
+      assert.deepEqual(json(tablet.active), json(laptop.active), 'the task timer');
+      assert.deepEqual(tablet.plan, laptop.plan, 'the queued task');
+      assert.deepEqual(tablet.settings, laptop.settings, 'the settings');
+      assert.deepEqual(snapshot(phone), snapshot(laptop));
+      // Once this passes, the two randomised tests above should run with `slots: true`.
+    });
 });
 
 describe('model: flags and wipeAll', () => {
@@ -1597,38 +2205,90 @@ describe('model: flags and wipeAll', () => {
     assert.deepEqual(M.checks(s), []);
     assert.equal(M.checkValue(s, 'h_gym', '2026-11-16'), 0);
     assert.equal(s.plan, null);
+    assert.equal(s.planU, NOW);
     assert.deepEqual(s.active, { task: null, taskU: NOW, focus: null, focusU: NOW });
     assert.deepEqual(s.settings, { sound: false, haptics: true, motion: true }, 'settings are kept');
     assert.equal(s.settingsU, NOW - 8 * DAY);
     assert.equal(s.flags.wipedAt, NOW);
+    assertSound(s);
   });
 
-  test('wipeAll leaves tombstones, not gaps, and no task or habit words', () => {
+  test('wipeAll removes the records outright: no tombstones, and no task or habit words', () => {
     const s = populated();
-    const logIds = [...s.log.keys()].sort();
     M.wipeAll(s, NOW);
-    assert.deepEqual([...s.log.keys()].sort(), logIds);
-    for (const r of s.log.values()) {
-      assert.equal(r.del, 1, r.id);
-      assert.deepEqual(Object.keys(r).sort(), ['del', 'id', 'kind', 'start', 'u']);
-    }
-    for (const h of s.habits.values()) assert.deepEqual(Object.keys(h).sort(), ['del', 'id', 'u']);
-    for (const c of s.checks.values()) assert.equal(c.v, 0, c.id);
+    // The watermark says they are gone; nothing has to stay behind to say it.
+    assert.equal(s.log.size, 0);
+    assert.equal(s.habits.size, 0);
+    assert.equal(s.checks.size, 0);
+    assert.deepEqual(M.docIds(s), ['active', 'meta']);
+    assert.deepEqual(M.docBody(s, 'meta').habits, []);
     const text = JSON.stringify(M.exportAll(s, 0));
     for (const word of ['Stats problem set', 'Read econ', 'Gym', 'Stats lecture', 'History essay', 'Chem lab']) {
       assert.ok(!text.includes(word), `"${word}" is still stored`);
     }
+    for (const id of ['t_1', 't_2', 'f_1', 't_gone', 'h_gym', 'h_gone', 't_run']) {
+      assert.ok(!text.includes(id), `"${id}" is still stored`);
+    }
   });
 
-  test('wipeAll names every document it changed', () => {
-    const s = populated();
-    const idsBefore = M.docIds(s);
-    const before = Object.fromEntries(idsBefore.map((id) => [id, JSON.stringify(M.docBody(s, id))]));
-    const dirty = new Set(M.wipeAll(s, NOW));
-    for (const id of new Set([...idsBefore, ...M.docIds(s)])) {
-      if (before[id] !== JSON.stringify(M.docBody(s, id))) assert.ok(dirty.has(id), `${id} changed but was not returned`);
+  test('the watermark is later than everything that existed, whatever this clock says', () => {
+    // Each of these was last changed by a device whose clock is a day fast, and then synced here.
+    const ahead = NOW + DAY;
+    const cases = {
+      'a record': (s) => M.putRec(s, task('t_fast', NOW - HOUR), ahead),
+      'a deleted record': (s) => M.removeRec(s, 't_1', ahead),
+      'a habit': (s) => M.putHabit(s, habit('h_fast'), ahead),
+      'a deleted habit': (s) => M.removeHabit(s, 'h_gym', ahead),
+      'a ticked box': (s) => M.setCheck(s, 'h_gym', TODAY, 1, ahead),
+      'a cleared box': (s) => M.setCheck(s, 'h_gym', '2026-11-16', 0, ahead),
+      'the task timer': (s) => M.setActive(s, 'task', { id: 't_fast', start: NOW }, ahead),
+      'the focus timer': (s) => M.setActive(s, 'focus', { id: 'f_fast', start: NOW }, ahead),
+      'the queued task': (s) => M.setPlan(s, { desc: 'Fast' }, ahead),
+    };
+    for (const [what, make] of Object.entries(cases)) {
+      const s = populated();
+      make(s);
+      const other = M.emptyState();
+      pull(other, s); // another device holds the same
+      M.wipeAll(s, NOW);
+      assert.equal(s.flags.wipedAt, ahead + 1, what);
+      assert.equal(s.log.size + s.habits.size + s.checks.size, 0, what);
+      assert.deepEqual(s.active, { task: null, taskU: ahead + 1, focus: null, focusU: ahead + 1 }, what);
+      assert.deepEqual([s.plan, s.planU], [null, ahead + 1], what);
+      // The other device loses it too, and cannot hand it back.
+      pull(other, s);
+      assert.equal(other.log.size + other.habits.size + other.checks.size, 0, what);
+      assert.deepEqual([other.active.task, other.active.focus, other.plan], [null, null, null], what);
+      assert.equal(pull(s, other).changed, false, what);
+      assert.equal(s.log.size + s.habits.size + s.checks.size, 0, what);
     }
-    assert.ok(dirty.has('meta') && dirty.has('active'));
+    // A second wipe always moves the watermark on, even in the same millisecond or on a clock set back.
+    const s = populated();
+    M.setActive(s, 'focus', { id: 'f_fast', start: NOW }, NOW + 2 * DAY);
+    M.wipeAll(s, NOW);
+    assert.equal(s.flags.wipedAt, NOW + 2 * DAY + 1);
+    M.wipeAll(s, NOW);
+    assert.equal(s.flags.wipedAt, NOW + 2 * DAY + 2);
+    const t = M.emptyState();
+    M.wipeAll(t, NOW);
+    M.wipeAll(t, NOW);
+    assert.equal(t.flags.wipedAt, NOW + 1);
+    M.wipeAll(t, NOW - DAY);
+    assert.equal(t.flags.wipedAt, NOW + 2);
+  });
+
+  test('wipeAll names every document it changed, and saving those is enough', () => {
+    const s = populated();
+    const store = {};
+    settle([s], store);
+    const idsBefore = M.docIds(s);
+    const { result: dirty, changed } = docsChangedBy(s, () => M.wipeAll(s, NOW));
+    assert.deepEqual([...dirty].sort(), idsBefore, 'every document that held something is to be rewritten');
+    assert.deepEqual(changed, idsBefore);
+    for (const id of dirty) store[id] = json(M.docBody(s, id));
+    assert.deepEqual(syncWithStore(s, store), { changed: false, wrote: [] });
+    for (const [id, body] of Object.entries(store)) assert.deepEqual(body.items || [], [], id);
+    assert.deepEqual(store.meta.habits, []);
   });
 
   test('wipeAll on an empty state is harmless', () => {
@@ -1637,6 +2297,43 @@ describe('model: flags and wipeAll', () => {
     assert.deepEqual(M.tasks(s), []);
     assert.equal(s.flags.wipedAt, NOW);
     assert.deepEqual(M.docIds(s), ['active', 'meta']);
+  });
+
+  test('after a wipe every new change is stamped after the watermark, even on a clock that is behind it', () => {
+    const s = populated();
+    M.wipeAll(s, NOW + 10 * MIN); // wiped by a device whose clock is ten minutes fast
+    const W = s.flags.wipedAt;
+    assert.equal(W, NOW + 10 * MIN);
+    // One real minute later, on a clock that is right:
+    const t = NOW + MIN;
+    M.putRec(s, task('t_after', t - 30 * MIN), t);
+    M.putHabit(s, habit('h_after'), t);
+    M.setCheck(s, 'h_after', TODAY, 1, t);
+    M.setPlan(s, { desc: 'Next' }, t);
+    M.setActive(s, 'focus', { id: 'f_after', start: t }, t);
+    assert.deepEqual(M.setFlag(s, 'intro', t), ['meta']);
+    assert.equal(s.log.get('t_after').u, W + 1);
+    assert.equal(s.habits.get('h_after').u, W + 1);
+    assert.deepEqual(s.checks.get('h_after@' + TODAY), { id: 'h_after@' + TODAY, habit: 'h_after', day: TODAY, v: 1, at: t, u: W + 1 });
+    assert.equal(s.planU, W + 1);
+    assert.equal(s.active.focusU, W + 1);
+    assert.equal(M.hasFlag(s, 'intro'), true);
+    assert.deepEqual(M.setFlag(s, 'intro', t + MIN), [], 'and it holds');
+    assertSound(s);
+    // None of it is swept when the watermark comes round again from the store.
+    const before = snapshot(s);
+    const wiper = M.emptyState();
+    M.wipeAll(wiper, W);
+    assert.equal(pull(s, wiper).changed, false);
+    assert.deepEqual(snapshot(s), before);
+    // And a device that has only the watermark takes all of it.
+    pull(wiper, s);
+    assert.deepEqual(M.tasks(wiper).map((r) => r.id), ['t_after']);
+    assert.deepEqual(M.habits(wiper).map((h) => h.id), ['h_after']);
+    assert.equal(M.checkValue(wiper, 'h_after', TODAY), 1);
+    assert.deepEqual(wiper.plan, { desc: 'Next' });
+    assert.equal(wiper.active.focus.id, 'f_after');
+    assert.equal(M.hasFlag(wiper, 'intro'), true);
   });
 
   test('a flag set before a wipe counts as unset; one set after counts', () => {
@@ -1697,11 +2394,21 @@ describe('model: flags and wipeAll', () => {
     assert.deepEqual(M.tasks(b), []);
     assert.deepEqual(M.habits(b), []);
     assert.deepEqual(M.checks(b), []);
+    assert.equal(b.log.size + b.habits.size + b.checks.size, 0, 'the other device holds no tombstones either');
+    assert.equal(b.flags.wipedAt, NOW);
+    assert.deepEqual(snapshot(b), snapshot(a));
     const fresh = M.emptyState();
     syncWithStore(fresh, store);
     assert.deepEqual(M.tasks(fresh), []);
     assert.deepEqual(M.habits(fresh), []);
     assert.equal(M.hasFlag(fresh, 'tip:home'), false);
+    // A device that was away the whole time and comes back with its old copy does not undo it.
+    const away = M.emptyState();
+    M.loadAll(away, json(M.exportAll(populated(), 0)));
+    assert.equal(M.tasks(away).length, 2);
+    assert.notEqual(settle([away, a, b], store), -1);
+    for (const s of [away, a, b]) assert.equal(s.log.size + s.habits.size + s.checks.size, 0);
+    for (const [id, body] of Object.entries(store)) assert.deepEqual(body.items || [], [], id);
   });
 
   test('flags across devices: set before the other device\'s wipe is unset, set after it is kept', () => {
@@ -1732,49 +2439,269 @@ describe('model: flags and wipeAll', () => {
     assert.equal(M.checkValue(a, 'h_gym', '2026-11-18'), 1);
   });
 
-  test('a wipe also removes records another device made before it and had not synced yet',
-    { todo: 'BUG: wipeAll only tombstones records the wiping device holds; older records from an unsynced device come back on every device' },
-    () => {
-      const a = populated();
-      const b = M.emptyState();
-      const store = {};
-      settle([a, b], store);
-      // Offline on b, an hour before the wipe:
-      M.putRec(b, task('t_offline', NOW - 2 * HOUR), NOW - HOUR);
-      M.putHabit(b, habit('h_offline', { name: 'Seminar' }), NOW - HOUR);
-      M.setCheck(b, 'h_offline', '2026-11-18', 1, NOW - HOUR);
-      // "Delete everything, on every device" on a:
-      M.wipeAll(a, NOW);
-      settle([a, b], store);
-      assert.deepEqual(M.tasks(a).map((r) => r.id), [], 'tasks on the device that wiped');
-      assert.deepEqual(M.tasks(b).map((r) => r.id), [], 'tasks on the other device');
-      assert.deepEqual(M.habits(a).map((h) => h.id), []);
-      assert.deepEqual(M.checks(a).map((c) => c.id), []);
-    });
+  test('a wipe also removes what another device made before it and had not synced yet', () => {
+    const a = populated();
+    const b = M.emptyState();
+    const store = {};
+    settle([a, b], store);
+    // Offline on b, an hour before the wipe:
+    M.putRec(b, task('t_offline', NOW - 2 * HOUR), NOW - HOUR);
+    M.putRec(b, focus('f_offline', NOW - 20 * DAY), NOW - HOUR); // in a week the store has no document for
+    M.putHabit(b, habit('h_offline', { name: 'Seminar' }), NOW - HOUR);
+    M.setCheck(b, 'h_offline', '2026-11-18', 1, NOW - HOUR);
+    M.setCheck(b, 'h_offline', '2026-10-05', 1, NOW - HOUR); // in a month the store has no document for
+    M.setPlan(b, { desc: 'Offline plan' }, NOW - HOUR);
+    M.setActive(b, 'focus', { id: 'f_running', start: NOW - HOUR }, NOW - HOUR);
+    // "Delete everything, on every device" on a:
+    M.wipeAll(a, NOW);
+    assert.notEqual(settle([a, b], store), -1);
+    for (const [name, s] of [['the device that wiped', a], ['the other device', b]]) {
+      assert.deepEqual(M.tasks(s).map((r) => r.id), [], `tasks on ${name}`);
+      assert.deepEqual(M.focusRuns(s).map((r) => r.id), [], `focus runs on ${name}`);
+      assert.deepEqual(M.habits(s).map((h) => h.id), [], `habits on ${name}`);
+      assert.deepEqual(M.checks(s).map((c) => c.id), [], `checks on ${name}`);
+      assert.equal(s.log.size + s.habits.size + s.checks.size, 0, `nothing is held on ${name}, not even tombstones`);
+      assert.equal(s.plan, null, `queued task on ${name}`);
+      assert.deepEqual([s.active.task, s.active.focus], [null, null], `timers on ${name}`);
+      assert.deepEqual(M.docIds(s), ['active', 'meta'], name);
+    }
+    assert.deepEqual(snapshot(a), snapshot(b));
+    // Nothing is left in the store, and a device that signs in later starts empty.
+    for (const [id, body] of Object.entries(store)) assert.deepEqual(body.items || [], [], id);
+    assert.deepEqual(store.meta.habits, []);
+    assert.equal(store.meta.plan, null);
+    assert.deepEqual([store.active.task, store.active.focus], [null, null]);
+    const fresh = M.emptyState();
+    syncWithStore(fresh, store);
+    assert.equal(fresh.log.size + fresh.habits.size + fresh.checks.size, 0);
+    assert.deepEqual(snapshot(fresh), snapshot(a));
+  });
 
-  test('a wipe keeps deleted what was already deleted, even if another device edited it in between',
-    { todo: 'BUG: wipeAll skips existing tombstones and cleared checks, so an edit made elsewhere before the wipe outranks them and the record returns' },
-    () => {
-      const a = M.emptyState();
+  test('a wipe keeps deleted what was already deleted, even if another device edited it in between', () => {
+    const a = M.emptyState();
+    const b = M.emptyState();
+    const store = {};
+    M.putRec(a, task('t_1', NOW - DAY), NOW - DAY + HOUR);
+    M.setCheck(a, 'h_gym', '2026-11-17', 1, NOW - DAY);
+    settle([a, b], store);
+    M.removeRec(a, 't_1', NOW - 3 * HOUR);
+    M.setCheck(a, 'h_gym', '2026-11-17', 0, NOW - 3 * HOUR);
+    // b, offline, touched both two hours before the wipe.
+    M.putRec(b, task('t_1', NOW - DAY, { desc: 'renamed' }), NOW - 2 * HOUR);
+    M.setCheck(b, 'h_gym', '2026-11-17', 1, NOW - 2 * HOUR);
+    M.wipeAll(a, NOW);
+    assert.notEqual(settle([a, b], store), -1);
+    for (const s of [a, b]) {
+      assert.deepEqual(M.tasks(s).map((r) => r.id), []);
+      assert.deepEqual(M.checks(s).map((c) => c.id), []);
+    }
+    assert.deepEqual(snapshot(a), snapshot(b));
+  });
+
+  test('a record changed at or before the watermark is dead wherever it turns up, and its document is to be rewritten', () => {
+    const s = M.emptyState();
+    M.wipeAll(s, NOW);
+    const start = NOW - DAY;
+    const bucket = M.logBucket({ start });
+    const atTheMark = { ...task('t_at', start), u: NOW };
+    const before = { ...focus('f_before', start), u: NOW - HOUR };
+    const tomb = { id: 't_tomb', kind: 'task', start, u: NOW - 1, del: 1 };
+    const noStamp = task('t_nostamp', start);
+    const after = { ...task('t_after', start), u: NOW + 1 };
+    const rev = s.rev;
+    assert.deepEqual(M.mergeDoc(s, bucket, { items: [atTheMark, before, tomb, noStamp] }), { changed: false, ahead: true });
+    assert.equal(s.log.size, 0);
+    assert.equal(s.rev, rev);
+    assert.deepEqual(M.docBody(s, bucket).items, [], 'what is written back has none of them');
+    assert.deepEqual(M.mergeDoc(s, bucket, { items: [atTheMark, after] }), { changed: true, ahead: true });
+    assert.deepEqual([...s.log.keys()], ['t_after']);
+    assert.deepEqual(M.mergeDoc(s, bucket, { items: [after] }), { changed: false, ahead: false });
+
+    // Habits, with the watermark arriving in the same document: the flags are read first.
+    const h = M.emptyState();
+    const dead = [{ ...habit('h_at'), u: NOW }, { id: 'h_tomb', u: NOW - 5, del: 1 }];
+    const metaWith = (habits) => ({ flags: { wipedAt: NOW }, habits, plan: null, planU: NOW });
+    assert.deepEqual(M.mergeDoc(h, 'meta', json(metaWith(dead))), { changed: true, ahead: true }, 'the document lists dead habits, so it is to be rewritten');
+    assert.equal(h.habits.size, 0);
+    assert.deepEqual(M.mergeDoc(h, 'meta', json(metaWith([]))), { changed: false, ahead: false });
+    assert.deepEqual(M.mergeDoc(h, 'meta', json(metaWith([...dead, { ...habit('h_after'), u: NOW + 1 }]))), { changed: true, ahead: true });
+    assert.deepEqual([...h.habits.keys()], ['h_after']);
+    assert.deepEqual(M.mergeDoc(h, 'meta', json(M.docBody(h, 'meta'))), { changed: false, ahead: false });
+
+    // Checks.
+    const tick = (day, u) => ({ id: `h_gym@${day}`, habit: 'h_gym', day, v: 1, at: u, u });
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026-11', { items: [tick('2026-11-16', NOW), tick('2026-11-17', NOW - DAY)] }), { changed: false, ahead: true });
+    assert.equal(s.checks.size, 0);
+    assert.deepEqual(M.mergeDoc(s, 'checks-2026-11', { items: [tick('2026-11-16', NOW), tick('2026-11-18', NOW + 1)] }), { changed: true, ahead: true });
+    assert.deepEqual([...s.checks.keys()], ['h_gym@2026-11-18']);
+
+    // Running timers and the queued task.
+    const t = M.emptyState();
+    M.wipeAll(t, NOW);
+    const stale = { task: { id: 't_old', start: NOW - HOUR }, taskU: NOW - 1, focus: { id: 'f_new', start: NOW + 5 }, focusU: NOW + 5 };
+    assert.deepEqual(M.mergeDoc(t, 'active', stale), { changed: true, ahead: true });
+    assert.equal(t.active.task, null);
+    assert.equal(t.active.focus.id, 'f_new');
+    assert.deepEqual(M.mergeDoc(t, 'meta', { flags: { wipedAt: NOW }, plan: { desc: 'old' }, planU: NOW - 1 }), { changed: false, ahead: true });
+    assert.equal(t.plan, null);
+    assert.deepEqual(M.mergeDoc(t, 'meta', { flags: { wipedAt: NOW }, plan: { desc: 'new' }, planU: NOW + 1 }), { changed: true, ahead: false });
+    assert.deepEqual(t.plan, { desc: 'new' });
+  });
+
+  test('merging a meta document that carries a newer watermark sweeps this device', () => {
+    const b = populated(); // everything in it was last changed before NOW
+    M.putRec(b, task('t_late', NOW + HOUR), NOW + 2 * HOUR); // made after the wipe
+    M.setCheck(b, 'h_gym', '2026-11-18', 1, NOW + 2 * HOUR);
+    const rev = b.rev;
+    const wiper = M.emptyState();
+    M.wipeAll(wiper, NOW);
+    const res = M.mergeDoc(b, 'meta', json(M.docBody(wiper, 'meta')));
+    assert.deepEqual(res, { changed: true, ahead: true });
+    assert.ok(b.rev > rev);
+    assert.deepEqual([...b.log.keys()], ['t_late'], 'older records are gone, tombstones too');
+    assert.equal(b.habits.size, 0);
+    assert.deepEqual([...b.checks.keys()], ['h_gym@2026-11-18']);
+    assert.deepEqual(M.tasks(b).map((r) => r.id), ['t_late'], 'the read lists follow');
+    assert.deepEqual(b.active, { task: null, taskU: NOW, focus: null, focusU: NOW });
+    assert.equal(b.plan, null);
+    assert.equal(b.planU, NOW);
+    assert.equal(M.hasFlag(b, 'tip:home'), false);
+    assert.deepEqual(b.settings, { sound: false, haptics: true, motion: true }, 'settings are kept');
+    assert.equal(b.settingsU, NOW - 8 * DAY);
+    assertSound(b);
+    // The same document again does nothing more.
+    const snap = snapshot(b);
+    assert.equal(M.mergeDoc(b, 'meta', json(M.docBody(wiper, 'meta'))).changed, false);
+    assert.deepEqual(snapshot(b), snap);
+    // An older watermark than the one held sweeps nothing.
+    const early = M.emptyState();
+    M.wipeAll(early, NOW - DAY);
+    assert.equal(M.mergeDoc(b, 'meta', json(M.docBody(early, 'meta'))).changed, false);
+    assert.equal(b.flags.wipedAt, NOW);
+    assert.deepEqual(snapshot(b), snap);
+  });
+
+  test('the outcome of a wipe does not depend on which document a device reads first', () => {
+    const a = populated();
+    const docs = {}; // the store
+    settle([a], docs);
+    const stale = json(M.exportAll(a, 0)); // what another device still holds
+    M.wipeAll(a, NOW);
+    M.putRec(a, task('t_a_after', NOW + HOUR), NOW + 2 * HOUR);
+    settle([a], docs);
+    const ids = Object.keys(docs);
+    const make = () => {
       const b = M.emptyState();
-      const store = {};
-      M.putRec(a, task('t_1', NOW - DAY), NOW - DAY + HOUR);
-      M.setCheck(a, 'h_gym', '2026-11-17', 1, NOW - DAY);
-      settle([a, b], store);
-      M.removeRec(a, 't_1', NOW - 3 * HOUR);
-      M.setCheck(a, 'h_gym', '2026-11-17', 0, NOW - 3 * HOUR);
-      // b, offline, touched both two hours before the wipe.
-      M.putRec(b, task('t_1', NOW - DAY, { desc: 'renamed' }), NOW - 2 * HOUR);
-      M.setCheck(b, 'h_gym', '2026-11-17', 1, NOW - 2 * HOUR);
-      M.wipeAll(a, NOW);
-      settle([a, b], store);
-      assert.deepEqual(M.tasks(a).map((r) => r.id), []);
-      assert.deepEqual(M.checks(a).map((c) => c.id), []);
+      M.loadAll(b, json(stale));
+      M.putRec(b, task('t_offline', NOW - 2 * HOUR), NOW - HOUR); // before the wipe, never synced
+      M.setActive(b, 'focus', { id: 'f_offline', start: NOW - HOUR }, NOW - HOUR);
+      M.putRec(b, task('t_b_after', NOW + HOUR), NOW + 3 * HOUR); // after it
+      M.setPlan(b, { desc: 'Made after the wipe' }, NOW + 3 * HOUR);
+      return b;
+    };
+    const permutations = (list) => (list.length < 2 ? [list] : list.flatMap((x, i) => permutations([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [x, ...rest])));
+    // Rotations of the full list, and every order of meta, active, one log and one checks document.
+    const core = ['meta', 'active', ids.find((id) => id.startsWith('log-')), ids.find((id) => id.startsWith('checks-'))];
+    const orders = [
+      ...ids.map((_, i) => [...ids.slice(i), ...ids.slice(0, i)]),
+      ...permutations(core).map((firstFour) => [...firstFour, ...ids.filter((id) => !core.includes(id))]),
+    ];
+    let expected = null;
+    for (const order of orders) {
+      const b = make();
+      for (const id of order) M.mergeDoc(b, id, json(docs[id]));
+      assert.deepEqual(M.tasks(b).map((r) => r.id).sort(), ['t_a_after', 't_b_after'], order.join(' '));
+      assert.equal(b.habits.size + b.checks.size, 0, order.join(' '));
+      assert.deepEqual([b.active.task, b.active.focus], [null, null], order.join(' '));
+      assert.deepEqual(b.plan, { desc: 'Made after the wipe' }, order.join(' '));
+      assertSound(b, order.join(' '));
+      expected = expected || snapshot(b);
+      assert.deepEqual(snapshot(b), expected, order.join(' '));
+    }
+    assert.ok(orders.length >= 24);
+  });
+
+  test('a flag stamped by a faster clock is still unset by a wipe on this device',
+    { todo: 'BUG: wipeAll puts the watermark after every record, timer and the queued task but not after the flags, so a flag stamped ahead of this clock stays set after "erase everything"' },
+    () => {
+      const s = M.emptyState();
+      M.setFlag(s, 'intro', NOW + 10 * MIN); // set on a device whose clock is ten minutes fast, then synced here
+      M.wipeAll(s, NOW);
+      assert.equal(M.hasFlag(s, 'intro'), false, `wipedAt = NOW + ${s.flags.wipedAt - NOW}, intro = NOW + ${s.flags.intro - NOW}`);
     });
 });
 
-describe('model: exportAll and importAll', () => {
-  test('a backup is a labelled set of every document', () => {
+// ---------------------------------------------------------------- saved copies and backups
+//
+// The same export object is read in two ways:
+//   loadAll    a saved copy (this device's cache, another tab): a faithful
+//              merge, deletions, running timers and the watermark included.
+//   importAll  a backup file: it only ever adds.
+
+/** Things that are not a Ghost Lap export. */
+const NOT_EXPORTS = [
+  null, undefined, 0, 5, '', 'ghost-lap', true, [], [1, 2], {}, { app: 'ghost-lap' }, { app: 'ghost-lap', docs: null },
+  { app: 'ghost-lap', docs: 'x' }, { app: 'ghost-lap', docs: 7 }, { app: 'other-app', docs: {} }, { docs: { meta: {} } },
+];
+
+/** An export whose documents hold usable records under names the model does not use. */
+function misnamedExport() {
+  const rec = { ...task('t_1', NOW - HOUR), u: NOW };
+  const h = { ...habit('h_gym'), u: NOW };
+  const c = { id: 'h_gym@2026-11-18', habit: 'h_gym', day: '2026-11-18', v: 1, at: NOW, u: NOW };
+  const meta = { habits: [h], settings: { sound: false }, settingsU: NOW, flags: { intro: NOW, wipedAt: NOW + DAY }, plan: { desc: 'x' }, planU: NOW };
+  const active = { task: { id: 't_run', start: NOW }, taskU: NOW, focus: { id: 'f_run', start: NOW }, focusU: NOW };
+  return {
+    app: 'ghost-lap',
+    v: 1,
+    docs: {
+      bogus: { items: [rec] },
+      'meta ': meta,
+      Meta: meta,
+      'meta-2': meta,
+      active2: active,
+      ' active': active,
+      logs: { items: [rec] },
+      log: { items: [rec] },
+      'log-': { items: [rec] },
+      'log-w1 ': { items: [rec] },
+      'log-w1/x': { items: [rec] },
+      'log-w1.bak': { items: [rec] },
+      checks: { items: [c] },
+      'checks-26': { items: [c] },
+      'checks-2026-1': { items: [c] },
+      'checks-202611': { items: [c] },
+      'checks-2026-11-18': { items: [c] },
+      'checks-2026-11 ': { items: [c] },
+    },
+  };
+}
+
+/** An export as the first layout wrote it: a log document a month, a checks document a year, no `at`. */
+function oldLayoutExport() {
+  const rec = { ...task('t_1', NOW - DAY), u: NOW - DAY + HOUR };
+  const run = { ...focus('f_1', NOW - 40 * DAY), u: NOW - 40 * DAY + HOUR };
+  const gone = { id: 't_gone', kind: 'task', start: NOW - 5 * DAY, u: NOW - 4 * DAY, del: 1 };
+  const nov = { id: 'h_gym@2026-11-17', habit: 'h_gym', day: '2026-11-17', v: 1, u: NOW - DAY };
+  const jan = { id: 'h_gym@2026-01-05', habit: 'h_gym', day: '2026-01-05', v: 2, u: NOW - 300 * DAY };
+  const lastYear = { id: 'h_gym@2025-12-31', habit: 'h_gym', day: '2025-12-31', v: 1, u: NOW - 320 * DAY };
+  return {
+    app: 'ghost-lap',
+    v: 1,
+    exportedAt: NOW,
+    docs: {
+      active: { v: 1, task: null, taskU: 0, focus: null, focusU: 0 },
+      'checks-2025': { v: 1, items: [lastYear] },
+      'checks-2026': { v: 1, items: [jan, nov] },
+      'log-2026-10': { v: 1, items: [run] },
+      'log-2026-11': { v: 1, items: [rec, gone] },
+      meta: { v: 1, habits: [{ ...habit('h_gym'), u: NOW - 30 * DAY }], settings: { sound: true, haptics: true, motion: true }, settingsU: 0, flags: {}, plan: null, planU: 0 },
+    },
+  };
+}
+
+describe('model: exportAll', () => {
+  test('an export is a labelled set of every document', () => {
     const s = populated();
     const backup = M.exportAll(s, NOW);
     assert.equal(backup.app, 'ghost-lap');
@@ -1787,156 +2714,724 @@ describe('model: exportAll and importAll', () => {
     assert.ok(!JSON.stringify(M.exportAll(s, NOW)).includes('_cache'));
   });
 
-  test('an empty state exports and imports as nothing', () => {
+  test('an empty state exports, loads and imports as nothing', () => {
     const backup = json(M.exportAll(M.emptyState(), NOW));
     assert.deepEqual(Object.keys(backup.docs).sort(), ['active', 'meta']);
     const s = M.emptyState();
-    assert.deepEqual(M.importAll(s, backup), []);
+    assert.deepEqual(M.loadAll(s, json(backup)), []);
+    assert.deepEqual(M.importAll(s, json(backup), NOW), []);
     assert.equal(s.rev, 0);
   });
+});
 
+describe('model: loadAll (a saved copy: the cache, another tab)', () => {
   test('round trip through JSON into an empty state gives back the same data', () => {
     const src = populated();
-    const backup = JSON.parse(JSON.stringify(M.exportAll(src, NOW)));
+    const copy = JSON.parse(JSON.stringify(M.exportAll(src, NOW)));
     const dst = M.emptyState();
-    const changed = M.importAll(dst, backup);
+    const changed = M.loadAll(dst, copy);
     assert.deepEqual([...changed].sort(), M.docIds(src));
     assert.deepEqual(snapshot(dst), snapshot(src));
     assert.deepEqual(M.tasks(dst), M.tasks(src));
     assert.deepEqual(M.focusRuns(dst), M.focusRuns(src));
     assert.deepEqual(M.habits(dst), M.habits(src));
-    assert.deepEqual(json(M.checks(dst)).sort((x, y) => (x.id < y.id ? -1 : 1)), json(M.checks(src)).sort((x, y) => (x.id < y.id ? -1 : 1)));
+    assert.deepEqual(json(byId(M.checks(dst))), json(byId(M.checks(src))));
     assert.deepEqual(dst.settings, src.settings);
+    assert.equal(dst.settingsU, src.settingsU);
     assert.deepEqual(dst.plan, src.plan);
     assert.deepEqual(dst.active, src.active);
     assert.equal(M.hasFlag(dst, 'tip:home'), true);
-    assert.equal(dst.log.get('t_gone').del, 1, 'tombstones travel in the backup');
+    assert.equal(dst.log.get('t_gone').del, 1, 'tombstones travel in the copy');
     assert.equal(dst.habits.get('h_gone').del, 1);
     assert.equal(dst.checks.get('h_class@2026-11-18').v, 0, 'so do cleared checks');
-    // A backup of the copy is the same backup, and restores to the same data again.
+    // A copy of the copy is the same copy, and loads to the same data again.
     const second = M.emptyState();
-    M.importAll(second, JSON.parse(JSON.stringify(M.exportAll(dst, NOW))));
+    M.loadAll(second, JSON.parse(JSON.stringify(M.exportAll(dst, NOW))));
     assert.deepEqual(snapshot(second), snapshot(src));
   });
 
-  test('importing the same file twice changes nothing', () => {
-    const backup = json(M.exportAll(populated(), NOW));
+  test('loading the same copy twice changes nothing', () => {
+    const copy = json(M.exportAll(populated(), NOW));
     const s = M.emptyState();
-    M.importAll(s, json(backup));
+    M.loadAll(s, json(copy));
     const before = snapshot(s);
     const rev = s.rev;
-    assert.deepEqual(M.importAll(s, json(backup)), []);
-    assert.deepEqual(M.importAll(s, json(backup)), []);
+    assert.deepEqual(M.loadAll(s, json(copy)), []);
+    assert.deepEqual(M.loadAll(s, json(copy)), []);
     assert.equal(s.rev, rev);
     assert.deepEqual(snapshot(s), before);
   });
 
-  test('importing a state\'s own backup changes nothing', () => {
+  test('loading a state\'s own copy changes nothing', () => {
     const s = populated();
     const before = snapshot(s);
     const rev = s.rev;
-    assert.deepEqual(M.importAll(s, json(M.exportAll(s, NOW))), []);
+    assert.deepEqual(M.loadAll(s, json(M.exportAll(s, NOW))), []);
     assert.equal(s.rev, rev);
     assert.deepEqual(snapshot(s), before);
   });
 
-  test('importing is a merge: what is only here stays, what is newer here stays', () => {
+  test('loading is a merge: what is only here stays, what is newer here stays', () => {
     const src = populated();
-    const backup = json(M.exportAll(src, NOW));
+    const copy = json(M.exportAll(src, NOW));
     const s = M.emptyState();
     M.putRec(s, task('t_local', NOW - HOUR), NOW);
     M.putRec(s, task('t_2', NOW - 2 * DAY, { desc: 'edited here, later' }), NOW + HOUR);
     M.putHabit(s, habit('h_local', { order: 9 }), NOW);
     M.setCheck(s, 'h_local', TODAY, 1, NOW);
     M.setSettings(s, { haptics: false }, NOW + HOUR);
-    const changed = M.importAll(s, backup);
+    const changed = M.loadAll(s, copy);
     assert.ok(changed.length > 0);
     assert.deepEqual(M.tasks(s).map((r) => r.id).sort(), ['t_1', 't_2', 't_local']);
     assert.equal(s.log.get('t_2').desc, 'edited here, later');
     assert.ok(M.habits(s).some((h) => h.id === 'h_local') && M.habits(s).some((h) => h.id === 'h_gym'));
     assert.equal(M.checkValue(s, 'h_local', TODAY), 1);
     assert.deepEqual(s.settings, { sound: true, haptics: false, motion: true }, 'newer local settings win');
+    // Unlike a restored backup, the copy's running timer, queued task, deletions and flags are all taken.
+    assert.equal(s.active.task.id, 't_run');
+    assert.deepEqual(s.plan, { desc: 'History essay draft' });
+    assert.equal(s.log.get('t_gone').del, 1);
+    assert.equal(M.hasFlag(s, 'tip:home'), true);
   });
 
-  test('only the documents that brought something are reported as changed', () => {
+  test('another tab: its delete, cleared box, removed habit, stopped and started timers and queued task all arrive', () => {
+    const other = populated();
+    const s = M.emptyState();
+    M.loadAll(s, json(M.exportAll(other, 0)));
+    M.removeRec(other, 't_2', NOW);
+    M.setCheck(other, 'h_gym', '2026-11-16', 0, NOW);
+    M.removeHabit(other, 'h_class', NOW);
+    M.setActive(other, 'task', null, NOW);
+    M.setActive(other, 'focus', { id: 'f_run', start: NOW, target: null }, NOW);
+    M.setPlan(other, null, NOW);
+    M.setFlag(other, 'intro', NOW);
+    const changed = M.loadAll(s, json(M.exportAll(other, NOW)));
+    assert.deepEqual([...changed].sort(), ['active', 'checks-2026-11', M.logBucket({ start: NOW - 2 * DAY }), 'meta'].sort());
+    assert.deepEqual(M.tasks(s).map((r) => r.id), ['t_1']);
+    assert.equal(s.log.get('t_2').del, 1);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-11-16'), 0);
+    assert.deepEqual(M.activeHabits(s).map((h) => h.id), ['h_gym']);
+    assert.equal(s.active.task, null);
+    assert.equal(s.active.focus.id, 'f_run');
+    assert.equal(s.plan, null);
+    assert.equal(M.hasFlag(s, 'intro'), true);
+    assert.deepEqual(snapshot(s), snapshot(other));
+  });
+
+  test('only the documents that changed the state are reported', () => {
     const src = populated();
     const dst = M.emptyState();
-    M.importAll(dst, json(M.exportAll(src, NOW)));
+    M.loadAll(dst, json(M.exportAll(src, NOW)));
     M.putRec(src, task('t_new', NOW + HOUR), NOW + 2 * HOUR);
-    assert.deepEqual(M.importAll(dst, json(M.exportAll(src, NOW))), [M.logBucket({ start: NOW + HOUR })]);
+    assert.deepEqual(M.loadAll(dst, json(M.exportAll(src, NOW))), [M.logBucket({ start: NOW + HOUR })]);
+    // A copy that is behind this state changes nothing, so nothing is reported.
+    M.removeRec(dst, 't_new', NOW + 3 * HOUR);
+    M.setCheck(dst, 'h_gym', TODAY, 1, NOW + 3 * HOUR);
+    assert.deepEqual(M.loadAll(dst, json(M.exportAll(src, NOW))), []);
   });
 
-  test('a backup made in an older layout (monthly log documents) is still read', () => {
-    const rec = { ...task('t_1', NOW - DAY), u: NOW };
+  test('a copy saved before "erase everything" (an old cache, a tab left open) brings nothing back', () => {
+    const s = populated();
+    const old = json(M.exportAll(s, NOW - HOUR));
+    M.wipeAll(s, NOW);
+    const snap = snapshot(s);
+    const rev = s.rev;
+    assert.deepEqual(M.loadAll(s, json(old)), []);
+    assert.equal(s.rev, rev);
+    assert.deepEqual(snapshot(s), snap);
+    assert.equal(s.log.size + s.habits.size + s.checks.size, 0);
+    assert.deepEqual([s.active.task, s.plan], [null, null]);
+  });
+
+  test('a copy that carries a newer watermark sweeps this state (the other tab erased everything)', () => {
+    const s = populated();
+    const other = M.emptyState();
+    M.loadAll(other, json(M.exportAll(s, 0)));
+    M.wipeAll(other, NOW);
+    M.putRec(other, task('t_after', NOW + MIN), NOW + HOUR);
+    const changed = M.loadAll(s, json(M.exportAll(other, NOW + HOUR)));
+    assert.ok(changed.includes('meta'));
+    assert.deepEqual([...s.log.keys()], ['t_after']);
+    assert.equal(s.habits.size + s.checks.size, 0);
+    assert.deepEqual([s.active.task, s.plan], [null, null]);
+    assert.deepEqual(snapshot(s), snapshot(other));
+  });
+
+  test('the watermark in a copy applies to the records in it, wherever meta comes in the file', () => {
+    // Put together by hand: it says everything up to NOW was erased, and still lists an older record.
+    const start = NOW - DAY;
+    const bucket = M.logBucket({ start });
+    const log = { v: 1, items: [{ ...task('t_dead', start), u: NOW - HOUR }, { ...task('t_alive', start), u: NOW + HOUR }] };
+    const checks = { v: 1, items: [{ id: 'h_gym@2026-11-17', habit: 'h_gym', day: '2026-11-17', v: 1, at: NOW - DAY, u: NOW - DAY }] };
+    const active = { v: 1, task: { id: 't_run', start: NOW - HOUR }, taskU: NOW - HOUR, focus: null, focusU: 0 };
+    const meta = { v: 1, habits: [], settings: { sound: true, haptics: true, motion: true }, settingsU: 0, flags: { wipedAt: NOW }, plan: null, planU: NOW };
+    const orders = [
+      { meta, active, 'checks-2026-11': checks, [bucket]: log },
+      { active, 'checks-2026-11': checks, [bucket]: log, meta },
+      { [bucket]: log, meta, 'checks-2026-11': checks, active },
+    ];
+    for (const docs of orders) {
+      const s = M.emptyState();
+      const changed = M.loadAll(s, json({ app: 'ghost-lap', v: 1, docs }));
+      // The documents that hold only dead things did not change the state, so they are not reported.
+      assert.deepEqual([...changed].sort(), [bucket, 'meta'].sort(), Object.keys(docs).join(' '));
+      assert.deepEqual([...s.log.keys()], ['t_alive']);
+      assert.equal(s.checks.size, 0);
+      assert.deepEqual(s.active, { task: null, taskU: NOW, focus: null, focusU: NOW });
+      assert.equal(s.flags.wipedAt, NOW);
+      assertSound(s);
+    }
+  });
+
+  test('a copy in the old layout (monthly log documents, yearly check documents) is still read', () => {
+    const old = oldLayoutExport();
+    const [rec, gone] = old.docs['log-2026-11'].items;
+    const [run] = old.docs['log-2026-10'].items;
     const s = M.emptyState();
-    const changed = M.importAll(s, { app: 'ghost-lap', v: 1, docs: { 'log-2026-11': { v: 1, items: [rec] } } });
-    assert.deepEqual(changed, ['log-2026-11']);
-    assert.deepEqual(M.tasks(s).map((r) => r.id), ['t_1']);
-    assert.ok(M.docIds(s).includes(M.logBucket(rec)));
+    const changed = M.loadAll(s, json(old));
+    assert.deepEqual([...changed].sort(), ['checks-2025', 'checks-2026', 'log-2026-10', 'log-2026-11', 'meta']);
+    assert.deepEqual(M.tasks(s), [rec]);
+    assert.deepEqual(M.focusRuns(s), [run]);
+    assert.deepEqual(s.log.get('t_gone'), gone, 'faithfully: the deletion too');
+    assert.deepEqual(M.habits(s).map((h) => h.id), ['h_gym']);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-11-17'), 1);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-01-05'), 2);
+    assert.equal(M.checkValue(s, 'h_gym', '2025-12-31'), 1);
+    // It is filed under the present names from then on.
+    const present = ['active', 'checks-2025-12', 'checks-2026-01', 'checks-2026-11', M.logBucket(rec), M.logBucket(run), M.logBucket(gone), 'meta'];
+    assert.deepEqual(M.docIds(s), [...new Set(present)].sort());
+    assert.deepEqual(M.loadAll(s, json(old)), []);
+    assertSound(s);
+  });
+
+  test('anything that is not a Ghost Lap export is refused with null and changes nothing', () => {
+    const s = populated();
+    const before = snapshot(s);
+    const rev = s.rev;
+    for (const data of NOT_EXPORTS) assert.equal(M.loadAll(s, data), null, JSON.stringify(data));
+    assert.equal(s.rev, rev);
+    assert.deepEqual(snapshot(s), before);
+  });
+
+  test('documents with unknown names in a copy are skipped', () => {
+    const s = M.emptyState();
+    assert.deepEqual(M.loadAll(s, misnamedExport()), []);
+    assert.deepEqual(snapshot(s), snapshot(M.emptyState()));
+    assert.equal(s.rev, 0);
+  });
+
+  test('loadAll survives a copy whose documents are junk', () => {
+    const s = populated();
+    const before = snapshot(s);
+    const data = {
+      app: 'ghost-lap',
+      docs: {
+        meta: null, active: 5, 'log-w2968': [], 'log-w1': 'x', 'checks-2026-11': { items: 'x' }, 'checks-2027-01': { items: [null, {}, { id: 3 }] },
+        'log-w2': { items: [[], [[]], 'x'] },
+      },
+    };
+    assert.deepEqual(M.loadAll(s, data), []);
+    assert.deepEqual(snapshot(s), before);
+  });
+});
+
+// model.js: "Bring a backup file back in. This only ever adds ... Deletions
+// recorded in the file, its running timers and its queued task are ignored,
+// so importing never removes anything. Importing the same file twice changes
+// nothing the second time. Returns the ids of the documents to save."
+describe('model: importAll (restoring a backup file)', () => {
+  const LATER = NOW + DAY; // when the file is brought back in
+
+  test('into an empty state: every live task, focus run, habit and ticked box comes back, with a fresh change time', () => {
+    const src = populated();
+    const backup = json(M.exportAll(src, NOW));
+    const dst = M.emptyState();
+    const { result: dirty, changed } = docsChangedBy(dst, () => M.importAll(dst, json(backup), LATER));
+    // What is restored is what the file holds, apart from the change time.
+    assert.deepEqual(M.tasks(dst).map(strip), M.tasks(src).map(strip));
+    assert.deepEqual(M.focusRuns(dst).map(strip), M.focusRuns(src).map(strip));
+    assert.deepEqual(M.habits(dst).map(strip), M.habits(src).map(strip));
+    assert.deepEqual(byId(M.checks(dst)).map(strip), byId(M.checks(src)).map(strip), 'a ticked box keeps the time it was ticked');
+    assert.deepEqual(M.tasks(dst).map((r) => r.id), ['t_1', 't_2']);
+    assert.deepEqual(M.focusRuns(dst).map((r) => r.id), ['f_1']);
+    assert.deepEqual(M.habits(dst).map((h) => h.id), ['h_gym', 'h_class', 'h_old'], 'archived habits included');
+    assert.equal(M.checks(dst).length, 4);
+    for (const map of [dst.log, dst.habits, dst.checks]) for (const r of map.values()) assert.equal(r.u, LATER, r.id);
+    // Deletions, cleared boxes, the running timer and the queued task are not part of a restore.
+    assert.equal(dst.log.has('t_gone'), false);
+    assert.equal(dst.habits.has('h_gone'), false);
+    assert.equal(dst.checks.has('h_class@2026-11-18'), false);
+    assert.deepEqual(dst.active, { task: null, taskU: 0, focus: null, focusU: 0 });
+    assert.equal(dst.plan, null);
+    assert.equal(dst.planU, 0);
+    assert.equal(dst.flags.wipedAt, undefined);
+    // Settings come with it, because none were ever set here.
+    assert.deepEqual(dst.settings, src.settings);
+    assert.equal(dst.settingsU, LATER);
+    // The documents to save are exactly the ones that now hold something.
+    assert.deepEqual([...dirty].sort(), M.docIds(dst).filter((id) => id !== 'active'));
+    assert.deepEqual([...dirty].sort(), changed);
+    assertSound(dst);
+    // A backup of the restored copy restores to the same data again.
+    const second = M.emptyState();
+    M.importAll(second, json(M.exportAll(dst, LATER)), LATER + DAY);
+    assert.deepEqual(M.tasks(second).map(strip), M.tasks(src).map(strip));
+    assert.deepEqual(M.habits(second).map(strip), M.habits(src).map(strip));
+    assert.deepEqual(byId(M.checks(second)).map(strip), byId(M.checks(src)).map(strip));
+  });
+
+  test('importing the same file twice adds nothing the second time', () => {
+    const backup = json(M.exportAll(populated(), NOW));
+    const s = M.emptyState();
+    assert.ok(M.importAll(s, json(backup), LATER).length > 0);
+    const before = snapshot(s);
+    const rev = s.rev;
+    assert.deepEqual(M.importAll(s, json(backup), LATER), []);
+    assert.deepEqual(M.importAll(s, json(backup), LATER + HOUR), []);
+    assert.equal(s.rev, rev);
+    assert.deepEqual(snapshot(s), before);
+  });
+
+  test('importing a state\'s own backup adds nothing', () => {
+    const s = populated();
+    const before = snapshot(s);
+    const rev = s.rev;
+    assert.deepEqual(M.importAll(s, json(M.exportAll(s, NOW)), LATER), []);
+    assert.equal(s.rev, rev);
+    assert.deepEqual(snapshot(s), before);
+  });
+
+  test('the file is not modified by an import', () => {
+    const backup = json(M.exportAll(populated(), NOW));
+    const copy = json(backup);
+    const s = M.emptyState();
+    M.putRec(s, task('t_local', NOW - HOUR), NOW);
+    M.importAll(s, backup, LATER);
+    assert.deepEqual(backup, copy);
+  });
+
+  test('what is only here stays, and of what is in both the newer version is kept', () => {
+    const src = populated();
+    const backup = json(M.exportAll(src, NOW));
+    const s = M.emptyState();
+    M.putRec(s, task('t_local', NOW - HOUR), NOW);
+    M.putRec(s, task('t_2', NOW - 2 * DAY, { desc: 'edited here, later' }), NOW + HOUR);
+    M.putRec(s, task('t_1', NOW - 9 * DAY, { desc: 'an older wording' }), NOW - 9 * DAY + MIN);
+    M.putHabit(s, habit('h_local', { order: 9 }), NOW);
+    M.putHabit(s, habit('h_class', { name: 'Renamed here, later', order: 1 }), NOW + HOUR);
+    M.putHabit(s, habit('h_gym', { name: 'An older name' }), NOW - 31 * DAY);
+    M.setCheck(s, 'h_local', TODAY, 1, NOW);
+    M.setCheck(s, 'h_gym', '2026-11-16', 2, NOW + HOUR); // here: excused, later than the file's "done"
+    M.setCheck(s, 'h_gym', '2026-11-17', 1, NOW - 2 * DAY); // here: done, earlier than the file's "excused"
+    M.setCheck(s, 'h_class', '2026-11-17', 1, NOW - 5 * DAY); // the same value as the file, ticked earlier
+    M.setSettings(s, { haptics: false }, NOW - 20 * DAY); // set here, before the file's settings were
+    M.setPlan(s, { desc: 'Mine' }, NOW);
+    const keptCheck = json(s.checks.get('h_class@2026-11-17'));
+    const { result: dirty, changed } = docsChangedBy(s, () => M.importAll(s, json(backup), LATER));
+    assert.deepEqual(M.tasks(s).map((r) => r.id).sort(), ['t_1', 't_2', 't_local']);
+    assert.equal(s.log.get('t_2').desc, 'edited here, later');
+    assert.equal(s.log.get('t_2').u, NOW + HOUR);
+    assert.deepEqual(s.log.get('t_1'), { ...src.log.get('t_1'), u: LATER }, 'the newer version in the file replaces the older one here');
+    assert.deepEqual(M.focusRuns(s).map((r) => r.id), ['f_1']);
+    assert.deepEqual(M.habits(s).map((h) => h.id), ['h_gym', 'h_class', 'h_old', 'h_local']);
+    assert.equal(s.habits.get('h_class').name, 'Renamed here, later');
+    assert.equal(s.habits.get('h_gym').name, 'Gym');
+    assert.equal(M.checkValue(s, 'h_local', TODAY), 1);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-11-16'), 2);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-11-17'), 2);
+    assert.deepEqual(json(s.checks.get('h_class@2026-11-17')), keptCheck, 'a box with the same value is left alone');
+    assert.equal(M.checkValue(s, 'h_gym', '2025-12-31'), 1);
+    assert.equal(M.checkValue(s, 'h_class', '2026-11-18'), 0);
+    assert.deepEqual(s.settings, { sound: true, haptics: false, motion: true }, 'settings set here are kept, even older ones');
+    assert.equal(s.settingsU, NOW - 20 * DAY);
+    assert.deepEqual(s.plan, { desc: 'Mine' });
+    assert.deepEqual([...dirty].sort(), changed, 'the documents named are the ones that changed');
+    assert.ok(dirty.includes('meta') && dirty.includes('checks-2026-11') && dirty.includes('checks-2025-12'));
+    assertSound(s);
+  });
+
+  test('a backup taken before "erase everything" can be restored afterwards', () => {
+    const s = populated();
+    const backup = json(M.exportAll(s, NOW - HOUR));
+    M.wipeAll(s, NOW);
+    assert.deepEqual(M.tasks(s), []);
+    // Read as a saved copy it brings nothing back: everything in it is from before the watermark.
+    assert.deepEqual(M.loadAll(s, json(backup)), []);
+    assert.equal(s.log.size + s.habits.size + s.checks.size, 0);
+    // Imported as a backup, everything live in it returns.
+    const changed = M.importAll(s, json(backup), NOW + MIN);
+    assert.notEqual(changed, null);
+    assert.ok(changed.length > 0);
+    assert.deepEqual(M.tasks(s).map((r) => r.id), ['t_1', 't_2']);
+    assert.deepEqual(M.focusRuns(s).map((r) => r.id), ['f_1']);
+    assert.deepEqual(M.activeHabits(s).map((h) => h.id), ['h_gym', 'h_class']);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-11-16'), 1);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-11-17'), 2);
+    for (const map of [s.log, s.habits, s.checks]) for (const r of map.values()) assert.equal(r.u, NOW + MIN, r.id);
+    // The timer that was running and the queued task stay erased, and the watermark stands.
+    assert.deepEqual([s.active.task, s.active.focus, s.plan], [null, null, null]);
+    assert.equal(s.flags.wipedAt, NOW);
+    assertSound(s);
+    assert.deepEqual(M.importAll(s, json(backup), NOW + HOUR), [], 'and a second import adds nothing');
+  });
+
+  test('a restore after a wipe also works on a clock that is behind the watermark', () => {
+    const s = populated();
+    const backup = json(M.exportAll(s, NOW - HOUR));
+    M.wipeAll(s, NOW + 10 * MIN); // erased by a device whose clock is ten minutes fast
+    const W = s.flags.wipedAt;
+    assert.ok(M.importAll(s, json(backup), NOW + MIN).length > 0);
+    assert.deepEqual(M.tasks(s).map((r) => r.id), ['t_1', 't_2']);
+    for (const map of [s.log, s.habits, s.checks]) for (const r of map.values()) assert.equal(r.u, W + 1, r.id);
+    assert.equal(s.checks.get('h_gym@2026-11-16').at, NOW - 2 * DAY, 'the time the box was ticked is the original one');
+    assertSound(s);
+    assert.deepEqual(M.importAll(s, json(backup), NOW + 2 * MIN), []);
+  });
+
+  test('records restored after a wipe reach the other devices and are not erased again', () => {
+    const a = populated();
+    const b = M.emptyState();
+    const store = {};
+    settle([a, b], store);
+    const backup = json(M.exportAll(a, NOW - HOUR));
+    M.wipeAll(a, NOW);
+    settle([a, b], store);
+    assert.equal(b.log.size + b.habits.size + b.checks.size, 0);
+    // Restored on the other device, whose clock is a minute behind the one that wiped.
+    const dirty = M.importAll(b, json(backup), NOW - MIN);
+    assert.ok(dirty.length > 0);
+    // Saving the documents importAll names is all it takes (it is what the app does).
+    for (const id of dirty) store[id] = json(M.docBody(b, id));
+    assert.deepEqual(syncWithStore(b, store), { changed: false, wrote: [] });
+    assert.notEqual(settle([a, b], store), -1);
+    for (const s of [a, b]) {
+      assert.deepEqual(M.tasks(s).map((r) => r.id), ['t_1', 't_2']);
+      assert.deepEqual(M.activeHabits(s).map((h) => h.id), ['h_gym', 'h_class']);
+      assert.equal(M.checkValue(s, 'h_gym', '2026-11-16'), 1);
+    }
+    assert.deepEqual(snapshot(a), snapshot(b));
+    // A third device that never heard of the wipe and still holds the originals ends the same.
+    const c = M.emptyState();
+    M.loadAll(c, json(backup));
+    assert.equal(c.active.task.id, 't_run');
+    assert.notEqual(settle([c, a, b], store), -1);
+    assert.deepEqual(snapshot(c), snapshot(a));
+    assert.deepEqual(M.tasks(c).map((r) => r.id), ['t_1', 't_2']);
+    assert.equal(c.active.task, null, 'its copy of the erased timer is gone');
+  });
+
+  test('a record, habit or box deleted here comes back from a backup that still has it', () => {
+    const s = populated();
+    const backup = json(M.exportAll(s, NOW));
+    M.removeRec(s, 't_2', NOW + HOUR);
+    M.removeHabit(s, 'h_class', NOW + HOUR);
+    M.setCheck(s, 'h_gym', '2026-11-16', 0, NOW + HOUR);
+    // The clock at the time of the import is behind the times of those deletions.
+    const { result: dirty, changed } = docsChangedBy(s, () => M.importAll(s, json(backup), NOW));
+    assert.deepEqual(M.tasks(s).map((r) => r.id), ['t_1', 't_2']);
+    assert.deepEqual(M.activeHabits(s).map((h) => h.id), ['h_gym', 'h_class']);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-11-16'), 1);
+    // Each is stamped after the deletion it undoes, so a device that still holds the deletion takes it back too.
+    assert.equal(s.log.get('t_2').u, NOW + HOUR + 1);
+    assert.equal(s.habits.get('h_class').u, NOW + HOUR + 1);
+    assert.deepEqual(s.checks.get('h_gym@2026-11-16'), { id: 'h_gym@2026-11-16', habit: 'h_gym', day: '2026-11-16', v: 1, at: NOW - 2 * DAY, u: NOW + HOUR + 1 });
+    assert.deepEqual([...dirty].sort(), ['checks-2026-11', M.logBucket({ start: NOW - 2 * DAY }), 'meta'].sort());
+    assert.deepEqual([...dirty].sort(), changed);
+    // What the file itself holds as deleted stays deleted.
+    assert.equal(s.log.get('t_gone').del, 1);
+    assert.equal(s.habits.get('h_gone').del, 1);
+    assert.equal(M.checkValue(s, 'h_class', '2026-11-18'), 0);
+  });
+
+  test('a tombstone or a cleared box in the backup does not delete what is live here', () => {
+    const other = M.emptyState();
+    M.putRec(other, task('t_1', NOW - DAY), NOW - DAY + HOUR);
+    M.putHabit(other, habit('h_gym'), NOW - DAY);
+    M.setCheck(other, 'h_gym', '2026-11-17', 1, NOW - DAY);
+    const here = M.emptyState();
+    M.loadAll(here, json(M.exportAll(other, 0)));
+    // The other copy then deleted all three, and its backup is imported here.
+    M.removeRec(other, 't_1', NOW);
+    M.removeHabit(other, 'h_gym', NOW);
+    M.setCheck(other, 'h_gym', '2026-11-17', 0, NOW);
+    const backup = json(M.exportAll(other, NOW));
+    const before = snapshot(here);
+    const rev = here.rev;
+    assert.deepEqual(M.importAll(here, json(backup), LATER), []);
+    assert.equal(here.rev, rev);
+    assert.deepEqual(snapshot(here), before);
+    assert.deepEqual(M.tasks(here).map((r) => r.id), ['t_1']);
+    assert.deepEqual(M.habits(here).map((h) => h.id), ['h_gym']);
+    assert.equal(M.checkValue(here, 'h_gym', '2026-11-17'), 1);
+    // Tombstones for things this state never had are not taken on either.
+    const fresh = M.emptyState();
+    assert.deepEqual(M.importAll(fresh, json(backup), LATER), []);
+    assert.equal(fresh.log.size + fresh.habits.size + fresh.checks.size, 0);
+    // The same file read as a saved copy is a faithful merge, and does delete.
+    M.loadAll(here, json(backup));
+    assert.deepEqual(M.tasks(here), []);
+    assert.deepEqual(M.habits(here), []);
+    assert.equal(M.checkValue(here, 'h_gym', '2026-11-17'), 0);
+  });
+
+  test('importing never deletes anything: not a record, not the running timer, not the queued task', () => {
+    const other = M.emptyState();
+    M.putRec(other, task('t_1', NOW - DAY), NOW - DAY + HOUR);
+    const here = M.emptyState();
+    M.loadAll(here, json(M.exportAll(other, 0)));
+    M.setActive(here, 'task', { id: 't_run', desc: 'Essay', start: NOW - HOUR }, NOW - HOUR);
+    M.setPlan(here, { desc: 'Next: lab report' }, NOW - HOUR);
+    // The other copy deleted the record and has no timer or plan; its backup is imported here.
+    M.removeRec(other, 't_1', NOW);
+    M.setActive(other, 'task', null, NOW);
+    M.setPlan(other, null, NOW);
+    assert.deepEqual(M.importAll(here, json(M.exportAll(other, NOW)), LATER), []);
+    assert.deepEqual(M.tasks(here).map((r) => r.id), ['t_1']);
+    assert.equal(here.active.task && here.active.task.id, 't_run');
+    assert.equal(here.active.taskU, NOW - HOUR);
+    assert.deepEqual(here.plan, { desc: 'Next: lab report' });
+    assert.equal(here.planU, NOW - HOUR);
+  });
+
+  test('a running timer, a queued task and an erase recorded in the backup are not brought in', () => {
+    // The device that made the backup had erased everything and then carried on.
+    const other = M.emptyState();
+    M.wipeAll(other, NOW);
+    M.putRec(other, task('t_new', NOW + HOUR), NOW + 2 * HOUR);
+    M.setActive(other, 'task', { id: 't_run', desc: 'Chem lab report', start: NOW + 2 * HOUR }, NOW + 2 * HOUR);
+    M.setActive(other, 'focus', { id: 'f_run', start: NOW + 2 * HOUR }, NOW + 2 * HOUR);
+    M.setPlan(other, { desc: 'History essay draft' }, NOW + 2 * HOUR);
+    const backup = json(M.exportAll(other, NOW + 3 * HOUR));
+    assert.equal(backup.docs.meta.flags.wipedAt, NOW);
+    assert.equal(backup.docs.active.task.id, 't_run');
+    const make = () => {
+      const s = M.emptyState();
+      M.putRec(s, task('t_mine', NOW - DAY), NOW - DAY + HOUR); // older than the erase recorded in the file
+      M.putHabit(s, habit('h_mine'), NOW - DAY);
+      M.setCheck(s, 'h_mine', '2026-11-17', 1, NOW - DAY);
+      return s;
+    };
+    const here = make();
+    assert.deepEqual(M.importAll(here, json(backup), LATER), [M.logBucket({ start: NOW + HOUR })]);
+    assert.deepEqual(M.tasks(here).map((r) => r.id), ['t_mine', 't_new']);
+    assert.deepEqual(M.habits(here).map((h) => h.id), ['h_mine']);
+    assert.equal(M.checkValue(here, 'h_mine', '2026-11-17'), 1);
+    assert.deepEqual(here.active, { task: null, taskU: 0, focus: null, focusU: 0 });
+    assert.equal(here.plan, null);
+    assert.equal(here.planU, 0);
+    assert.equal(here.flags.wipedAt, undefined, 'the erase in the file is not carried out here');
+    // The same file read as a saved copy does all three.
+    const tab = make();
+    M.loadAll(tab, json(backup));
+    assert.deepEqual(M.tasks(tab).map((r) => r.id), ['t_new']);
+    assert.equal(tab.habits.size + tab.checks.size, 0);
+    assert.equal(tab.active.task.id, 't_run');
+    assert.equal(tab.active.focus.id, 'f_run');
+    assert.deepEqual(tab.plan, { desc: 'History essay draft' });
+  });
+
+  test('settings come from the backup only when none were ever set here', () => {
+    const src = M.emptyState();
+    M.setSettings(src, { sound: false, motion: false }, NOW);
+    const backup = json(M.exportAll(src, NOW));
+    // Never set here: taken, and meta is to be saved.
+    const fresh = M.emptyState();
+    assert.deepEqual(M.importAll(fresh, json(backup), LATER), ['meta']);
+    assert.deepEqual(fresh.settings, { sound: false, haptics: true, motion: false });
+    assert.equal(fresh.settingsU, LATER);
+    assert.deepEqual(M.importAll(fresh, json(backup), LATER + 1), [], 'only once');
+    // Set here, even long before the file's were: kept.
+    const mine = M.emptyState();
+    M.setSettings(mine, { haptics: false }, NOW - 30 * DAY);
+    assert.deepEqual(M.importAll(mine, json(backup), LATER), []);
+    assert.deepEqual(mine.settings, { sound: true, haptics: false, motion: true });
+    assert.equal(mine.settingsU, NOW - 30 * DAY);
+    // A file whose settings were never set (settingsU 0) changes nothing, whatever it lists.
+    const never = json(backup);
+    never.docs.meta.settingsU = 0;
+    const other = M.emptyState();
+    assert.deepEqual(M.importAll(other, never, LATER), []);
+    assert.deepEqual(other.settings, { sound: true, haptics: true, motion: true });
+    assert.equal(other.settingsU, 0);
+    // Keys the file lacks are filled from the defaults.
+    const partial = json(backup);
+    partial.docs.meta.settings = { sound: false };
+    const filled = M.emptyState();
+    M.importAll(filled, partial, LATER);
+    assert.deepEqual(filled.settings, { sound: false, haptics: true, motion: true });
+  });
+
+  test('only the documents that need saving are named', () => {
+    const src = populated();
+    const dst = M.emptyState();
+    M.importAll(dst, json(M.exportAll(src, NOW)), LATER);
+    M.putRec(src, task('t_new', NOW + HOUR), NOW + 2 * HOUR);
+    M.setCheck(src, 'h_gym', '2027-01-04', 1, NOW + 2 * HOUR);
+    const dirty = M.importAll(dst, json(M.exportAll(src, NOW + 2 * HOUR)), LATER + HOUR);
+    assert.deepEqual([...dirty].sort(), ['checks-2027-01', M.logBucket({ start: NOW + HOUR })].sort());
+  });
+
+  test('a newer version in the backup whose start is in another week names both weeks', () => {
+    const monday = Date.UTC(2026, 10, 16);
+    const s = M.emptyState();
+    M.putRec(s, task('t_1', monday - HOUR), NOW);
+    const file = M.emptyState();
+    M.putRec(file, task('t_1', monday + HOUR, { desc: 'start corrected' }), NOW + 5);
+    const { result: dirty, changed } = docsChangedBy(s, () => M.importAll(s, json(M.exportAll(file, NOW + 5)), LATER));
+    assert.deepEqual([...dirty].sort(), [M.logBucket({ start: monday - HOUR }), M.logBucket({ start: monday + HOUR })].sort());
+    assert.deepEqual([...dirty].sort(), changed);
+    assert.equal(s.log.get('t_1').start, monday + HOUR);
+    assert.deepEqual(M.docBody(s, M.logBucket({ start: monday - HOUR })).items, []);
+  });
+
+  test('an old-layout backup (monthly log documents, yearly check documents, no `at`) is still read', () => {
+    const old = oldLayoutExport();
+    const [rec] = old.docs['log-2026-11'].items;
+    const [run] = old.docs['log-2026-10'].items;
+    const s = M.emptyState();
+    const dirty = M.importAll(s, json(old), LATER);
+    assert.deepEqual([...dirty].sort(), ['checks-2025-12', 'checks-2026-01', 'checks-2026-11', M.logBucket(rec), M.logBucket(run), 'meta'].sort());
+    assert.deepEqual(M.tasks(s).map(strip), [strip(rec)]);
+    assert.deepEqual(M.focusRuns(s).map(strip), [strip(run)]);
+    assert.equal(s.log.has('t_gone'), false, 'its tombstone is left out');
+    assert.deepEqual(M.habits(s).map((h) => h.id), ['h_gym']);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-11-17'), 1);
+    assert.equal(M.checkValue(s, 'h_gym', '2026-01-05'), 2);
+    assert.equal(M.checkValue(s, 'h_gym', '2025-12-31'), 1);
+    // With no `at` in the file, the old change time is the time the box was ticked.
+    assert.deepEqual(s.checks.get('h_gym@2026-11-17'), { id: 'h_gym@2026-11-17', habit: 'h_gym', day: '2026-11-17', v: 1, at: NOW - DAY, u: LATER });
+    // Everything is filed under the present names.
+    assert.deepEqual(M.docIds(s), [...dirty, 'active'].sort());
+    assert.deepEqual(M.importAll(s, json(old), LATER + HOUR), []);
+    assertSound(s);
   });
 
   test('anything that is not a Ghost Lap backup is refused with null and changes nothing', () => {
     const s = populated();
     const before = snapshot(s);
     const rev = s.rev;
-    const notBackups = [
-      null, undefined, 0, 5, '', 'ghost-lap', true, [], [1, 2], {}, { app: 'ghost-lap' }, { app: 'ghost-lap', docs: null },
-      { app: 'ghost-lap', docs: 'x' }, { app: 'ghost-lap', docs: 7 }, { app: 'other-app', docs: {} }, { docs: { meta: {} } },
-    ];
-    for (const data of notBackups) assert.equal(M.importAll(s, data), null, JSON.stringify(data));
+    for (const data of NOT_EXPORTS) assert.equal(M.importAll(s, data, LATER), null, JSON.stringify(data));
     assert.equal(s.rev, rev);
     assert.deepEqual(snapshot(s), before);
   });
 
   test('documents with unknown names in a backup are skipped', () => {
     const s = M.emptyState();
+    assert.deepEqual(M.importAll(s, misnamedExport(), LATER), []);
+    assert.deepEqual(snapshot(s), snapshot(M.emptyState()));
+    assert.equal(s.rev, 0);
+  });
+
+  test('records in a backup that are not usable are left out, and the rest comes in', () => {
+    const backup = json(M.exportAll(populated(), NOW));
+    const bucket = M.logBucket({ start: NOW - 2 * DAY });
+    backup.docs[bucket].items.push(
+      { id: 't_nostart', kind: 'task', desc: 'no times', u: NOW },
+      { id: 't_noend', kind: 'task', start: NOW - 2 * DAY, u: NOW },
+      { id: 7, kind: 'task', start: NOW - 2 * DAY, end: NOW, ms: 1, u: NOW },
+      null,
+      'x',
+    );
+    backup.docs['checks-2026-11'].items.push(
+      { id: 'h_gym@x', habit: 'h_gym', v: 1, u: NOW },
+      { id: 'h_gym@2026-11-30', habit: 'h_gym', day: '2026-11-30', v: 7, u: NOW },
+      { id: 'h_gym@2026-11-29', day: '2026-11-29', v: 1, u: NOW },
+    );
+    backup.docs.meta.habits.push({ id: 'h_noname', days: [], u: NOW }, { id: 'h_nodays', name: 'x', u: NOW }, 5);
+    const s = M.emptyState();
+    assert.doesNotThrow(() => M.importAll(s, backup, LATER));
+    assert.deepEqual(M.tasks(s).map((r) => r.id), ['t_1', 't_2']);
+    assert.deepEqual(M.habits(s).map((h) => h.id), ['h_gym', 'h_class', 'h_old']);
+    assert.equal(M.checks(s).length, 4);
+    assert.equal(s.log.size + s.habits.size + s.checks.size, 3 + 3 + 4);
+    assertSound(s);
+    assert.doesNotThrow(() => JSON.stringify(M.exportAll(s, NOW)));
+  });
+
+  test('importAll survives a backup whose documents are junk', () => {
+    const s = populated();
+    const before = snapshot(s);
     const data = {
       app: 'ghost-lap',
       docs: {
-        bogus: { items: [{ id: 'x', u: 1 }] },
-        'meta ': { habits: [{ id: 'h', u: 1 }] },
-        'checks-26': { items: [{ id: 'h@2026-01-01', day: '2026-01-01', v: 1, u: 1 }] },
-        logs: { items: [{ id: 't', kind: 'task', start: NOW, u: 1 }] },
+        meta: null, active: 5, 'log-w2968': [], 'log-w1': 'x', 'checks-2026-11': { items: 'x' }, 'checks-2027-01': { items: [null, {}, { id: 3 }] },
+        'log-w2': { items: [[], [[]], 'x'] }, 'checks-2026': 7, 'log-2026-11': { items: { 0: { id: 'x' } } },
       },
     };
-    assert.deepEqual(M.importAll(s, data), []);
-    assert.equal(s.log.size + s.habits.size + s.checks.size, 0);
+    assert.deepEqual(M.importAll(s, data, LATER), []);
+    assert.deepEqual(snapshot(s), before);
   });
 
-  test('a backup taken before "erase everything" can be restored afterwards',
-    { todo: 'BUG: importAll merges by u, so after wipeAll every record in an earlier backup loses to its tombstone; importAll returns [] and nothing comes back' },
-    () => {
-      const s = populated();
-      const backup = json(M.exportAll(s, NOW - HOUR));
-      M.wipeAll(s, NOW);
-      assert.deepEqual(M.tasks(s), []);
-      const changed = M.importAll(s, json(backup));
-      assert.notEqual(changed, null);
-      assert.deepEqual(M.tasks(s).map((r) => r.id), ['t_1', 't_2']);
-      assert.deepEqual(M.activeHabits(s).map((h) => h.id), ['h_gym', 'h_class']);
-      assert.equal(M.checkValue(s, 'h_gym', '2026-11-16'), 1);
-    });
-
-  test('importing never deletes anything (as the comment on importAll says)',
-    { todo: 'BUG: a backup that holds a newer tombstone, a stopped timer or a cleared plan removes the live record, the running timer and the plan' },
-    () => {
-      const other = M.emptyState();
-      M.putRec(other, task('t_1', NOW - DAY), NOW - DAY + HOUR);
+  test('randomised: importAll only adds, names exactly the documents it changed, and a second import adds nothing', () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const label = `seed ${seed}`;
+      const rand = rng(seed * 104729);
+      let tick = NOW;
+      const clock = () => (tick += 1 + Math.floor(rand() * 5));
       const here = M.emptyState();
-      M.importAll(here, json(M.exportAll(other, 0)));
-      M.setActive(here, 'task', { id: 't_run', desc: 'Essay', start: NOW - HOUR }, NOW - HOUR);
-      M.setPlan(here, { desc: 'Next: lab report' }, NOW - HOUR);
-      // The other copy deleted the record and has no timer or plan; its backup is imported here.
-      M.removeRec(other, 't_1', NOW);
-      M.setActive(other, 'task', null, NOW);
-      M.setPlan(other, null, NOW);
-      M.importAll(here, json(M.exportAll(other, NOW)));
-      assert.deepEqual(M.tasks(here).map((r) => r.id), ['t_1']);
-      assert.equal(here.active.task && here.active.task.id, 't_run');
-      assert.deepEqual(here.plan, { desc: 'Next: lab report' });
+      const file = M.emptyState();
+      randomEdits(file, rand, clock, 'file');
+      if (rand() < 0.5) pull(here, file); // sometimes the two share a history
+      randomEdits(here, rand, clock, 'here');
+      randomEdits(file, rand, clock, 'file2');
+      const backup = json(M.exportAll(file, 0));
+      const before = liveParts(here);
+      const rest = () => json({ active: here.active, plan: here.plan, planU: here.planU, wipedAt: here.flags.wipedAt || 0 });
+      const restBefore = rest();
+      const settingsBefore = json([here.settings, here.settingsU]);
+      const at = tick + 1000; // this clock is ahead of every stamp in the file
+      const { result: dirty, changed } = docsChangedBy(here, () => M.importAll(here, json(backup), at));
+      assert.deepEqual([...dirty].sort(), changed, `${label}: the documents named are the ones that changed`);
+      const after = liveParts(here);
+      const theirs = liveParts(file);
+      for (const kind of ['log', 'habits', 'checks']) {
+        for (const [id, was] of before[kind]) {
+          assert.ok(after[kind].has(id), `${label}: ${id} was removed`);
+          if (!theirs[kind].has(id)) assert.deepEqual(json(after[kind].get(id)), json(was), `${label}: ${id} is not in the file and was changed`);
+        }
+        for (const [id, inFile] of theirs[kind]) {
+          const was = before[kind].get(id);
+          const now = after[kind].get(id);
+          assert.ok(now, `${label}: ${id} from the file is missing`);
+          if (!was) assert.deepEqual(strip(json(now)), strip(json(inFile)), `${label}: ${id} was not restored as the file has it`);
+          else if (inFile.u <= was.u) assert.deepEqual(json(now), json(was), `${label}: ${id} is newer here and was changed`);
+          else if (kind === 'checks') assert.equal(now.v, inFile.v, `${label}: ${id}`);
+          else assert.deepEqual(strip(json(now)), strip(json(inFile)), `${label}: ${id} is newer in the file and was not taken`);
+        }
+      }
+      assert.deepEqual(rest(), restBefore, `${label}: timers, queued task and watermark`);
+      if (settingsBefore[1]) assert.deepEqual(json([here.settings, here.settingsU]), settingsBefore, `${label}: settings set here`);
+      else if (file.settingsU) assert.deepEqual(here.settings, file.settings, `${label}: settings from the file`);
+      assertSound(here, label);
+      const snap = snapshot(here);
+      const rev = here.rev;
+      assert.deepEqual(M.importAll(here, json(backup), at), [], `${label}: second import`);
+      assert.deepEqual(M.importAll(here, json(backup), at + 5), [], `${label}: third import`);
+      assert.equal(here.rev, rev, label);
+      assert.deepEqual(snapshot(here), snap, label);
+    }
+  });
+
+  test('importing twice adds nothing the second time, also when the file was stamped by a faster clock',
+    { todo: 'BUG: importAll puts a record or habit in again whenever the file\'s u is later than the copy it restored a moment ago (stamped with this clock), so a file from a device with a fast clock is re-imported and re-stamped on every import' },
+    () => {
+      const fast = NOW + 2 * MIN; // the device that made the backup runs two minutes fast
+      const src = M.emptyState();
+      M.putRec(src, task('t_1', NOW - HOUR), fast);
+      M.putHabit(src, habit('h_gym'), fast);
+      M.setCheck(src, 'h_gym', TODAY, 1, fast);
+      const backup = json(M.exportAll(src, fast));
+      const s = M.emptyState();
+      assert.deepEqual(M.importAll(s, json(backup), NOW).sort(), ['checks-2026-11', M.logBucket({ start: NOW - HOUR }), 'meta'].sort());
+      const rev = s.rev;
+      assert.deepEqual(M.importAll(s, json(backup), NOW + 1000), []);
+      assert.equal(s.rev, rev);
     });
 });
 
+// model.js: "Stored data can be damaged or hand-edited. A record that is not
+// usable is ignored rather than adopted, so that one bad entry cannot break
+// saving."
 describe('model: malformed documents', () => {
   const BODIES = [
     null, undefined, 0, 1, '', 'text', true, false, NaN,
@@ -1953,11 +3448,23 @@ describe('model: malformed documents', () => {
     { plan: 'essay', planU: 5 }, { plan: 7, planU: 5 }, { plan: [], planU: [] }, { planU: 'x' },
     { task: null, taskU: 'soon' }, { taskU: {}, focusU: [] }, { task: {}, focus: {} },
     { habits: [{ id: 'h' }], settings: [1, 2], settingsU: 5, flags: [1, 2], plan: 'p', planU: {} },
+    // Nearly right, with a change time newer than anything in populated().
+    { items: [{ id: 't_x', kind: 'task', start: NOW, u: NOW + 1 }, { id: 't_1', kind: 'task', desc: 'no times', u: NOW + 1 }] },
+    { items: [{ id: 't_x', kind: 'task', start: 'yesterday', end: 'today', ms: 'long', u: NOW + 1 }] },
+    { items: [{ id: 't_x', start: NOW, end: NOW + MIN, ms: MIN, u: NOW + 1 }, { id: 't_2', del: 1, u: NOW + 1 }] },
+    { items: [{ id: 'h_gym@x', habit: 'h_gym', v: 1, u: NOW + 1 }, { id: 'h_gym@2026-11-16', habit: 'h_gym', day: 20261116, v: 1, u: NOW + 1 }] },
+    { items: [{ id: 'h_gym@2026-11-17', habit: 'h_gym', day: '2026-11-17', v: 3, u: NOW + 1 }, { id: 'c', habit: 7, day: '2026-11-18', v: 1, u: NOW + 1 }] },
+    { habits: [{ id: 'h_gym', u: NOW + 1 }, { id: 'h_class', name: 'Gym', u: NOW + 1 }, { id: 'h_z', name: 7, days: 'MWF', u: NOW + 1 }] },
+    { task: 'garbage', taskU: NOW + 1, focus: {}, focusU: NOW + 1 },
+    { task: { id: 't' }, taskU: NOW + 1, focus: { start: NOW }, focusU: NOW + 1 },
+    { task: [1], taskU: NOW + 2, focus: 7, focusU: NOW + 2 },
+    { flags: { wipedAt: 'never', intro: NaN } },
+    { flags: { wipedAt: NOW + 5 * DAY } },
   ];
-  const DOC_IDS = ['meta', 'active', 'log-w2968', 'log-2026-11', 'checks-2026', 'something-else'];
+  const DOC_IDS = ['meta', 'active', 'log-w2968', 'log-2026-11', 'checks-2026-11', 'checks-2026', 'something-else'];
 
   /** Everything the app does with a state after a merge. */
-  function exercise(state) {
+  function exercise(state, label) {
     M.docIds(state);
     for (const id of M.docIds(state)) M.docBody(state, id);
     JSON.stringify(M.exportAll(state, NOW));
@@ -1969,9 +3476,10 @@ describe('model: malformed documents', () => {
     M.checkValue(state, 'h_gym', TODAY);
     M.hasFlag(state, 'a');
     for (const id of DOC_IDS) M.mergeDoc(state, id, null);
+    assertSound(state, label);
   }
 
-  test('no malformed body throws, into an empty state or a full one', () => {
+  test('no malformed body throws or leaves something unusable behind, in an empty state or a full one', () => {
     for (const body of BODIES) {
       for (const id of DOC_IDS) {
         const label = `${id} <- ${JSON.stringify(body)}`;
@@ -1982,10 +3490,27 @@ describe('model: malformed documents', () => {
             assert.equal(typeof res.changed, 'boolean', label);
             assert.equal(typeof res.ahead, 'boolean', label);
             M.mergeDoc(s, id, body);
-            exercise(s);
+            exercise(s, label);
             M.wipeAll(s, NOW + DAY);
-            exercise(s);
+            exercise(s, label);
           }, label);
+        }
+      }
+    }
+  });
+
+  test('no malformed document in a saved copy or a backup throws or leaves something unusable behind', () => {
+    for (const body of BODIES) {
+      for (const id of DOC_IDS) {
+        const label = `${id} <- ${JSON.stringify(body)}`;
+        for (const read of [(s, data) => M.loadAll(s, data), (s, data) => M.importAll(s, data, NOW + DAY)]) {
+          for (const make of [M.emptyState, populated]) {
+            const s = make();
+            assert.doesNotThrow(() => {
+              assert.ok(Array.isArray(read(s, { app: 'ghost-lap', v: 1, docs: { [id]: body } })), label);
+              exercise(s, label);
+            }, label);
+          }
         }
       }
     }
@@ -2017,7 +3542,7 @@ describe('model: malformed documents', () => {
     }
   });
 
-  test('records without a string id are skipped, and the good ones beside them are taken', () => {
+  test('records without a string id are skipped, the good ones beside them are taken, and the document is to be rewritten', () => {
     const good = { ...task('t_good', NOW - HOUR), u: NOW };
     const junk = [
       null, 7, 'x', [], {},
@@ -2028,23 +3553,201 @@ describe('model: malformed documents', () => {
     ];
     const s = M.emptyState();
     const bucket = M.logBucket(good);
-    assert.deepEqual(M.mergeDoc(s, bucket, { items: [...junk, good, ...junk] }), { changed: true, ahead: false });
+    assert.deepEqual(M.mergeDoc(s, bucket, { items: [...junk, good, ...junk] }), { changed: true, ahead: true });
     assert.deepEqual([...s.log.keys()], ['t_good']);
+    // What is written back is the good record alone, and that settles it.
+    assert.deepEqual(M.docBody(s, bucket).items, [good]);
+    assert.deepEqual(M.mergeDoc(s, bucket, json(M.docBody(s, bucket))), { changed: false, ahead: false });
     const onlyJunk = M.emptyState();
-    assert.deepEqual(M.mergeDoc(onlyJunk, bucket, { items: junk }), { changed: false, ahead: false });
+    assert.deepEqual(M.mergeDoc(onlyJunk, bucket, { items: junk }), { changed: false, ahead: true });
     assert.equal(onlyJunk.log.size, 0);
     assert.equal(onlyJunk.rev, 0);
     const meta = M.emptyState();
-    assert.deepEqual(M.mergeDoc(meta, 'meta', { habits: junk }), { changed: false, ahead: false });
+    assert.deepEqual(M.mergeDoc(meta, 'meta', { habits: junk }), { changed: false, ahead: true });
     assert.equal(meta.habits.size, 0);
     const chk = M.emptyState();
-    assert.deepEqual(M.mergeDoc(chk, 'checks-2026', { items: junk }), { changed: false, ahead: false });
+    assert.deepEqual(M.mergeDoc(chk, 'checks-2026-11', { items: junk }), { changed: false, ahead: true });
     assert.equal(chk.checks.size, 0);
   });
 
-  test('records that have an id but are missing other fields do not throw', () => {
+  const START = NOW - HOUR;
+  const BUCKET = M.logBucket({ start: START });
+  const without = (rec, key) => {
+    const { [key]: dropped, ...rest } = rec;
+    return rest;
+  };
+
+  test('a log record needs a string id, a numeric start and, unless deleted, a kind, a numeric end and ms', () => {
+    const whole = { id: 't_x', kind: 'task', start: START, end: START + MIN, ms: MIN, u: NOW };
+    const unusable = {
+      'no id': without(whole, 'id'),
+      'an id that is a number': { ...whole, id: 42 },
+      'an id that is null': { ...whole, id: null },
+      'no start': without(whole, 'start'),
+      'a start that is text': { ...whole, start: 'yesterday' },
+      'a start that is a number in quotes': { ...whole, start: String(START) },
+      'a start that is null': { ...whole, start: null },
+      'a start that is NaN': { ...whole, start: NaN },
+      'a start that is infinite': { ...whole, start: Infinity },
+      'no kind': without(whole, 'kind'),
+      'a kind the app does not have': { ...whole, kind: 'nap' },
+      'no end': without(whole, 'end'),
+      'an end that is text': { ...whole, end: 'today' },
+      'no ms': without(whole, 'ms'),
+      'ms that is text': { ...whole, ms: 'long' },
+      'ms that is NaN': { ...whole, ms: NaN },
+      'a tombstone with no start': { id: 't_x', kind: 'task', u: NOW, del: 1 },
+      'a tombstone with no id': { kind: 'task', start: START, u: NOW, del: 1 },
+    };
+    for (const [what, rec] of Object.entries(unusable)) {
+      const s = M.emptyState();
+      assert.deepEqual(M.mergeDoc(s, BUCKET, { items: [rec] }), { changed: false, ahead: true }, what);
+      assert.equal(s.log.size, 0, what);
+      assert.equal(s.rev, 0, what);
+      // Nor does it replace an older good copy already held.
+      const full = M.emptyState();
+      M.putRec(full, task('t_x', START), NOW - 5);
+      const held = json(full.log.get('t_x'));
+      assert.deepEqual(M.mergeDoc(full, BUCKET, { items: [rec] }), { changed: false, ahead: true }, what);
+      assert.deepEqual(json(full.log.get('t_x')), held, what);
+    }
+    const usable = {
+      'a task': { ...task('t_x', START), u: NOW },
+      'a focus run': { ...focus('t_x', START), u: NOW },
+      'the bare minimum': whole,
+      'no change time': without(whole, 'u'),
+      'a tombstone': { id: 't_x', kind: 'task', start: START, u: NOW, del: 1 },
+      'a tombstone with only an id and a start': { id: 't_x', start: START, del: 1 },
+    };
+    for (const [what, rec] of Object.entries(usable)) {
+      const s = M.emptyState();
+      assert.deepEqual(M.mergeDoc(s, BUCKET, { items: [rec] }), { changed: true, ahead: false }, what);
+      assert.deepEqual(s.log.get('t_x'), rec, what);
+      assertSound(s, what);
+    }
+  });
+
+  test('a check needs a string id and habit, a YYYY-MM-DD day and a value of 0, 1 or 2', () => {
+    const whole = { id: 'h_gym@2026-11-18', habit: 'h_gym', day: '2026-11-18', v: 1, at: NOW, u: NOW };
+    const unusable = {
+      'no id': without(whole, 'id'),
+      'an id that is a number': { ...whole, id: 7 },
+      'no habit': without(whole, 'habit'),
+      'a habit that is a number': { ...whole, habit: 7 },
+      'no day': without(whole, 'day'),
+      'a day that is a number': { ...whole, day: 20261118 },
+      'a day that is null': { ...whole, day: null },
+      'a day inside a list': { ...whole, day: ['2026-11-18'] },
+      'a day written another way': { ...whole, day: '18/11/2026' },
+      'a day without padding': { ...whole, day: '2026-11-8' },
+      'a day with a time': { ...whole, day: '2026-11-18T12:00' },
+      'a day with a line after it': { ...whole, day: '2026-11-18\n' },
+      'an empty day': { ...whole, day: '' },
+      'no value': without(whole, 'v'),
+      'a value of 3': { ...whole, v: 3 },
+      'a negative value': { ...whole, v: -1 },
+      'a value that is text': { ...whole, v: '1' },
+      'a value that is true': { ...whole, v: true },
+      'a value that is a fraction': { ...whole, v: 0.5 },
+      'a value that is null': { ...whole, v: null },
+    };
+    for (const [what, rec] of Object.entries(unusable)) {
+      const s = M.emptyState();
+      assert.deepEqual(M.mergeDoc(s, 'checks-2026-11', { items: [rec] }), { changed: false, ahead: true }, what);
+      assert.equal(s.checks.size, 0, what);
+      assert.equal(s.rev, 0, what);
+      assert.doesNotThrow(() => JSON.stringify(M.exportAll(s, NOW)), what);
+    }
+    const usable = {
+      done: whole,
+      excused: { ...whole, v: 2 },
+      cleared: { ...whole, v: 0 },
+      'no `at` (written before it existed)': without(whole, 'at'),
+      'no change time': without(whole, 'u'),
+    };
+    for (const [what, rec] of Object.entries(usable)) {
+      const s = M.emptyState();
+      assert.deepEqual(M.mergeDoc(s, 'checks-2026-11', { items: [rec] }), { changed: true, ahead: false }, what);
+      assert.deepEqual(s.checks.get(whole.id), rec, what);
+      assert.equal(M.checkValue(s, 'h_gym', '2026-11-18'), rec.v, what);
+      assertSound(s, what);
+    }
+  });
+
+  test('a habit needs a string id and, unless deleted, a name and a list of days', () => {
+    const whole = { ...habit('h_x'), u: NOW };
+    const unusable = {
+      'no id': without(whole, 'id'),
+      'an id that is a number': { ...whole, id: 7 },
+      'no name': without(whole, 'name'),
+      'a name that is a number': { ...whole, name: 7 },
+      'a name that is null': { ...whole, name: null },
+      'no days': without(whole, 'days'),
+      'days that are text': { ...whole, days: 'MWF' },
+      'days that are an object': { ...whole, days: { 1: true } },
+      'a tombstone with no id': { u: NOW, del: 1 },
+    };
+    for (const [what, rec] of Object.entries(unusable)) {
+      const s = M.emptyState();
+      assert.deepEqual(M.mergeDoc(s, 'meta', { habits: [rec] }), { changed: false, ahead: true }, what);
+      assert.equal(s.habits.size, 0, what);
+      assert.equal(s.rev, 0, what);
+      assert.doesNotThrow(() => M.habits(s), what);
+    }
+    const usable = {
+      'a habit': whole,
+      'the bare minimum': { id: 'h_x', name: '', days: [] },
+      'a tombstone': { id: 'h_x', u: NOW, del: 1 },
+      'a tombstone with only an id': { id: 'h_x', del: 1 },
+    };
+    for (const [what, rec] of Object.entries(usable)) {
+      const s = M.emptyState();
+      assert.deepEqual(M.mergeDoc(s, 'meta', { habits: [rec] }), { changed: true, ahead: false }, what);
+      assert.deepEqual(s.habits.get('h_x'), rec, what);
+      assertSound(s, what);
+    }
+  });
+
+  test('a running timer that is not a usable object is not adopted', () => {
+    const unusable = [
+      'garbage', 7, true, [], [1], {}, { id: 't_run' }, { start: NOW }, { id: 7, start: NOW },
+      { id: 't_run', start: 'now' }, { id: 't_run', start: null }, { id: 't_run', start: NaN },
+    ];
+    for (const bad of unusable) {
+      const what = JSON.stringify(bad);
+      const s = M.emptyState();
+      M.mergeDoc(s, 'active', { task: bad, taskU: NOW, focus: bad, focusU: NOW });
+      assert.equal(s.active.task, null, what);
+      assert.equal(s.active.focus, null, what);
+      assert.ok(Number.isFinite(M.taskElapsed(s.active.task, NOW + MIN)), `taskElapsed = ${M.taskElapsed(s.active.task, NOW + MIN)}`);
+      assert.ok(Number.isFinite(M.focusElapsed(s.active.focus, NOW + MIN)), `focusElapsed = ${M.focusElapsed(s.active.focus, NOW + MIN)}`);
+      assertSound(s, what);
+    }
+    // A usable one is.
+    const s = M.emptyState();
+    const timer = { id: 't_run', desc: 'Essay', start: NOW - MIN, pausedAt: null, pausedMs: 0, target: null };
+    const body = { task: timer, taskU: NOW, focus: { id: 'f_run', start: NOW - MIN }, focusU: NOW };
+    assert.deepEqual(M.mergeDoc(s, 'active', json(body)), { changed: true, ahead: false });
+    assert.deepEqual(s.active.task, timer);
+    assert.equal(M.taskElapsed(s.active.task, NOW), MIN);
+    assert.equal(M.focusElapsed(s.active.focus, NOW), MIN);
+  });
+
+  test('an unusable timer in the stored document is ignored: the timer running here goes on, and the document is to be rewritten',
+    { todo: 'BUG: mergeDoc reads an unusable timer with a newer stamp as "no timer": it stops the timer running here and reports ahead: false, so the bad value also stays in the store' },
+    () => {
+      const s = M.emptyState();
+      const timer = { id: 't_run', desc: 'Essay', start: NOW };
+      M.setActive(s, 'task', timer, NOW);
+      const res = M.mergeDoc(s, 'active', { task: 'garbage', taskU: NOW + 1, focus: null, focusU: 0 });
+      assert.deepEqual(s.active.task, timer, 'the timer running here');
+      assert.equal(res.ahead, true, 'ahead');
+    });
+
+  test('records that have an id but are missing other fields do not throw, and are not taken', () => {
     for (const make of [M.emptyState, populated]) {
       const s = make();
+      const sizes = [s.log.size, s.checks.size];
       assert.doesNotThrow(() => {
         M.mergeDoc(s, 'log-w2968', {
           items: [
@@ -2057,27 +3760,54 @@ describe('model: malformed documents', () => {
           ],
         });
         M.mergeDoc(s, 'meta', { habits: [{ id: 'h_bare' }, { id: 'h_nodays', name: 'Gym', u: NOW }, { id: 'h_del_bare', del: 1 }] });
-        M.mergeDoc(s, 'checks-2026', {
+        M.mergeDoc(s, 'checks-2026-11', {
           items: [
             { id: 'h_bare@2026-11-18', day: '2026-11-18' },
             { id: 'h_bare@2026-11-17', day: '2026-11-17', v: 1 },
-            { id: 'odd-id', habit: 'h_bare', day: '2026-11-16', v: 2, u: NOW },
+            { id: 'h_bare@2026-11-16', habit: 'h_bare', day: '2026-11-16', v: 9, u: NOW },
           ],
         });
         exercise(s);
-        M.importAll(M.emptyState(), json(M.exportAll(s, NOW)));
+        M.loadAll(M.emptyState(), json(M.exportAll(s, NOW)));
+        M.importAll(M.emptyState(), json(M.exportAll(s, NOW)), NOW);
+      });
+      assert.deepEqual([s.log.size, s.checks.size], sizes);
+      for (const id of ['h_bare', 'h_nodays']) assert.equal(s.habits.has(id), false, id);
+      assert.deepEqual(s.habits.get('h_del_bare'), { id: 'h_del_bare', del: 1 }, 'a deletion needs no more than an id');
+      assert.doesNotThrow(() => {
         M.wipeAll(s, NOW + DAY);
         exercise(s);
       });
     }
   });
 
-  test('a record with an id but no start survives a save and reload', () => {
-    const s = M.emptyState();
-    M.mergeDoc(s, 'log-w2968', { items: [{ id: 't_nostart', kind: 'task', desc: 'no times', u: NOW }] });
-    const reloaded = M.emptyState();
-    M.importAll(reloaded, json(M.exportAll(s, NOW)));
-    assert.deepEqual([...reloaded.log.keys()], ['t_nostart']);
+  test('damaged records in the store are dropped from their documents on the next sync, and the rest is kept', () => {
+    const good = { ...task('t_good', START), u: NOW };
+    const tick = { id: 'h_gym@2026-11-18', habit: 'h_gym', day: '2026-11-18', v: 1, at: NOW, u: NOW };
+    const gym = { ...habit('h_gym'), u: NOW };
+    const store = {
+      [BUCKET]: { v: 1, items: [good, { id: 't_nostart', kind: 'task', desc: 'no times', u: NOW }, null, 'x'] },
+      'checks-2026-11': { v: 1, items: [{ id: 'h_gym@x', habit: 'h_gym', v: 1, u: NOW }, tick] },
+      'checks-2026-10': { v: 1, items: [{ id: 'h_gym@2026-10-01', habit: 'h_gym', day: '2026-10-01', v: 'yes', u: NOW }] },
+      meta: { v: 1, habits: [{ id: 'h_noname', days: [], u: NOW }, gym], settings: { sound: true, haptics: true, motion: true }, settingsU: 0, flags: {}, plan: null, planU: 0 },
+    };
+    const a = M.emptyState();
+    const b = M.emptyState();
+    const first = syncWithStore(a, store);
+    assert.equal(first.changed, true);
+    assert.deepEqual([...first.wrote].sort(), [BUCKET, 'checks-2026-10', 'checks-2026-11', 'meta'].sort());
+    assert.deepEqual(store[BUCKET].items, [good]);
+    assert.deepEqual(store['checks-2026-11'].items, [tick]);
+    assert.deepEqual(store['checks-2026-10'].items, []);
+    assert.deepEqual(store.meta.habits, [gym]);
+    // After that one rewrite nothing more is written, by this device or another.
+    assert.deepEqual(syncWithStore(a, store), { changed: false, wrote: [] });
+    assert.deepEqual(syncWithStore(b, store), { changed: true, wrote: [] });
+    assert.deepEqual(snapshot(a), snapshot(b));
+    assert.deepEqual(M.tasks(b).map((r) => r.id), ['t_good']);
+    assert.deepEqual(M.habits(b).map((h) => h.id), ['h_gym']);
+    assert.equal(M.checkValue(b, 'h_gym', '2026-11-18'), 1);
+    assertSound(a);
   });
 
   test('flags that are not numbers are not taken', () => {
@@ -2086,6 +3816,16 @@ describe('model: malformed documents', () => {
     assert.deepEqual(res, { changed: true, ahead: false });
     assert.deepEqual(s.flags, { good: NOW });
     assert.equal(M.hasFlag(s, 'good'), true);
+  });
+
+  test('a watermark that is not a number erases nothing', () => {
+    for (const wipedAt of ['99999999999999', null, true, {}, [], NaN, Infinity]) {
+      const s = populated();
+      const before = snapshot(s);
+      assert.equal(M.mergeDoc(s, 'meta', { flags: { wipedAt } }).changed, false, String(wipedAt));
+      assert.deepEqual(snapshot(s), before, String(wipedAt));
+      assert.equal(s.flags.wipedAt, undefined, String(wipedAt));
+    }
   });
 
   test('settings and plan of the wrong type are not taken', () => {
@@ -2107,51 +3847,56 @@ describe('model: malformed documents', () => {
     assert.deepEqual(M.mergeDoc(s, bucket, { items: [json(noStamp)] }), { changed: false, ahead: false });
     assert.deepEqual(M.mergeDoc(s, bucket, { items: [{ ...noStamp, desc: 'stamped', u: 1 }] }), { changed: true, ahead: false });
     assert.equal(s.log.get('t_1').desc, 'stamped');
+    // A change made here to a record that came with no u is stamped, and then wins over that copy.
+    const t = M.emptyState();
+    M.mergeDoc(t, bucket, { items: [json(noStamp)] });
+    M.putRec(t, task('t_1', start, { desc: 'edited here' }), NOW);
+    assert.equal(t.log.get('t_1').u, NOW);
+    assert.deepEqual(M.mergeDoc(t, bucket, { items: [json(noStamp)] }), { changed: false, ahead: true });
+    assert.equal(t.log.get('t_1').desc, 'edited here');
   });
 
-  test('importAll survives a backup whose documents are junk', () => {
-    const s = populated();
-    const before = snapshot(s);
-    const data = {
-      app: 'ghost-lap',
-      docs: {
-        meta: null, active: 5, 'log-w2968': [], 'log-w1': 'x', 'checks-2026': { items: 'x' }, 'checks-2027': { items: [null, {}, { id: 3 }] },
-        'log-w2': { items: [[], [[]], 'x'] },
-      },
-    };
-    assert.deepEqual(M.importAll(s, data), []);
-    assert.deepEqual(snapshot(s), before);
+  test('a check record with no day does not break later saves', () => {
+    for (const bad of [{ id: 'h_gym@x', habit: 'h_gym', v: 1, u: NOW }, { id: 'h_gym@y', habit: 'h_gym', day: 20261118, v: 1, u: NOW }]) {
+      const s = populated();
+      const before = snapshot(s);
+      assert.doesNotThrow(() => M.mergeDoc(s, 'checks-2026-11', { items: [bad] }), 'the merge itself');
+      assert.equal(s.checks.has(bad.id), false, 'it is not taken');
+      assert.deepEqual(snapshot(s), before);
+      assert.doesNotThrow(() => M.docIds(s), 'docIds');
+      assert.doesNotThrow(() => M.exportAll(s, NOW), 'exportAll');
+      assert.doesNotThrow(() => M.mergeDoc(s, 'checks-2025-12', { items: [] }), 'the next merge');
+      assert.doesNotThrow(() => M.wipeAll(s, NOW + DAY), 'wipeAll');
+    }
   });
 
-  test('a check record with no day does not break later saves',
-    { todo: 'BUG: mergeDoc stores a check without `day`; after that docIds, docBody, exportAll, mergeDoc and wipeAll all throw TypeError (checkBucket reads day.slice)' },
-    () => {
-      for (const bad of [{ id: 'h_gym@x', habit: 'h_gym', v: 1, u: NOW }, { id: 'h_gym@y', habit: 'h_gym', day: 20261118, v: 1, u: NOW }]) {
-        const s = populated();
-        assert.doesNotThrow(() => M.mergeDoc(s, 'checks-2026', { items: [bad] }), 'the merge itself');
-        assert.doesNotThrow(() => M.docIds(s), 'docIds');
-        assert.doesNotThrow(() => M.exportAll(s, NOW), 'exportAll');
-        assert.doesNotThrow(() => M.mergeDoc(s, 'checks-2025', { items: [] }), 'the next merge');
-        assert.doesNotThrow(() => M.wipeAll(s, NOW + DAY), 'wipeAll');
-      }
-    });
-
-  test('a backup with one check record that has no day can still be imported and saved',
-    { todo: 'BUG: importAll accepts the record, then exportAll (used for the local cache on every save) throws' },
-    () => {
-      const backup = json(M.exportAll(populated(), NOW));
-      delete backup.docs['checks-2026'].items[0].day;
+  test('a backup with one check record that has no day can still be imported and saved', () => {
+    const backup = json(M.exportAll(populated(), NOW));
+    assert.equal(backup.docs['checks-2026-11'].items[0].id, 'h_gym@2026-11-16');
+    delete backup.docs['checks-2026-11'].items[0].day;
+    for (const read of [(s) => M.importAll(s, json(backup), NOW + DAY), (s) => M.loadAll(s, json(backup))]) {
       const s = M.emptyState();
-      assert.doesNotThrow(() => M.importAll(s, backup));
+      assert.doesNotThrow(() => read(s));
       assert.doesNotThrow(() => JSON.stringify(M.exportAll(s, NOW)));
-    });
+      // The damaged box is left out; the three other ticked boxes come in.
+      assert.equal(M.checkValue(s, 'h_gym', '2026-11-16'), 0);
+      assert.deepEqual(byId(M.checks(s)).map((c) => c.id), ['h_class@2026-11-17', 'h_gym@2025-12-31', 'h_gym@2026-11-17']);
+      assert.deepEqual(M.tasks(s).map((r) => r.id), ['t_1', 't_2']);
+      assertSound(s);
+    }
+  });
 
-  test('a running timer that is not a usable object is not adopted',
-    { todo: 'BUG: mergeDoc copies any truthy value into active.task / active.focus; taskElapsed and focusElapsed then return NaN' },
+  test('a check filed under an id that is not "habit@day" is read the same way by checkValue and checks, and is imported once',
+    { todo: 'BUG: a check whose id is not habit@day passes validation and is kept under that id: checks() counts the box as ticked while checkValue() says 0, and importAll sets the box again on every import (overwriting a newer value set here)' },
     () => {
+      const odd = { id: 'odd-id', habit: 'h_gym', day: '2026-11-16', v: 1, u: NOW };
       const s = M.emptyState();
-      M.mergeDoc(s, 'active', { task: 'garbage', taskU: NOW, focus: {}, focusU: NOW });
-      assert.ok(Number.isFinite(M.taskElapsed(s.active.task, NOW + MIN)), `taskElapsed = ${M.taskElapsed(s.active.task, NOW + MIN)}`);
-      assert.ok(Number.isFinite(M.focusElapsed(s.active.focus, NOW + MIN)), `focusElapsed = ${M.focusElapsed(s.active.focus, NOW + MIN)}`);
+      M.mergeDoc(s, 'checks-2026-11', { items: [odd] });
+      const listed = M.checks(s).filter((c) => c.habit === 'h_gym' && c.day === '2026-11-16').length;
+      assert.equal(listed, M.checkValue(s, 'h_gym', '2026-11-16') ? 1 : 0, 'checks() and checkValue() agree');
+      const t = M.emptyState();
+      const file = { app: 'ghost-lap', v: 1, docs: { 'checks-2026-11': { v: 1, items: [odd] } } };
+      M.importAll(t, json(file), NOW + HOUR);
+      assert.deepEqual(M.importAll(t, json(file), NOW + 2 * HOUR), [], 'the second import');
     });
 });

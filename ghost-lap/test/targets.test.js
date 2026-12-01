@@ -273,7 +273,7 @@ test('tasks take twice as long: targets ease and the win rate recovers', (t) => 
   assert.ok(mean(curve.slice(20, 50)) >= 0.68);
 });
 
-test('tasks: after two misses in a row the held target is nearly always beaten', { todo: 'BUG: after a slowdown the held task target (1.05 x the quicker of the last two) is still missed about 3 times in 10, and most simulated people get three or more misses in a row (focus: about 1 in 7)' }, (t) => {
+test('tasks: after two misses in a row the held target is nearly always beaten', (t) => {
   // targets.js: "in a bad stretch the targets come down to meet the person
   // within two timers" and, for tasks, "After a third miss, the slower of
   // the two: a fourth should not happen." Focus runs pass the same checks
@@ -287,7 +287,7 @@ test('tasks: after two misses in a row the held target is nearly always beaten',
   assert.ok(threePlus <= 0.25, `${pct(threePlus)} of people had three or more misses in a row`);
 });
 
-test('a single miss never makes the next target harder (tasks, built by hand)', { todo: 'BUG: after a missed 52:00 target the next one is 48:00, because the previous ghost is excluded and an entry on the fast side of the quantile is preferred by age' }, () => {
+test('a single miss never makes the next target harder (tasks, built by hand)', () => {
   // Seven similar tasks; the 52-minute one is from the same weekday a week ago.
   const list = [task(KIND, 20, 80), task(KIND, 15, 40), task(KIND, 12, 46), task(KIND, 7, 52), task(KIND, 6, 48), task(KIND, 3, 50), task(KIND, 2, 51)];
   const morning = new Date(2026, 10, 18, 9, 0).getTime();
@@ -301,7 +301,7 @@ test('a single miss never makes the next target harder (tasks, built by hand)', 
   assert.ok(next.ms >= first.ms, `missed ${mins(first.ms)} min, next target ${mins(next.ms)} min`);
 });
 
-test('a single miss never makes the next target harder (simulated)', { todo: 'BUG: the target after a miss is harder than the one just missed in about 12% of task misses and 6% of focus misses' }, (t) => {
+test('a single miss never makes the next target harder (simulated)', (t) => {
   // README: "A miss eases the next one by more than twice what a win
   // tightens it." Difficulty p does move that way, but the entry picked near
   // the new quantile is often on the harder side of the one just missed.
@@ -467,7 +467,7 @@ test('a task ghost is never the fastest earlier task of its kind (two or more to
   assert.ok(ghosts > 1000);
 });
 
-test('with one earlier task of the kind the target is not that task\'s time', { todo: 'BUG: with a single similar task the target is that task itself, which is the personal best for the kind (README: "never your best")' }, () => {
+test('with one earlier task of the kind the target is not that task\'s time', () => {
   const only = task(`${KIND} 1`, 7, 40);
   const { target } = taskTarget(`${KIND} 2`, [only], NOW);
   assert.ok(target.ms > only.ms, `target ${mins(target.ms)} min is the only (so the fastest) earlier time`);
@@ -491,7 +491,11 @@ test('focus targets stay between the floor and the cap, and a ghost is a real, s
         assert.ok(tg.ms <= 5 * MIN && tg.ms >= 2 * MIN);
         return;
       }
-      assert.ok(tg.ms >= FOCUS_FLOOR, `run ${i}: ${mins(tg.ms)} min is under the floor`);
+      // The floor is 5:00, and comes down only for someone whose recent runs
+      // are shorter than that; never under the 2:00 from which a run is saved.
+      assert.ok(tg.ms >= 2 * MIN, `run ${i}: ${mins(tg.ms)} min is under 2 minutes`);
+      const lastFive = runs.slice(Math.max(0, i - 5), i);
+      if (lastFive.every((r) => r.ms >= 6.25 * MIN)) assert.ok(tg.ms >= FOCUS_FLOOR, `run ${i}: ${mins(tg.ms)} min is under the floor`);
       assert.ok(tg.ms <= FOCUS_CAP, `run ${i}: ${mins(tg.ms)} min is over the cap`);
       if (tg.basis !== 'ghost') return;
       ghosts++;
@@ -524,14 +528,14 @@ test('the harder option is harder than the target, and absent on held and fixed 
   assert.ok(tOffer.harder.ms > Math.min(...tOffer.pool.map((x) => x.ms)), 'the harder option is not the best time either');
 });
 
-test('focus: the harder option differs from the target when the usual run is over the cap', { todo: 'BUG: when the usual run is over about 95 minutes both the target and the "harder" option are 90:00' }, () => {
+test('focus: the harder option differs from the target when the usual run is over the cap', () => {
   const long = [run(6, 150), run(5, 140), run(4, 160), run(3, 150), run(2, 145), run(1, 155)];
   const { target, harder } = focusTarget(long, NOW, { p: 0.5 });
   assert.equal(target.ms, FOCUS_CAP);
   assert.ok(harder === null || harder.ms > target.ms, `harder option ${harder && mins(harder.ms)} min, target ${mins(target.ms)} min`);
 });
 
-test('focus runs of 3 to 4 minutes: targets come down far enough to be beaten', { todo: 'BUG: targets never go under the 5:00 floor, so a person whose runs last 3 to 4 minutes (saved from 2:00) misses nearly every target without end' }, (t) => {
+test('focus runs of 3 to 4 minutes: targets come down far enough to be beaten', (t) => {
   const rates = [];
   const streaks = [];
   for (let seed = 1; seed <= 10; seed++) {
@@ -601,9 +605,10 @@ test('cold start, tasks: zero to three earlier tasks of the kind', () => {
   assert.equal(targetSource(zero.target, TODAY), '');
 
   const a = task(`${KIND} 1`, 9, 50);
+  // One: a little over it, because the only time is also the best time.
   const one = taskTarget(`${KIND} 2`, [a], NOW);
-  assert.equal(one.target.basis, 'ghost');
-  assert.equal(one.target.ghostId, a.id);
+  assert.deepEqual(one.target, { ms: 57.5 * MIN, basis: 'scaled', over: true, ghostDesc: a.desc, ghostDay: dayKey(a.end) });
+  assert.match(targetSource(one.target, TODAY), /^A little over \u2018Stats problem set 1\u2019, /);
   assert.equal(one.harder, null);
   assert.equal(one.usualMs, 50 * MIN);
 
@@ -646,7 +651,7 @@ test('tasks marked as bigger, or with a hand-set end, are not used for targets',
   assert.deepEqual(focusTarget(fmore, NOW).target, focusTarget(fbase, NOW).target);
 });
 
-test('a focus run with a hand-set end time does not set the next target', { todo: 'BUG: the hold after a short run reads the last record unfiltered, so an edited 3-minute entry cuts the next target from 24:00 to 5:00 (README: edited entries are left out of targets)' }, () => {
+test('a focus run with a hand-set end time does not set the next target', () => {
   const steady = [run(9, 30), run(8, 26), run(7, 28), run(6, 24), run(5, 27), run(4, 25), run(3, 29), run(2, 26)];
   const edited = run(0, 3, { end: NOW - 20 * MIN, edited: 1, target: ghost(24 * MIN) });
   const without = focusTarget(steady, NOW, { p: P_START }).target;
@@ -655,7 +660,7 @@ test('a focus run with a hand-set end time does not set the next target', { todo
   assert.deepEqual(withEdited, without, `target ${mins(withEdited.ms)} min (${withEdited.basis}) with the edited entry, ${mins(without.ms)} min without`);
 });
 
-test('a task stopped partway is left out of the pool and the target', { todo: 'BUG: only "bigger" is excluded; tasks tagged "partway" stay in the pool (the result card says they are "not used for targets") and pull targets down to times nobody took to finish' }, () => {
+test('a task stopped partway is left out of the pool and the target', () => {
   const base = [task(KIND, 9, 50), task(KIND, 7, 46), task(KIND, 5, 52), task(KIND, 3, 48)];
   const plain = taskTarget(KIND, base, NOW);
   const withPartway = [...base, task(KIND, 2, 12, { why: 'partway' }), task(KIND, 1, 9, { why: 'partway' })];
@@ -665,13 +670,13 @@ test('a task stopped partway is left out of the pool and the target', { todo: 'B
   assert.equal(got.target.ms, plain.target.ms, `target ${mins(got.target.ms)} min, was ${mins(plain.target.ms)} min before the two partway entries`);
 });
 
-test('a partway entry is never the ghost itself', { todo: 'BUG: a 12-minute "stopped partway" entry becomes the target for a job that takes 50 minutes' }, () => {
+test('a partway entry is never the ghost itself', () => {
   const list = [task(KIND, 8, 50), task(KIND, 3, 10, { why: 'partway' }), task(KIND, 2, 12, { why: 'partway' })];
   const { target } = taskTarget(KIND, list, NOW, { p: P_MIN });
   assert.ok(target.ms >= 50 * MIN, `target ${mins(target.ms)} min, from '${target.basis}'`);
 });
 
-test('a task stopped partway does not count as a win', { todo: 'BUG: difficulty() and recentRecord() count a task stopped partway as beating its target, which tightens later targets and clears the miss run' }, () => {
+test('a task stopped partway does not count as a win', () => {
   const tg = ghost(48 * MIN);
   const part = task(KIND, 1, 10, { why: 'partway', target: tg });
   assert.equal(difficulty([part]), P_START, 'difficulty after one partway task');
@@ -749,7 +754,7 @@ test('recentRecord: wins of the last eight counted targets and the current miss 
   assert.equal(recentRecord(Array.from({ length: 12 }, () => fmiss())).missRun, 12);
 });
 
-test('missing a harder target the person chose does not start a miss run', { todo: 'BUG: recentRecord() counts misses on self-chosen harder targets; three of them give missRun 3, so the next focus target is cut to 5:00 and the "targets" drop-off signal fires' }, () => {
+test('missing a harder target the person chose does not start a miss run', () => {
   // Ten ordinary wins against a 15-minute target, then three attempts at the
   // harder 30-minute option that ended at 22 to 24 minutes.
   const steady = [];
@@ -796,7 +801,7 @@ test('focus: a run that just ended well short holds the next target near it', ()
   assert.notEqual(focusTarget([...runs, close], NOW, { p: 0.76, missRun: 1 }).target.basis, 'capped');
 });
 
-test('tasks: two misses hold the target to a little over the quicker of the last two, three to the slower', () => {
+test('tasks: two misses hold the target to a little over the slower of the last two, three to the slowest of three', () => {
   // A good stretch around 45 minutes, then two slow ones.
   const list = [task(KIND, 13, 44), task(KIND, 12, 46), task(KIND, 10, 43), task(KIND, 9, 47), task(KIND, 8, 45), task(KIND, 6, 48), task(KIND, 2, 80), task(KIND, 1, 95)];
   const free = taskTarget(KIND, list, NOW, { p: P_START });
@@ -804,9 +809,13 @@ test('tasks: two misses hold the target to a little over the quicker of the last
   assert.equal(free.target.eased, undefined);
   const two = taskTarget(KIND, list, NOW, { p: 0.92, missRun: 2 });
   assert.equal(two.target.eased, true);
-  assert.ok(two.target.ms >= Math.round(1.05 * 80 * MIN), `held target ${mins(two.target.ms)} min`);
+  assert.deepEqual(two.target, { ms: Math.round(1.15 * 95 * MIN), basis: 'capped', eased: true });
   const three = taskTarget(KIND, list, NOW, { p: P_MAX, missRun: 3 });
-  assert.deepEqual(three.target, { ms: Math.round(1.05 * 95 * MIN), basis: 'capped', eased: true });
+  assert.deepEqual(three.target, { ms: Math.round(1.2 * 95 * MIN), basis: 'capped', eased: true });
+  // One freak long task does not set the target by itself: the slower of
+  // the two counts for at most twice the quicker.
+  const freak = [...list.slice(0, 6), task(KIND, 2, 150), task(KIND, 1, 50)];
+  assert.equal(taskTarget(KIND, freak, NOW, { p: 0.92, missRun: 2 }).target.ms, Math.round(1.15 * 100 * MIN));
   assert.equal(targetSource(three.target, TODAY), 'Set from your last few times');
   assert.ok(three.harder && three.harder.ms < three.target.ms);
   // The hold only ever raises a task target.
@@ -987,7 +996,7 @@ test('focusMarks: huge runs do not break anything', () => {
   assert.equal(markStatus(marks, 100001 * MIN).next, null);
 });
 
-test('focusMarks: no two marks are closer than 2 minutes', { todo: 'BUG: a round mark is placed 1 minute after a real one (target 9:00, then "10 minutes" at 10:00); about half of simulated runs have such a pair' }, (t) => {
+test('focusMarks: no two marks are closer than 2 minutes', (t) => {
   const marks = focusMarks([run(1, 20)], NOW, { ms: 9 * MIN, basis: 'scaled' });
   let closest = Infinity;
   let crowded = 0;
@@ -1003,7 +1012,7 @@ test('focusMarks: no two marks are closer than 2 minutes', { todo: 'BUG: a round
   assert.equal(crowded, 0);
 });
 
-test('focusMarks: the target is always one of the marks', { todo: 'BUG: the target mark is dropped when it falls within 2 minutes (or 10%) after a week, 30-day or all-time mark; the running screen then never names the target' }, (t) => {
+test('focusMarks: the target is always one of the marks', (t) => {
   // The first run back after three weeks away: a 2:00 target, an empty week.
   const old = [run(30, 25), run(29, 20)];
   const back = focusMarks(old, NOW, { ms: 2 * MIN, basis: 'start', eased: true }, { eased: true });
@@ -1017,7 +1026,7 @@ test('focusMarks: the target is always one of the marks', { todo: 'BUG: the targ
   assert.equal(missing, 0);
 });
 
-test('focusMarks: of two crowded places on the same board the higher one is kept', { todo: 'BUG: with all-time runs of 60, 58 and 56 min only "3rd of all time" is a mark; passing the record itself is never marked (about a third of simulated runs have no mark at the all-time best)' }, (t) => {
+test('focusMarks: of two crowded places on the same board the higher one is kept', (t) => {
   const runs = [run(45, 30), run(44, 22), run(43, 20), run(42, 56), run(41, 58), run(40, 60)];
   const marks = focusMarks(runs, NOW, { ms: 20 * MIN, basis: 'scaled' });
   let noTop = 0;
@@ -1026,6 +1035,8 @@ test('focusMarks: of two crowded places on the same board the higher one is kept
     if (c.eased || c.runs.length < 5) continue;
     total++;
     const best = Math.max(...c.runs.map((r) => r.ms)) + 1000;
+    // The target comes first: within two minutes of it the place gives way.
+    if (c.target && Math.abs(c.target.ms - best) < 2 * MIN) continue;
     if (!focusMarks(c.runs, c.now, c.target).some((m) => m.ms === best)) noTop++;
   }
   t.diagnostic(`no mark at the all-time best in ${noTop} of ${total} cases`);
@@ -1037,7 +1048,7 @@ test('focusMarks: of two crowded places on the same board the higher one is kept
   assert.equal(noTop, 0);
 });
 
-test('focusMarks: in an empty week the open top spot is not marked before a run can be saved', { todo: 'BUG: "1st this week" is marked at 1:00, but a run stopped before 2:00 is not saved or ranked' }, () => {
+test('focusMarks: in an empty week the open top spot is not marked before a run can be saved', () => {
   // README: "A focus run of two minutes or more is saved, ranked".
   const marks = focusMarks([], NOW, { ms: 5 * MIN, basis: 'start' });
   const top = marks.find((m) => m.kind === 'week');
@@ -1168,6 +1179,7 @@ test('targetSource names a source, never a cause', () => {
   check(null, TODAY);
   assert.deepEqual([...seen].sort(), [
     '',
+    'A little over \u2018...\u2019',
     'A short one to get going',
     'From your run ...',
     'From ‘...’',
@@ -1270,7 +1282,7 @@ test('the week-old ghost is still found across a clock change (child process in 
   }
 });
 
-test('an eased target worked out from older runs does not claim the last 14 days', { todo: 'BUG: an eased "scaled" target reads "Set from your last 14 days" even when no run in the last 14 days was used (two runs from 40 days ago)' }, () => {
+test('an eased target worked out from older runs does not claim the last 14 days', () => {
   const old = [run(41, 20), run(40, 30)];
   const { target, pool } = focusTarget(old, NOW, { eased: true });
   assert.equal(target.basis, 'scaled');

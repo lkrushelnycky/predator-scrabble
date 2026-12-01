@@ -4,11 +4,15 @@
 
 import { dayKey, addDays, weekStart, lastDays, weekdayOf, daysBetween } from './time.js';
 
+// Times are whole milliseconds, so a list of whole numbers gives a whole
+// number back. Any other list gives the exact value.
+const tidy = (value, nums) => (nums.every(Number.isInteger) ? Math.round(value) : value);
+
 export function median(nums) {
   if (!nums.length) return 0;
   const s = [...nums].sort((a, b) => a - b);
   const mid = s.length >> 1;
-  return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
+  return s.length % 2 ? s[mid] : tidy((s[mid - 1] + s[mid]) / 2, s);
 }
 
 /** Value at quantile q (0..1) of an unsorted list, linear interpolation. */
@@ -18,7 +22,7 @@ export function quantile(nums, q) {
   const pos = (s.length - 1) * Math.min(1, Math.max(0, q));
   const lo = Math.floor(pos);
   const hi = Math.ceil(pos);
-  return Math.round(s[lo] + (s[hi] - s[lo]) * (pos - lo));
+  return tidy(s[lo] + (s[hi] - s[lo]) * (pos - lo), s);
 }
 
 // ------------------------------------------------------------------ tasks
@@ -198,10 +202,51 @@ export function bestRun(runs, period, now, sinceDay = null) {
 // that resets to zero. One day is always worth exactly one cell, whether it
 // follows ten good days or ten empty ones. A past due day with no entry is
 // "none": the app does not know what happened and does not call it missed.
+//
+// A habit remembers its own history, so editing it never rewrites the past:
+//   habit.sched   [{ from: day, days: [7] }] when the due days have ever
+//                 changed: the due days in force from each day on
+//   habit.pauses  [{ from: day, to: day | null }] stretches when it was
+//                 paused; `to` is null while it still is
 
-/** Is this habit meant to happen on this day? */
+/** The habit with new due days from `day` on; earlier days keep theirs. */
+export function withDueDays(habit, days, day) {
+  const same = (a, b) => a.length === b.length && a.every((v, i) => Boolean(v) === Boolean(b[i]));
+  if (same(habit.days || [], days)) return habit;
+  const sched = habit.sched && habit.sched.length ? habit.sched.map((x) => ({ ...x })) : [{ from: dayKey(habit.created), days: habit.days }];
+  const last = sched[sched.length - 1];
+  if (last.from >= day) last.days = days;
+  else sched.push({ from: day, days });
+  return { ...habit, days, sched };
+}
+
+/** The habit paused or resumed on `day`. */
+export function withPause(habit, paused, day) {
+  const pauses = (habit.pauses || []).map((x) => ({ ...x }));
+  const open = pauses.find((x) => !x.to);
+  if (paused && !open) pauses.push({ from: day, to: null });
+  if (!paused && open) {
+    // Paused and resumed on the same day: nothing was skipped.
+    if (open.from >= day) pauses.splice(pauses.indexOf(open), 1);
+    else open.to = addDays(day, -1);
+  }
+  return { ...habit, archived: paused, pauses };
+}
+
+function dueDaysOn(habit, day) {
+  const sched = habit.sched;
+  if (!sched || !sched.length) return habit.days;
+  let days = sched[0].days;
+  for (const x of sched) if (x.from <= day) days = x.days;
+  return days;
+}
+
+const pausedOn = (habit, day) => Boolean(habit.pauses) && habit.pauses.some((x) => x.from <= day && (!x.to || day <= x.to));
+
+/** Was (or is) this habit meant to happen on this day? */
 export function isDue(habit, day) {
-  return Boolean(habit.days && habit.days[weekdayOf(day)]);
+  const days = dueDaysOn(habit, day);
+  return Boolean(days && days[weekdayOf(day)]);
 }
 
 /**
@@ -211,8 +256,10 @@ export function isDue(habit, day) {
  *   'open'     due today and not checked yet
  *   'none'     due on a past day, nothing entered
  *   'off'      not a due day
- *   'before'   before the habit was created, nothing entered
- *   'gap'      inside a stretch of a week or more with no entries at all
+ *   'paused'   a due day while the habit was paused
+ *   'before'   the day the habit was set up or earlier, nothing entered
+ *   'gap'      part of a stretch of days with no entries at all, past its
+ *              first two days
  *   'future'   a day that has not come yet
  * inGap(day) is optional; see core/game.js gapTest().
  */
@@ -221,8 +268,9 @@ export function cellState(habit, day, value, today, inGap = null) {
   if (value === 2) return 'excused';
   if (day > today) return 'future';
   if (!isDue(habit, day)) return 'off';
+  if (pausedOn(habit, day)) return 'paused';
   if (day === today) return 'open';
-  if (day < dayKey(habit.created)) return 'before';
+  if (day <= dayKey(habit.created)) return 'before';
   if (inGap && inGap(day)) return 'gap';
   return 'none';
 }
@@ -234,14 +282,12 @@ export function cellState(habit, day, value, today, inGap = null) {
  *   opts.window  how many due occurrences the rolling count covers (8)
  * Returns {
  *   done, of     the rolling count over the last `window` occurrences that
- *                were done or had no entry. Excused days, gap days, days
- *                before the habit existed and today-still-open are left out.
- *   rate         done / of, or null when of is 0
- *   run          occurrences done in a row up to now (excused skipped;
- *                today being open does not break it)
- *   bestRun      the longest such run on record
- *   weekDone, weekDue   this week, Monday to Sunday (due counts the whole
- *                week's occurrences, less excused ones)
+ *                were done or had no entry. Excused days, paused days, gap
+ *                days, days before the habit existed and today-still-open
+ *                are left out.
+ *   bestRun      the most occurrences ever done in a row (excused, paused
+ *                and gap days skipped). It never goes down. There is no
+ *                "current run": that would be a streak that resets.
  *   openToday    true when it is due today and not yet checked
  * }
  */
@@ -251,8 +297,6 @@ export function habitSummary(habit, valueOf, today, opts = {}) {
   const span = Math.max(0, daysBetween(first, today)) + 60;
   let done = 0;
   let of = 0;
-  let run = 0;
-  let runOpen = true; // still counting the current run, walking backwards
   let bestRun = 0;
   let streak = 0;
   for (let i = 0; i <= span; i++) {
@@ -263,43 +307,30 @@ export function habitSummary(habit, valueOf, today, opts = {}) {
         done++;
         of++;
       }
-      if (runOpen) run++;
       streak++;
       if (streak > bestRun) bestRun = streak;
     } else if (st === 'none') {
       if (of < window) of++;
-      runOpen = false;
       streak = 0;
     }
   }
-  const wkStart = weekStart(today);
-  let weekDone = 0;
-  let weekDue = 0;
-  for (let i = 0; i < 7; i++) {
-    const day = addDays(wkStart, i);
-    const v = valueOf(habit.id, day);
-    if (v === 1) {
-      weekDone++;
-      weekDue++;
-    } else if (v !== 2 && isDue(habit, day)) {
-      weekDue++;
-    }
-  }
   const openToday = cellState(habit, today, valueOf(habit.id, today), today, inGap) === 'open';
-  return { done, of, rate: of ? done / of : null, run, bestRun, weekDone, weekDue, openToday };
+  return { done, of, bestRun, openToday };
 }
 
 /**
  * True when checking this habit off on `day` follows one or more due days
  * with no entry: the return after a miss, which earns stronger feedback
- * than an ordinary check.
+ * than an ordinary check. Days that are left out of the count (excused,
+ * paused, a gap) are looked past, so the first check after two weeks away
+ * counts as a return too.
  */
 export function backAfterMiss(habit, valueOf, day, today, inGap = null) {
-  for (let i = 1; i <= 60; i++) {
+  for (let i = 1; i <= 120; i++) {
     const d = addDays(day, -i);
     const st = cellState(habit, d, valueOf(habit.id, d), today, inGap);
     if (st === 'none') return true;
-    if (st === 'done' || st === 'before' || st === 'gap') return false;
+    if (st === 'done' || st === 'before') return false;
   }
   return false;
 }

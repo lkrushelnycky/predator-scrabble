@@ -23,12 +23,12 @@
 import { dayKey, addDays, daysBetween, weekStart, weekdayOf, weekdayName, shortDate, MIN, HOUR, DAY, words, clock } from './time.js';
 import { tasks, focusRuns, checks, activeHabits, checkValue, hasFlag } from './model.js';
 import { median, isDue, cellState, backAfterMiss, habitSummary } from './stats.js';
-import { recentRecord } from './targets.js';
+import { recentRecord, MIN_SAVED_MS } from './targets.js';
 
 // ------------------------------------------------------------------ activity
 
 /** A timer shorter than this is not saved unless the person asks. */
-export const MIN_SAVED_MS = 2 * MIN;
+export { MIN_SAVED_MS };
 
 function cached(state, key, build) {
   const c = state._game && state._game.rev === state.rev ? state._game : (state._game = { rev: state.rev });
@@ -98,23 +98,27 @@ export function comeback(state, now) {
 }
 
 /**
- * Stretches of a week or more with nothing entered. These are "no entries":
- * the app does not know what happened, so habit counts leave them out
- * rather than drawing rows of empty boxes. Shorter gaps stay in the counts
- * and can be filled in, so staying away never looks better than showing up.
+ * Days with nothing entered at all, which habit counts leave out. The app
+ * does not know what happened on a day it was not opened, so a long absence
+ * is not drawn as a row of empty boxes. The first two days of any such
+ * stretch still count, and can be filled in afterwards. So the cost of
+ * being away never goes down as the absence gets longer, and it stops at
+ * two boxes a habit.
  * Returns a function day -> boolean.
  */
+export const GAP_COUNTED = 2;
 export function gapTest(state, now) {
   return cached(state, `gapTest:${dayKey(now)}`, () => {
     const days = activeDays(state);
     const ranges = [];
-    for (let i = 1; i < days.length; i++) {
-      if (daysBetween(days[i - 1], days[i]) - 1 >= 7) ranges.push([addDays(days[i - 1], 1), addDays(days[i], -1)]);
-    }
+    const add = (lastActive, nextActive) => {
+      const from = addDays(lastActive, 1 + GAP_COUNTED);
+      const to = addDays(nextActive, -1);
+      if (from <= to) ranges.push([from, to]);
+    };
+    for (let i = 1; i < days.length; i++) add(days[i - 1], days[i]);
     const today = dayKey(now);
-    if (days.length && daysBetween(days[days.length - 1], today) - 1 >= 7) {
-      ranges.push([addDays(days[days.length - 1], 1), addDays(today, -1)]);
-    }
+    if (days.length && days[days.length - 1] < today) add(days[days.length - 1], today);
     return (day) => ranges.some(([a, b]) => day >= a && day <= b);
   });
 }
@@ -166,15 +170,18 @@ export function signals(state, now) {
       const fR = runsIn(rFrom, rTo);
       const fB = runsIn(bFrom, bTo);
       out.focusLength = fR.length >= 3 && fB.length >= 3 && median(fR) < 0.6 * median(fB);
+      const inGap = gapTest(state, now);
       const rate = (from, to) => {
         let done = 0;
         let due = 0;
         for (const h of activeHabits(state)) {
           for (let d = from; d <= to; d = addDays(d, 1)) {
-            const v = checkValue(state, h.id, d);
-            if (v === 2 || !isDue(h, d) || d < dayKey(h.created)) continue;
+            // Only due days with a tick or an empty box count: not days
+            // excused, paused, before the habit existed or left out as a gap.
+            const st = cellState(h, d, checkValue(state, h.id, d), today, inGap);
+            if (!isDue(h, d) || (st !== 'done' && st !== 'none')) continue;
             due++;
-            if (v === 1) done++;
+            if (st === 'done') done++;
           }
         }
         return { due, rate: due ? done / due : null };

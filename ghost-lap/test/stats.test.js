@@ -4,15 +4,15 @@
 // reads the real clock. Wednesday 18 November 2026 is "today" in most tests:
 // its week runs Mon 16 to Sun 22, and the week before runs Mon 9 to Sun 15.
 //
-// Tests marked `todo` fail on purpose: each one states a rule from the
-// README or from a doc comment in src/core/stats.js that the code does not
-// keep. They are findings, not broken tests.
+// A test marked `todo` would be a known defect: a rule from the README or
+// from a doc comment in src/core/stats.js that the code does not keep.
+// There are none at the moment.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   median, quantile, compareTask, PERIODS, boards, dayBoards, placement, bestPlacing, bestRun,
-  isDue, cellState, habitSummary, backAfterMiss, habitGrid, dailyTotals, weekSummary, whyBreakdown,
+  isDue, cellState, habitSummary, backAfterMiss, habitGrid, dailyTotals, weekSummary, whyBreakdown, withDueDays, withPause,
 } from '../src/core/stats.js';
 import { dayKey, addDays, weekStart, weekdayOf, daysBetween } from '../src/core/time.js';
 
@@ -109,7 +109,6 @@ test('median and quantile take very large values without losing them', () => {
 
 test(
   'median and quantile of fractions stay between the smallest and the largest value',
-  { todo: 'BUG: median() rounds only when the count is even and quantile() always rounds, so median([0.5, 0.7]) is 1 and quantile([0.2, 0.4], 0.5) is 0' },
   () => {
     const m = median([0.5, 0.7]);
     assert.ok(m >= 0.5 && m <= 0.7, `median([0.5, 0.7]) = ${m}`);
@@ -587,28 +586,25 @@ test('habitSummary: the rolling count covers the last 8 occurrences that were do
   // Mon16 D, Fri13 -, Mon9 D, Fri6 D, Wed4 D, Mon2 -, Fri30 D, Wed28 D. Today (open) and Wed 11 (excused) are left out.
   assert.equal(sum.done, 6);
   assert.equal(sum.of, 8);
-  assert.equal(sum.rate, 0.75);
-  assert.equal(sum.run, 1, 'Mon 16 only: Fri 13 was left empty');
   assert.equal(sum.bestRun, 7, 'Mon 5 Oct to Mon 19 Oct');
   assert.equal(sum.openToday, true);
-  assert.equal(sum.weekDone, 1);
-  assert.equal(sum.weekDue, 3);
+  // No current run, week count or rate: only what a screen shows.
+  assert.deepEqual(Object.keys(sum).sort(), ['bestRun', 'done', 'of', 'openToday']);
 });
 
 test('habitSummary: ticking today counts it, excusing today leaves it out', () => {
   const log = lectureLog();
   const ticked = habitSummary(lecture, valueFrom({ ...log, [TODAY]: 1 }), TODAY);
   // Wed18 D, Mon16 D, Fri13 -, Mon9 D, Fri6 D, Wed4 D, Mon2 -, Fri30 D.
-  assert.deepEqual([ticked.done, ticked.of, ticked.run, ticked.openToday, ticked.weekDone, ticked.weekDue], [6, 8, 2, false, 2, 3]);
+  assert.deepEqual([ticked.done, ticked.of, ticked.openToday], [6, 8, false]);
   const excused = habitSummary(lecture, valueFrom({ ...log, [TODAY]: 2 }), TODAY);
-  assert.deepEqual([excused.done, excused.of, excused.run, excused.openToday, excused.weekDone, excused.weekDue], [6, 8, 1, false, 1, 2]);
+  assert.deepEqual([excused.done, excused.of, excused.openToday], [6, 8, false]);
 });
 
 test('habitSummary: a tick on a day off is one more box', () => {
   const sum = habitSummary(lecture, valueFrom({ ...lectureLog(), '2026-11-17': 1 }), TODAY);
   // Tue17 D, Mon16 D, Fri13 -, Mon9 D, Fri6 D, Wed4 D, Mon2 -, Fri30 D.
-  assert.deepEqual([sum.done, sum.of, sum.run], [6, 8, 2]);
-  assert.deepEqual([sum.weekDone, sum.weekDue], [2, 4]);
+  assert.deepEqual([sum.done, sum.of], [6, 8]);
 });
 
 test('habitSummary: excused days are skipped by the count and do not break a run', () => {
@@ -617,17 +613,17 @@ test('habitSummary: excused days are skipped by the count and do not break a run
   log[addDays(TODAY, -2)] = 2;
   log[addDays(TODAY, -5)] = 2;
   const sum = habitSummary(gym, valueFrom(log), TODAY);
-  assert.deepEqual([sum.done, sum.of, sum.run, sum.bestRun], [8, 8, 10, 10]);
+  assert.deepEqual([sum.done, sum.of, sum.bestRun], [8, 8, 10]);
 });
 
-test('habitSummary: an open box today does not break the run, and the best run on record is kept', () => {
+test('habitSummary: the best run counts today once it is ticked, and is kept after an empty day', () => {
   const log = {};
   for (let i = 1; i <= 6; i++) log[addDays(TODAY, -i)] = 1;
   const open = habitSummary(gym, valueFrom(log), TODAY);
-  assert.deepEqual([open.run, open.bestRun, open.openToday], [6, 6, true]);
+  assert.deepEqual([open.bestRun, open.openToday], [6, true]);
   const done = habitSummary(gym, valueFrom({ ...log, [TODAY]: 1 }), TODAY);
-  assert.deepEqual([done.run, done.bestRun, done.openToday], [7, 7, false]);
-  // Seen a day later, with today's box left empty. (What `run` does here is the todo test further down.)
+  assert.deepEqual([done.bestRun, done.openToday], [7, false]);
+  // Seen a day later, with today's box left empty: one box off the count, nothing else.
   const nextDay = habitSummary(gym, valueFrom(log), addDays(TODAY, 1));
   assert.equal(nextDay.bestRun, 6);
   assert.deepEqual([nextDay.done, nextDay.of], [6, 8]);
@@ -642,34 +638,34 @@ test('habitSummary: gap days are left out; without the gap test they count as em
   const inGap = (day) => day >= '2026-10-28' && day <= '2026-11-10';
   const withGap = habitSummary(gym, valueFrom(log), TODAY, { inGap });
   // 17 D, 16 D, 15 D, 14 D, 13 -, 12 D, 11 D, then straight to 27 Oct D.
-  assert.deepEqual([withGap.done, withGap.of, withGap.run], [7, 8, 4]);
+  assert.deepEqual([withGap.done, withGap.of], [7, 8]);
   assert.equal(withGap.bestRun, 10, '11 and 12 Nov join the eight days before the gap');
   const without = habitSummary(gym, valueFrom(log), TODAY);
   // 17 D, 16 D, 15 D, 14 D, 13 -, 12 D, 11 D, 10 -.
-  assert.deepEqual([without.done, without.of, without.run, without.bestRun], [6, 8, 4, 8]);
+  assert.deepEqual([without.done, without.of, without.bestRun], [6, 8, 8]);
 });
 
 test('habitSummary: days before the habit was set up are left out', () => {
   const fresh = { id: 'new', name: 'Reading', days: EVERY, created: at(2026, 11, 14, 10, 0) };
   // Set up and ticked on Sat 14; nothing on 15, 16, 17; today open.
   const sum = habitSummary(fresh, valueFrom({ '2026-11-14': 1 }), TODAY);
-  assert.deepEqual([sum.done, sum.of, sum.rate, sum.run, sum.bestRun], [1, 4, 0.25, 0, 1]);
+  assert.deepEqual([sum.done, sum.of, sum.bestRun], [1, 4, 1]);
   // A tick filled in for a day before it was set up is a real box and counts.
   const backfilled = habitSummary(fresh, valueFrom({ '2026-11-14': 1, '2026-11-12': 1 }), TODAY);
   assert.deepEqual([backfilled.done, backfilled.of], [2, 5]);
 });
 
-test('habitSummary: nothing to count gives a null rate, never 0 of 0 as a number', () => {
+test('habitSummary: nothing to count gives 0 of 0', () => {
   const fresh = { id: 'new', name: 'Reading', days: EVERY, created: at(2026, 11, 18, 10, 0) };
   const empty = habitSummary(fresh, valueFrom({}), TODAY);
-  assert.deepEqual([empty.done, empty.of, empty.rate, empty.run, empty.bestRun, empty.openToday], [0, 0, null, 0, 0, true]);
+  assert.deepEqual([empty.done, empty.of, empty.bestRun, empty.openToday], [0, 0, 0, true]);
   const allExcused = {};
   for (let i = 0; i <= 80; i++) allExcused[addDays(TODAY, -i)] = 2;
   const ex = habitSummary(gym, valueFrom(allExcused), TODAY);
-  assert.deepEqual([ex.done, ex.of, ex.rate, ex.run, ex.openToday, ex.weekDone, ex.weekDue], [0, 0, null, 0, false, 0, 4]);
+  assert.deepEqual([ex.done, ex.of, ex.bestRun, ex.openToday], [0, 0, 0, false]);
   const neverDue = { id: 'nd', name: 'Never', days: [false, false, false, false, false, false, false], created: at(2026, 10, 1) };
   const nd = habitSummary(neverDue, valueFrom({}), TODAY);
-  assert.deepEqual([nd.done, nd.of, nd.rate, nd.openToday, nd.weekDue], [0, 0, null, false, 0]);
+  assert.deepEqual([nd.done, nd.of, nd.openToday], [0, 0, false]);
 });
 
 test('habitSummary: the window option', () => {
@@ -683,17 +679,7 @@ test('habitSummary: the window option', () => {
   assert.deepEqual([whole.done, whole.of], [15, 18]);
   assert.equal(whole.bestRun, one.bestRun, 'the window does not change the runs');
   const none = habitSummary(lecture, valueFrom(log), TODAY, { window: 0 });
-  assert.deepEqual([none.done, none.of, none.rate], [0, 0, null]);
-});
-
-test('habitSummary: this week counts Monday to Sunday, future due days included', () => {
-  // Sunday 22 Nov: the whole week is behind us.
-  const log = { '2026-11-16': 1, '2026-11-18': 2, '2026-11-21': 1 };
-  const sum = habitSummary(lecture, valueFrom(log), '2026-11-22');
-  assert.deepEqual([sum.weekDone, sum.weekDue, sum.openToday], [2, 3, false], 'Mon done, Wed excused, Fri empty, Sat an extra');
-  // Monday 16 Nov: nothing yet, three ahead.
-  const monday = habitSummary(lecture, valueFrom({}), '2026-11-16');
-  assert.deepEqual([monday.weekDone, monday.weekDue, monday.openToday], [0, 3, true]);
+  assert.deepEqual([none.done, none.of], [0, 0]);
 });
 
 test('habitSummary: ticking a box never lowers the count, and one empty box costs at most one', () => {
@@ -711,8 +697,6 @@ test('habitSummary: ticking a box never lowers the count, and one empty box cost
     const inGap = rand() < 0.5 ? (d) => d >= gapFrom && d <= addDays(gapFrom, 8) && !log[d] : null;
     const before = habitSummary(habit, valueFrom(log), TODAY, { inGap });
     assert.ok(before.done <= before.of && before.of <= 8);
-    assert.ok(before.run <= before.bestRun);
-    assert.ok(before.weekDone <= before.weekDue);
 
     const day = addDays(TODAY, -Math.floor(rand() * 40));
     if (log[day] === 1) continue;
@@ -734,37 +718,22 @@ test('habitSummary: ticking a box never lowers the count, and one empty box cost
 });
 
 test(
-  'README "no streaks that reset": one empty box costs one box, not the whole "in a row" number',
-  { todo: 'BUG: habitSummary().run is a streak that resets to 0 on one empty due day; the Habits screen shows it as "N in a row" (README and the comment above isDue() say there is no such number)' },
-  () => {
-    // README, "Nothing is taken away": "There are no points, levels or streaks that reset."
-    // ui/habits.jsx prints `run` beside the habit name as "N in a row" once it reaches 3.
-    // If the fix is to stop showing or stop returning `run`, this test goes with it.
-    const log = {};
-    for (let i = 1; i <= 6; i++) log[addDays(TODAY, -i)] = 1;
-    const before = habitSummary(gym, valueFrom(log), TODAY);
-    assert.equal(before.run, 6);
-    // The same six ticks, seen one day later with one box left empty.
-    const later = habitSummary(gym, valueFrom(log), addDays(TODAY, 1));
-    assert.ok(later.run >= before.run - 1, `"${before.run} in a row" became ${later.run} after one empty day`);
-  },
-);
-
-test(
   'changing which days a habit is due leaves the boxes from before the change as they were',
-  { todo: 'BUG: isDue() applies the current schedule to every past day, so saving new due days turns past days into "no entry", drops the rolling count and zeroes the runs' },
   () => {
     // Every Mon/Wed/Fri lecture attended from 5 Oct to Mon 16 Nov.
     const log = {};
     for (let d = '2026-10-05'; d <= '2026-11-16'; d = addDays(d, 1)) if (isDue(lecture, d)) log[d] = 1;
     const valueOf = valueFrom(log);
     const before = habitSummary(lecture, valueOf, TODAY);
-    assert.deepEqual([before.done, before.of, before.run, before.bestRun], [8, 8, 19, 19]);
+    assert.deepEqual([before.done, before.of, before.bestRun], [8, 8, 19]);
 
-    // The timetable changes to Tue/Thu. actions.saveHabit() stores { ...existing, days } and nothing else,
-    // so the record cannot say when the change was made. A fix has to store that; build `edited` the
-    // way the app then does.
-    const edited = { ...lecture, days: TTH };
+    // The timetable changes to Tue/Thu today. actions.saveHabit() records the day of the change
+    // with withDueDays(), so earlier days keep the due days they had.
+    const edited = withDueDays(lecture, TTH, TODAY);
+    assert.deepEqual(edited.days, TTH);
+    assert.deepEqual(edited.sched, [{ from: dayKey(lecture.created), days: MWF }, { from: TODAY, days: TTH }]);
+    assert.equal(withDueDays(edited, TTH, TODAY), edited, 'saving the same days again changes nothing');
+    assert.deepEqual(withDueDays(edited, MWF, TODAY).sched.map((x) => x.from), [dayKey(lecture.created), TODAY], 'a second change on the same day replaces the first');
     const after = habitSummary(edited, valueOf, TODAY);
     assert.equal(cellState(edited, '2026-11-12', 0, TODAY), 'off', 'Thu 12 Nov was not a due day when it happened');
     assert.deepEqual([after.done, after.of], [8, 8], 'nothing was left empty on a day it was due');
@@ -775,16 +744,19 @@ test(
 
 test(
   'resuming a paused habit does not count the paused weeks as empty boxes',
-  { todo: 'BUG: nothing records when a habit was paused; "Resume this habit" only clears `archived`, so every due day of the pause is "no entry" and the count restarts at 0 of 8' },
   () => {
     // Gym every day, ticked 1-20 Oct, paused on 21 Oct, resumed today. Timers ran all through, so there is no gap.
     const log = {};
     for (let d = '2026-10-01'; d <= '2026-10-20'; d = addDays(d, 1)) log[d] = 1;
-    // sheets.jsx saves { id, archived: true } to pause and { id, archived: false } to resume, so the
-    // resumed record is the same as one that was never paused. A fix has to store the paused stretch;
-    // build `resumed` the way the app then does.
-    const paused = { ...gym, archived: true };
-    const resumed = { ...paused, archived: false };
+    // actions.saveHabit() records the paused stretch with withPause().
+    const paused = withPause(gym, true, '2026-10-21');
+    assert.deepEqual([paused.archived, paused.pauses], [true, [{ from: '2026-10-21', to: null }]]);
+    const resumed = withPause(paused, false, TODAY);
+    assert.deepEqual([resumed.archived, resumed.pauses], [false, [{ from: '2026-10-21', to: '2026-11-17' }]]);
+    assert.equal(cellState(resumed, '2026-11-10', 0, TODAY), 'paused');
+    assert.equal(cellState(resumed, '2026-10-20', 0, TODAY), 'none', 'the day before the pause is an ordinary day');
+    assert.equal(cellState(resumed, TODAY, 0, TODAY), 'open', 'due again from the day it is resumed');
+    assert.deepEqual(withPause(withPause(gym, true, TODAY), false, TODAY).pauses, [], 'paused and resumed on one day: nothing was skipped');
     const sum = habitSummary(resumed, valueFrom(log), TODAY);
     assert.notEqual(cellState(resumed, '2026-11-10', 0, TODAY), 'none', 'a day the habit was paused is not an empty box');
     assert.deepEqual([sum.done, sum.of], [8, 8], `after resuming it reads ${sum.done} of last ${sum.of}`);
@@ -793,7 +765,6 @@ test(
 
 test(
   'a habit set up after its day was over does not start with an empty box',
-  { todo: 'BUG: the day a habit is created counts as "no entry" if it is not ticked, even when it was created at 01:00 (still the day before), so the first ever tick reads "1 of last 2" and counts as back after a miss' },
   () => {
     // Set up at 01:00 on Tuesday 17 Nov, which is still Monday 16 in app days. Monday's lecture was 15 hours earlier.
     const habit = { id: 'new', name: 'Stats lecture', days: MWF, created: at(2026, 11, 17, 1, 0), order: 0, archived: false };
@@ -806,7 +777,6 @@ test(
 
 test(
   'game.js gapTest says "staying away never looks better than showing up": 6 days away must not read worse than 7',
-  { todo: 'BUG: six days away turns six boxes into "no entry" (2 of last 8, run 1); a seventh day away makes it a gap that is left out (8 of last 8, run kept)' },
   async () => {
     const M = await import('../src/core/model.js');
     const G = await import('../src/core/game.js');
@@ -826,10 +796,11 @@ test(
     };
     const six = comeBackAfter(6);
     const seven = comeBackAfter(7);
-    assert.ok(
-      six.done / six.of >= seven.done / seven.of && six.run >= seven.run,
-      `back after 6 days: ${six.done} of ${six.of}, run ${six.run}; back after 7 days: ${seven.done} of ${seven.of}, run ${seven.run}`,
-    );
+    assert.ok(six.done / six.of >= seven.done / seven.of, `back after 6 days: ${six.done} of ${six.of}; back after 7 days: ${seven.done} of ${seven.of}`);
+    // The cost of an absence never goes down as it gets longer, and stops at two boxes.
+    const counts = [0, 1, 2, 3, 6, 7, 14, 40].map((away) => comeBackAfter(away));
+    assert.deepEqual(counts.map((c) => `${c.done}/${c.of}`), ['8/8', '7/8', '6/8', '6/8', '6/8', '6/8', '6/8', '6/8']);
+    assert.ok(counts.every((c) => c.bestRun >= 20), 'the best run on record is not touched');
   },
 );
 
@@ -861,7 +832,6 @@ test('backAfterMiss: the first check of a new habit, a backfilled day, and nothi
 
 test(
   'backAfterMiss: an empty due day followed by a gap is still "one or more due days with no entry"',
-  { todo: 'BUG: backAfterMiss() returns false as soon as it meets a gap day, so the first check after a week or more away is never the "return after a miss" its doc comment describes' },
   () => {
     // Ticked to 3 Nov. On 4 Nov a timer ran but the box stayed empty. Then nothing at all for nine days.
     const log = {};
@@ -1119,7 +1089,7 @@ test('clock change days in New York: the day still turns at 04:00 and no day is 
     const log = {};
     for (let i = 1; i <= 40; i++) log[T.addDays('2026-11-18', -i)] = 1;
     const sum = S.habitSummary({ id: 'h', days: [true, true, true, true, true, true, true], created: at(2026, 9, 1) }, (id, d) => log[d] || 0, '2026-11-18');
-    out.sum = [sum.done, sum.of, sum.run, sum.bestRun];
+    out.sum = [sum.done, sum.of, sum.bestRun];
     const ws = S.weekSummary([], runs, '2026-11-01');
     out.week = [ws.thisWeek.runCount, ws.thisWeek.activeDays];
     `,
@@ -1136,7 +1106,7 @@ test('clock change days in New York: the day still turns at 04:00 and no day is 
   assert.deepEqual(out.springGrid[1], ['2026-03-09', '2026-03-10', '2026-03-11', '2026-03-12', '2026-03-13', '2026-03-14', '2026-03-15']);
   assert.equal(out.d30In, 1);
   assert.equal(out.d30Out, 0);
-  assert.deepEqual(out.sum, [8, 8, 40, 40]);
+  assert.deepEqual(out.sum, [8, 8, 40]);
   assert.deepEqual(out.week, [2, 2]);
 });
 

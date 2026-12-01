@@ -19,7 +19,8 @@ const STATE_WORD = {
   none: 'no entry',
   off: 'not due',
   before: 'not due',
-  gap: 'no entries that week',
+  paused: 'paused',
+  gap: 'nothing entered around then, left out of the count',
   future: 'coming up',
 };
 
@@ -127,7 +128,6 @@ export function Habits() {
                     </button>
                     <span class="habit-count num">
                       {sum.of >= 2 ? `${sum.done} of last ${sum.of}` : ''}
-                      {sum.run >= 3 ? ` · ${sum.run} in a row` : ''}
                     </span>
                   </div>
                   <div class="grid-row" role="row">
@@ -164,7 +164,8 @@ export function Habits() {
         )}
         {live.length > 0 && (
           <p class="faint small">
-            Tap a box to tick it. Tap again if it did not apply that day (class cancelled, away, ill): it is then left out of the count. A third tap clears it.
+            Tap a box to tick it. Tap again if it did not apply that day (class cancelled, away, ill): it is then left out of the count. A third tap clears it. After
+            days with nothing entered here at all, only the first two count; the rest are left out.
           </p>
         )}
       </section>
@@ -189,12 +190,12 @@ export function Habits() {
                   </div>
                   <div class="heat" role="table" aria-label={`${h.name}, last 8 weeks`}>
                     {weeks.map((w) => {
-                      const gapWeek = w.cells.every((c) => c.state === 'gap' || c.state === 'off');
+                      const gapWeek = w.cells.every((c) => c.state === 'gap' || c.state === 'off' || c.state === 'paused');
                       return (
                         <div class="heat-row" role="row" key={w.start}>
                           <span class="heat-label">{shortDate(w.start).replace(/^\w+ /, '')}</span>
-                          {gapWeek && w.cells.some((c) => c.state === 'gap') ? (
-                            <span class="heat-gap">no entries</span>
+                          {gapWeek && w.cells.some((c) => c.state !== 'off') ? (
+                            <span class="heat-gap">{w.cells.some((c) => c.state === 'gap') ? 'no entries' : 'paused'}</span>
                           ) : (
                             w.cells.map((c) => <Cell key={c.day} habit={h} cell={c} today={today} small />)
                           )}
