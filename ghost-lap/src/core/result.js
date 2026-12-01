@@ -51,7 +51,10 @@ const comparable = (t) => !t.edited && t.why !== 'bigger' && t.why !== 'partway'
 export function taskResult(state, rec) {
   const today = dayKey(rec.end);
   const all = tasks(state);
-  const similar = similarTo(rec.desc, all, { excludeId: rec.id, unlike: unlikeSet(state) }).filter(
+  // Everything similar is fetched and only then cut down to earlier tasks,
+  // so an old card reads the same however many newer tasks there are, and
+  // "fastest of your 41" is true of all 41.
+  const similar = similarTo(rec.desc, all, { excludeId: rec.id, unlike: unlikeSet(state), limit: Infinity }).filter(
     (x) => x.task.end <= rec.end && comparable(x.task),
   );
   const cmp = compareTask(rec, similar);
@@ -100,7 +103,8 @@ export function taskResult(state, rec) {
     const longCut = Math.max(cmp.medianMs * 1.5, hi);
     if (rec.ms <= Math.max(hi, hasTarget ? t.ms * TASK_WIN_SLACK : 0)) {
       outcome = 'range';
-      compare = hasTarget ? `Target was ${clock(t.ms)}. Inside your usual range for this kind (${rangeText}).` : `Inside your usual range for this kind (${rangeText}).`;
+      const where = range && rec.ms < range.lo ? 'Quicker than your usual range' : 'Inside your usual range';
+      compare = hasTarget ? `Target was ${clock(t.ms)}. ${where} for this kind (${rangeText}).` : `${where} for this kind (${rangeText}).`;
     } else {
       outcome = rec.ms > longCut ? 'long' : 'range';
       compare = `Logged. Tasks like this usually take you ${rangeText}.`;
@@ -117,7 +121,10 @@ export function taskResult(state, rec) {
   return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, askWhy, today };
 }
 
-const PERIOD_TEXT = { week: 'this week', d30: 'in the last 30 days', all: 'on record', since: 'since you came back' };
+// The "since" board is named by its date. The card does not say that the
+// person was away.
+const periodText = (period, since) =>
+  ({ week: 'this week', d30: 'in the last 30 days', all: 'on record', since: since ? `since ${shortDate(since).replace(/^\w+ /, '')}` : 'lately' })[period];
 
 /**
  * Everything a focus result card says.
@@ -144,7 +151,8 @@ export function focusResult(state, rec, now = rec.end) {
   const best = bestPlacing(place, since);
   let placing = '';
   if (best) {
-    placing = best.rank === 1 ? `Longest of ${best.of} ${PERIOD_TEXT[best.period]}.` : `${ord(best.rank)} longest of ${best.of} ${PERIOD_TEXT[best.period]}.`;
+    const when = periodText(best.period, since);
+    placing = best.rank === 1 ? `Longest of ${best.of} ${when}.` : `${ord(best.rank)} longest of ${best.of} ${when}.`;
   }
   return { outcome: won ? 'beat' : 'plain', compare, placing, place, best };
 }

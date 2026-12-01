@@ -133,7 +133,9 @@ function ResultSheet({ sheet }) {
         )}
         {isTask && res.cmp.n >= 1 && rec.why !== 'partway' && (
           <div class="sec">
-            <StripChart points={res.cmp.points} medianMs={res.cmp.n >= 3 ? res.cmp.medianMs : 0} ghostId={rec.target ? rec.target.ghostId : null} />
+            {/* The numbers cover every similar task; the dots show the latest 60. */}
+            <StripChart points={res.cmp.points.slice(-61)} medianMs={res.cmp.n >= 3 ? res.cmp.medianMs : 0} ghostId={rec.target ? rec.target.ghostId : null} />
+            {res.cmp.points.length > 61 && <p class="faint small">The dots show the latest 60.</p>}
             <p class="faint small">{res.basis}</p>
           </div>
         )}

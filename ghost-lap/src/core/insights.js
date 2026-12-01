@@ -239,11 +239,14 @@ function findPatterns(state, now) {
       const slow = g[g.length - 1];
       const d = Math.round((slow.med - quick.med) * 100);
       if (d >= 15) {
+        // Only the good side is put into words: a pattern names what works,
+        // and "81% over" in a bad week would be a verdict.
         const rel = (m) => (m < 0.98 ? `${Math.round((1 - m) * 100)}% under` : m > 1.02 ? `${Math.round((m - 1) * 100)}% over` : 'right at');
+        const best = quick.med <= 1.02 ? `They run ${rel(quick.med)} your usual time for their kind.` : `That is ${d} points closer to your usual time than tasks started ${slow.b.label}.`;
         add({
           id: `tasktod:${quick.b.key}:${slow.b.key}`,
           kind: 'Tasks by time of day',
-          text: `Tasks started ${quick.b.label} run ${rel(quick.med)} your usual time for their kind. Started ${slow.b.label}: ${rel(slow.med)}.`,
+          text: `Tasks go quickest when you start them ${quick.b.label}. ${best}`,
           basis: `${quick.r.length} and ${slow.r.length} tasks`,
           helpful: true,
           strength: d,

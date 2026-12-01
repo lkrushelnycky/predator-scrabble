@@ -241,7 +241,8 @@ export function createActions(store) {
     const add = (list) => list.forEach((id) => ids.add(id));
 
     add(putRec(st, rec, now));
-    const similar = rec.kind === 'task' ? similarTo(rec.desc, tasks(st), { excludeId: rec.id, unlike: unlikeSet(st) }) : [];
+    // Every similar task, not the best 30: a record find has to be true of them all.
+    const similar = rec.kind === 'task' ? similarTo(rec.desc, tasks(st), { excludeId: rec.id, unlike: unlikeSet(st), limit: Infinity }) : [];
     const find = findFor(st, rec, { before, away, firstToday, similar, eased: isEased });
     let saved = rec;
     if (find || ready) {

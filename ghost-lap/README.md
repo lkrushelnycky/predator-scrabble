@@ -87,7 +87,9 @@ your best, picked so you beat it about seven times in ten. A miss eases the
 next one by more than twice what a win tightens it, and the target after a
 miss is never harder than the one just missed. After two misses in a row,
 the target is held to what your last few runs actually reached. After three
-or more days away the first focus target is five minutes or less. Focus
+or more days away the first focus target is five minutes or less. "Away" is
+measured against your own rhythm: the regular gap in a Tuesday-and-Thursday
+week is a schedule, not an absence. Focus
 targets do not go under five minutes, except for someone whose runs are
 shorter than that: there they come down as far as two minutes. The line
 under the button always says where the number came from; it names a source,

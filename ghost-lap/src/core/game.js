@@ -51,26 +51,58 @@ export function activeDays(state) {
   });
 }
 
+// An absence is measured against the person's own rhythm. Someone who works
+// every Tuesday and Thursday has four empty days every week, and that is
+// their schedule, not time away. `usualGap` is the second-longest run of
+// empty days between active days in the four weeks up to an active day:
+// the second-longest, so that one real absence does not become "usual".
+function usualGap(days, lastIdx) {
+  const from = addDays(days[lastIdx], -28);
+  const gaps = [];
+  for (let i = lastIdx; i >= 1 && days[i - 1] >= from; i--) gaps.push(daysBetween(days[i - 1], days[i]) - 1);
+  if (gaps.length < 2) return 0;
+  gaps.sort((x, y) => y - x);
+  return gaps[1];
+}
+
+// Empty days after the active day at `lastIdx` count as time away once
+// there are `min` of them and more than is usual for this person.
+const isAway = (empty, days, lastIdx, min = 3) => empty >= min && empty > usualGap(days, lastIdx);
+
 /**
- * Days away: full days with nothing entered between the last active day and
- * today. 0 when the last entry was today or yesterday, or there are none.
+ * Days away: full days with nothing entered since the last active day, when
+ * that is three or more and longer than the person's usual gap. Otherwise 0
+ * (the last entry was recent, this is their normal rhythm, or there are no
+ * entries).
  */
 export function daysAway(state, now) {
   const days = activeDays(state);
   if (!days.length) return 0;
-  return Math.max(0, daysBetween(days[days.length - 1], dayKey(now)) - 1);
+  const empty = Math.max(0, daysBetween(days[days.length - 1], dayKey(now)) - 1);
+  return isAway(empty, days, days.length - 1) ? empty : 0;
 }
 
-/** True once something has been entered today. */
+/** True once a timer of two minutes or more, or a habit tick, is entered today. */
 export function activeToday(state, now) {
   const days = activeDays(state);
   return days.length > 0 && days[days.length - 1] === dayKey(now);
 }
 
+/** True once anything at all is dated today: any saved timer, any tick made. */
+export function anyToday(state, now) {
+  const today = dayKey(now);
+  return (
+    activeToday(state, now) ||
+    tasks(state).some((t) => dayKey(t.end) === today) ||
+    focusRuns(state).some((r) => dayKey(r.end) === today)
+  );
+}
+
 /**
- * Coming back. After three or more days with nothing entered, the first few
- * focus runs get small targets (see targets.js focusTarget). A weekend off
- * is two days and triggers nothing.
+ * Coming back. After three or more days with nothing entered (and more
+ * than the person's usual gap), the first few focus runs get small targets
+ * (see targets.js focusTarget). A weekend off is two days and triggers
+ * nothing; nor does the regular gap in a two-days-a-week schedule.
  * Returns null, or { away, done, since }:
  *   away   days that were skipped
  *   done   focus runs finished since coming back
@@ -83,10 +115,10 @@ export function comeback(state, now) {
     const today = dayKey(now);
     if (!days.length) return null;
     const trailing = daysBetween(days[days.length - 1], today) - 1;
-    if (trailing >= 3) return { away: trailing, done: 0, since: today };
+    if (isAway(trailing, days, days.length - 1)) return { away: trailing, done: 0, since: today };
     for (let i = days.length - 1; i >= 1; i--) {
       const gap = daysBetween(days[i - 1], days[i]) - 1;
-      if (gap < 3) continue;
+      if (!isAway(gap, days, i - 1)) continue;
       const since = days[i];
       const activeSince = days.length - i;
       const done = focusRuns(state).filter((r) => dayKey(r.end) >= since).length;
@@ -103,7 +135,7 @@ export function comeback(state, now) {
  * is not drawn as a row of empty boxes. The first two days of any such
  * stretch still count, and can be filled in afterwards. So the cost of
  * being away never goes down as the absence gets longer, and it stops at
- * two boxes a habit.
+ * two boxes a habit. Days before the first entry ever are left out too.
  * Returns a function day -> boolean.
  */
 export const GAP_COUNTED = 2;
@@ -119,7 +151,10 @@ export function gapTest(state, now) {
     for (let i = 1; i < days.length; i++) add(days[i - 1], days[i]);
     const today = dayKey(now);
     if (days.length && days[days.length - 1] < today) add(days[days.length - 1], today);
-    return (day) => ranges.some(([a, b]) => day >= a && day <= b);
+    // Before the first entry ever there is nothing to go by at all: a habit
+    // set up and then left for two weeks does not start with empty boxes.
+    const first = days.length ? days[0] : today;
+    return (day) => day < first || ranges.some(([a, b]) => day >= a && day <= b);
   });
 }
 
@@ -134,7 +169,7 @@ export function sinceDay(state, now) {
   const today = dayKey(now);
   for (let i = days.length - 1; i >= 1; i--) {
     if (daysBetween(days[i], today) > 14) return null;
-    if (daysBetween(days[i - 1], days[i]) - 1 >= 7) return days[i];
+    if (isAway(daysBetween(days[i - 1], days[i]) - 1, days, i - 1, 7)) return days[i];
   }
   return null;
 }
@@ -208,8 +243,10 @@ export function inDip(state) {
  * Should the dip flag change now? Checked when the app opens and after each
  * entry. Returns 'on', 'off' or null.
  *   on   two signals are true (and it has been off for three days)
- *   off  three days after it came on, once 3 of the last 5 days are active
- *        and at most one signal is true
+ *   off  three days after it came on, once at most one signal is true and
+ *        the last seven days are close to an ordinary week for this person
+ *        (one active day fewer than their weekly average is enough, and
+ *        never more than three are asked for)
  * Because the baseline trails by four weeks, a long low period becomes the
  * new normal and the signals clear by themselves.
  */
@@ -222,8 +259,11 @@ export function dipChange(state, now) {
   }
   if (now - on < 3 * DAY) return null;
   const today = dayKey(now);
-  const recent = countIn(activeDays(state), addDays(today, -4), today);
-  return recent >= 3 && sig.count <= 1 ? 'off' : null;
+  const days = activeDays(state);
+  const recent = countIn(days, addDays(today, -6), today);
+  const weekly = countIn(days, addDays(today, -34), addDays(today, -7)) / 4;
+  const need = Math.max(1, Math.min(3, Math.round(weekly) - 1));
+  return recent >= need && sig.count <= 1 ? 'off' : null;
 }
 
 /** Are targets being eased right now (a dip, or the first days back)? */
@@ -289,13 +329,19 @@ export function milestonesCrossed(before, after) {
   return out;
 }
 
+// A cost is rounded up to the whole minute and a total down, so doing what
+// a line names is always enough to get there. The smallest cost named is
+// two minutes: the shortest timer that is saved.
+const upMin = (ms) => Math.max(MIN_SAVED_MS, Math.ceil(ms / MIN) * MIN);
+const downMin = (ms) => Math.floor(ms / MIN) * MIN;
+
 /** "37 h 42 min of focus in total. 18 min to 38 hours." or null before the first run. */
 export function totalLine(state) {
   const t = totals(state);
   if (!t.runs) return t.tasks ? `${t.tasks} ${t.tasks === 1 ? 'task' : 'tasks'} finished in total.` : null;
   const at = nextHourMark(t.focusMs);
   const hours = at / HOUR;
-  return `${words(t.focusMs)} of focus in total. ${words(at - t.focusMs)} to ${hours} ${hours === 1 ? 'hour' : 'hours'}.`;
+  return `${words(downMin(t.focusMs))} of focus in total. ${words(upMin(at - t.focusMs))} to ${hours} ${hours === 1 ? 'hour' : 'hours'}.`;
 }
 
 // ------------------------------------------------------------------ finds
@@ -338,8 +384,10 @@ export function bestSince(state, rec, similar = []) {
   const today = dayKey(rec.end);
   if (rec.edited) return null;
   if (rec.kind === 'focus') {
+    // Edited runs stay on the boards, so they count here too: the find and
+    // the place on the board must agree.
     const earlier = focusRuns(state)
-      .filter((r) => r.id !== rec.id && !r.edited && r.end <= rec.end)
+      .filter((r) => r.id !== rec.id && r.end <= rec.end)
       .sort((a, b) => b.end - a.end);
     const at = earlier.findIndex((r) => r.ms >= rec.ms);
     if (at === -1) {
@@ -389,9 +437,10 @@ export function findFor(state, rec, ctx) {
   }
   const prior = activeDays(state).filter((d) => d < today);
   const lastDay = prior[prior.length - 1];
+  const timerOn = (day) => [...tasks(state), ...focusRuns(state)].some((r) => r.id !== rec.id && r.ms >= MIN_SAVED_MS && dayKey(r.end) === day);
   if (ctx.away >= 3 && ctx.firstToday) {
     add('back', 2, lastDay ? `First timer since ${sinceWhen(lastDay, today)}.` : 'First timer back.');
-  } else if (ctx.eased && ctx.firstToday && lastDay === addDays(today, -1)) {
+  } else if (ctx.eased && ctx.firstToday && timerOn(addDays(today, -1)) && !timerOn(addDays(today, -2))) {
     add('second', 2, 'Second day in a row with a timer.');
   }
   // A task broken into steps is not raced, so it earns no speed records.
@@ -400,7 +449,7 @@ export function findFor(state, rec, ctx) {
   if (best) c.push(best);
 
   if (rec.kind === 'focus' && !rec.edited) {
-    const runs = focusRuns(state).filter((r) => !r.edited);
+    const runs = focusRuns(state);
     const wd = weekdayOf(today);
     const sameWd = runs.filter((r) => r.id !== rec.id && r.end <= rec.end && weekdayOf(dayKey(r.end)) === wd);
     if (!ctx.eased && sameWd.length >= 3 && sameWd.every((r) => r.ms < rec.ms)) add('weekday', 2, `Your longest run on a ${weekdayName(wd)}.`);
@@ -454,14 +503,17 @@ export function findFor(state, rec, ctx) {
  *      date of the last one ("First since Tue 24 Nov."), or the last of
  *      today's due habits
  *   0  an ordinary check
- * The text always ends with the rolling count ("6 of last 8.").
+ * The text ends with the rolling count ("6 of last 8.") once there are two
+ * boxes to count and the ticked one is among them.
  */
 export function checkFeedback(state, habit, day, now) {
   const today = dayKey(now);
   const inGap = gapTest(state, now);
   const valueOf = (id, d) => checkValue(state, id, d);
   const sum = habitSummary(habit, valueOf, today, { inGap });
-  const count = sum.of ? ` ${sum.done} of last ${sum.of}.` : '';
+  // A box ticked further back than the count reaches: plain, with no count.
+  if (!sum.done) return { tier: 0, text: `${habit.name} checked.` };
+  const count = sum.of >= 2 ? ` ${sum.done} of last ${sum.of}.` : '';
   if (day <= today && isDue(habit, day) && backAfterMiss(habit, valueOf, day, today, inGap)) {
     let last = null;
     for (let i = 1; i <= 120 && !last; i++) {
@@ -603,12 +655,15 @@ export function longStretch(state, now) {
   const all = [...tasks(state), ...focusRuns(state)].filter((r) => now - r.end < 12 * HOUR).sort((a, b) => b.end - a.end);
   let chain = 0;
   let total = 0;
-  let prevStart = now;
+  let from = now; // the start of the stretch so far, walking backwards
   for (const r of all) {
-    if (prevStart - r.end > 15 * MIN) break;
+    if (from - r.end > 15 * MIN) break;
     chain++;
-    total += r.ms;
-    prevStart = r.start;
+    // A task and a focus run can overlap: count the time once.
+    if (r.start < from) {
+      total += Math.min(from, r.end) - r.start;
+      from = r.start;
+    }
   }
   return chain >= 4 || total >= 2 * HOUR;
 }
@@ -631,7 +686,8 @@ export function withinReach(state, now, opts = {}) {
   if (t.runs) {
     const hourAt = nextHourMark(t.focusMs);
     const hours = hourAt / HOUR;
-    cands.push({ minutes: (hourAt - t.focusMs) / MIN, order: 1, text: `${words(hourAt - t.focusMs)} more focus reaches ${hours} ${hours === 1 ? 'hour' : 'hours'} in total.` });
+    const need = upMin(hourAt - t.focusMs);
+    cands.push({ minutes: need / MIN, order: 1, text: `${words(need)} more focus reaches ${hours} ${hours === 1 ? 'hour' : 'hours'} in total.` });
   }
   const wk = week(state, now, opts);
   if (!wk.made && wk.active === WEEK_TARGET - 1 && !wk.cells.some((c) => c.today && c.active)) {
@@ -639,17 +695,17 @@ export function withinReach(state, now, opts = {}) {
   }
   const yesterday = sums.get(addDays(today, -1)) || 0;
   if (yesterday > mine) {
-    const need = yesterday - mine + MIN;
-    cands.push({ minutes: need / MIN, order: 2, text: `${words(need)} more focus today passes yesterday’s ${words(yesterday)}.` });
+    const need = upMin(yesterday - mine + 1000);
+    cands.push({ minutes: need / MIN, order: 2, text: `${words(need)} more focus today passes yesterday’s ${words(downMin(yesterday))}.` });
   }
   const runs = focusRuns(state)
     .filter((r) => weekStart(dayKey(r.end)) === weekStart(today))
     .sort((a, b) => b.ms - a.ms);
   if (runs.length >= 3) {
-    const need = runs[2].ms + MIN;
+    const need = upMin(runs[2].ms + 1000);
     cands.push({ minutes: need / MIN, order: 3, text: `A ${words(need)} focus run takes 3rd this week.` });
   } else if (runs.length === 0) {
-    cands.push({ minutes: 2, order: 3, text: 'No focus runs yet this week. The next one is first.' });
+    cands.push({ minutes: 2, order: 3, text: 'The top spot on this week’s board is open. The next focus run takes it.' });
   }
   const ok = cands.filter((c) => c.minutes >= 2 && c.minutes <= cap).sort((a, b) => a.minutes - b.minutes || a.order - b.order);
   return ok[0] || null;
@@ -685,14 +741,15 @@ export function statusLine(state, now, opts = {}) {
   const isActive = activeToday(state, now);
   const t = totals(state);
   const target = opts.focusTargetMs ? words(opts.focusTargetMs) : '';
+  const todays = todayLine(state, now) || 'Today has its first entry.';
   if (!t.timers && !t.checks) return 'Nothing logged yet. Your first timer sets the first time to beat.';
   if (daysAway(state, now) >= 3 && !isActive) return `First target: ${target || '5 min'}. Nothing to catch up on.`;
-  if (isActive && longStretch(state, now)) return todayLine(state, now);
+  if (isActive && longStretch(state, now)) return todays;
   if (opts.patternReady) return 'A pattern from your log is ready. It shows after your next finished timer.';
   const reach = withinReach(state, now, opts);
   if (reach) return reach.text;
-  if (!isActive) return target ? `Nothing logged today yet. First target: ${target}.` : 'Nothing logged today yet.';
-  return todayLine(state, now) || 'Today has its first entry.';
+  if (!anyToday(state, now)) return target ? `Nothing logged today yet. First target: ${target}.` : 'Nothing logged today yet.';
+  return todays;
 }
 
 /**
