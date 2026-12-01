@@ -5,7 +5,7 @@
 
 import { dayKey, addDays, weekdayOf, MIN } from './time.js';
 import { putRec, putHabit, setCheck, removeRec, removeHabit, checkId } from './model.js';
-import { taskTarget, focusTarget, difficulty, recentRecord } from './targets.js';
+import { taskTarget, focusTarget, stepsTarget, difficulty, recentRecord } from './targets.js';
 
 function rng(seed) {
   let a = seed >>> 0;
@@ -27,6 +27,21 @@ const KINDS = [
   { names: ['Spanish vocab flashcards', 'Spanish vocab'], numbered: false, mean: 16, spread: 0.25, weight: 2 },
   { names: ['Laundry', 'Laundry and fold'], numbered: false, mean: 24, spread: 0.2, weight: 1 },
 ];
+
+// One kind of task is a bench protocol, run step by step.
+const PROTOCOL = {
+  names: ['PCR setup'],
+  weight: 1.6,
+  steps: [
+    ['Thaw reagents on ice', 6],
+    ['Label tubes', 3],
+    ['Master mix, no primers', 7],
+    ['Aliquot master mix', 5],
+    ['Add primers', 4],
+    ['Add polymerase last', 2],
+    ['Load thermocycler and start', 3],
+  ],
+};
 
 const WHY = ['phone', 'phone', 'person', 'tired', 'stuck', 'done', 'done'];
 
@@ -85,8 +100,18 @@ export function addDemo(state, now = Date.now()) {
     let cursor = at(day, weekend ? 11 : 9 + Math.floor(rand() * 3), Math.floor(rand() * 50));
     const nTasks = thin ? Math.floor(rand() * 2) : 1 + Math.floor(rand() * 3);
     for (let i = 0; i < nTasks; i++) {
-      const total = KINDS.reduce((s, k) => s + k.weight, 0);
+      const total = KINDS.reduce((s, k) => s + k.weight, 0) + PROTOCOL.weight;
       let roll = rand() * total;
+      if ((roll -= PROTOCOL.weight) <= 0) {
+        // A task with steps is timed step by step and has no target.
+        const slow = thin ? 1.25 : 1;
+        const steps = PROTOCOL.steps.map(([name, mean]) => ({ name, ms: Math.max(30_000, Math.round(mean * MIN * slow * (1 + (rand() * 2 - 1) * 0.3))) }));
+        if (rand() < 0.15) steps[1] = { name: steps[1].name, ms: null, skip: 1 };
+        const ms = steps.reduce((sum, x) => sum + (x.ms || 0), 0);
+        all.push({ id: `t_demo_${String(seq++).padStart(3, '0')}`, kind: 'task', desc: PROTOCOL.names[0], start: cursor, end: cursor + ms, ms, pausedMs: 0, target: stepsTarget(), steps, demo: 1 });
+        cursor += ms + (8 + Math.floor(rand() * 40)) * MIN;
+        continue;
+      }
       const kind = KINDS.find((k) => (roll -= k.weight) <= 0) || KINDS[0];
       const n = (counters.get(kind) || 0) + 1;
       counters.set(kind, n);

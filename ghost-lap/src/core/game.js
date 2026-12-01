@@ -387,7 +387,9 @@ export function findFor(state, rec, ctx) {
   } else if (ctx.eased && ctx.firstToday && lastDay === addDays(today, -1)) {
     add('second', 2, 'Second day in a row with a timer.');
   }
-  const best = bestSince(state, rec, ctx.similar || []);
+  // A task broken into steps is not raced, so it earns no speed records.
+  const stepped = rec.kind === 'task' && Array.isArray(rec.steps) && rec.steps.length > 0;
+  const best = stepped ? null : bestSince(state, rec, ctx.similar || []);
   if (best) c.push(best);
 
   if (rec.kind === 'focus' && !rec.edited) {
@@ -413,7 +415,11 @@ export function findFor(state, rec, ctx) {
   if (rec.kind === 'task' && !rec.edited) {
     const earlier = (ctx.similar || []).map((x) => x.task).filter((t) => t.id !== rec.id && t.end <= rec.end);
     const n = earlier.length;
-    if (n === 0) add('baseline', 1, `First of its kind. ${clock(rec.ms)} is now the time to beat.`);
+    if (stepped) {
+      if (!earlier.some((t) => Array.isArray(t.steps) && t.steps.length)) {
+        add('stepsfirst', 1, 'First run with its steps timed. Next time each step shows its usual time.');
+      }
+    } else if (n === 0) add('baseline', 1, `First of its kind. ${clock(rec.ms)} is now the time to beat.`);
     if ([10, 25, 50, 100].includes(n + 1)) add('nth', 1, `${ordinal(n + 1)} task of this kind.`);
   }
 

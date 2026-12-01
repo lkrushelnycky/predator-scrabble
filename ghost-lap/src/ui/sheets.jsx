@@ -9,6 +9,7 @@ import { WHY_LABEL } from '../core/insights.js';
 import { useApp } from './app.jsx';
 import { Sheet, Stamp, ConfirmButton } from './bits.jsx';
 import { StripChart } from './charts.jsx';
+import { StepsTable } from './steps.jsx';
 import { Icon } from './icons.jsx';
 
 export function SheetHost({ sheet }) {
@@ -64,7 +65,9 @@ function ResultSheet({ sheet }) {
   const quiet = fresh && longStretch(state, now);
   const reach = fresh && !quiet ? withinReach(state, now, { eased: isEased }) : null;
   const focusOffer = fresh && !state.active.focus ? actions.offerFocus(now) : null;
-  const kindOffer = fresh && isTask && rec.why !== 'partway' ? actions.offerTask(rec.desc, now) : null;
+  const stepped = isTask && Array.isArray(rec.steps) && rec.steps.length > 0;
+  // A task with steps is not raced, so it has no next target to print.
+  const kindOffer = fresh && isTask && !stepped && rec.why !== 'partway' ? actions.offerTask(rec.desc, now) : null;
   const queuedNow = queued(state, now);
 
   const close = () => ui.closeSheet();
@@ -87,6 +90,12 @@ function ResultSheet({ sheet }) {
         <p class={`result-line ${show(1) ? 'in' : ''}`} id="result-compare">
           {res.compare}
         </p>
+
+        {isTask && res.usual && (
+          <p class={`result-line ${show(2) ? 'in' : ''}`} id="result-usual">
+            {res.usual}
+          </p>
+        )}
 
         {isTask
           ? res.rank && (
@@ -117,6 +126,11 @@ function ResultSheet({ sheet }) {
       </div>
 
       <div class={`result-rest ${show(4) ? 'in' : ''}`}>
+        {stepped && res.steps && (
+          <div class="sec">
+            <StepsTable rec={rec} usuals={res.steps.usuals} />
+          </div>
+        )}
         {isTask && res.cmp.n >= 1 && rec.why !== 'partway' && (
           <div class="sec">
             <StripChart points={res.cmp.points} medianMs={res.cmp.n >= 3 ? res.cmp.medianMs : 0} ghostId={rec.target ? rec.target.ghostId : null} />

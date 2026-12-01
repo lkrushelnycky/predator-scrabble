@@ -15,6 +15,8 @@ import { useApp } from './app.jsx';
 import { Clock, useNow } from './bits.jsx';
 import { Icon } from './icons.jsx';
 import { sound, buzz } from './fx.js';
+import { currentIndex, stepCounts } from '../core/steps.js';
+import { StepsEditor, StepsPanel } from './steps.jsx';
 
 export function Run() {
   const { state, actions } = useApp();
@@ -80,6 +82,11 @@ function TaskStart({ now }) {
   const { state, actions, ui } = useApp();
   const [desc, setDesc] = useState('');
   const [harder, setHarder] = useState(false);
+  // Steps for the task about to start: 'auto' reuses the steps of the last
+  // closely matching task, 'own' uses the list typed here, 'none' has none.
+  const [stepsMode, setStepsMode] = useState('auto');
+  const [ownSteps, setOwnSteps] = useState([]);
+  const [editing, setEditing] = useState(false);
   const inputRef = useRef(null);
   const list = tasks(state);
   const text = desc.trim();
@@ -95,15 +102,23 @@ function TaskStart({ now }) {
     }
   }, []);
 
-  const start = (d, target) => {
-    if (actions.startTask(d, target)) {
-      setDesc('');
-      setHarder(false);
-    }
+  const reset = () => {
+    setDesc('');
+    setHarder(false);
+    setStepsMode('auto');
+    setOwnSteps([]);
+    setEditing(false);
+  };
+  // Start from a chip: one tap, with the steps that task had last time.
+  const startKnown = (d, steps) => {
+    const names = steps || (actions.offerTask(d, now).steps || {}).names || null;
+    if (actions.startTask(d, { steps: names })) reset();
   };
   const useHarder = harder && offer && offer.harder;
   const target = offer ? (useHarder ? offer.harder : offer.target) : null;
   const today = dayKey(now);
+  const suggested = offer && offer.steps ? offer.steps : null;
+  const stepNames = stepsMode === 'own' ? ownSteps : stepsMode === 'auto' && suggested ? suggested.names : [];
 
   return (
     <section class="sec start" aria-labelledby="task-h">
@@ -111,7 +126,7 @@ function TaskStart({ now }) {
         class="start-form"
         onSubmit={(e) => {
           e.preventDefault();
-          if (text) start(text, target);
+          if (text && actions.startTask(text, { target, steps: stepNames })) reset();
         }}
       >
         <label class="eyebrow" id="task-h" for="task-desc">
@@ -139,46 +154,81 @@ function TaskStart({ now }) {
         </div>
       </form>
 
-      {offer && (
+      {offer && stepNames.length > 0 && !editing && (
+        <div class="source" id="task-steps" aria-live="polite">
+          <span>
+            <strong>
+              {stepNames.length} {stepNames.length === 1 ? 'step' : 'steps'}
+            </strong>
+            {stepsMode === 'auto' && suggested ? ` from ‘${suggested.from.desc}’, ${relDay(dayKey(suggested.from.end), today)}` : ''}
+            {': '}
+            {stepNames.slice(0, 3).join(', ')}
+            {stepNames.length > 3 ? ', …' : ''}. Timed step by step, with no target to race.
+          </span>
+          <span class="links">
+            <button type="button" class="link" id="steps-edit" onClick={() => setEditing(true)}>
+              Edit steps
+            </button>
+            <button type="button" class="link" id="steps-none" onClick={() => setStepsMode('none')}>
+              No steps this time
+            </button>
+          </span>
+        </div>
+      )}
+
+      {offer && stepNames.length === 0 && !editing && (
         <div class="source" id="task-target" aria-live="polite">
           {offer.target.basis === 'first' ? (
             <span>No similar task yet. This one sets the first time to beat.</span>
           ) : (
-            <>
-              <span>
-                <strong class="num">Target {clock(target.ms)}</strong>
-                {' · '}
-                {targetSource(target, today)}
-                {offer.pool.length > 1 ? ` · ${offer.pool.length} similar` : ''}
-              </span>
-              <span class="links">
-                {offer.harder && (
-                  <button type="button" class="link" onClick={() => setHarder(!harder)}>
-                    {harder ? 'Back to the first target' : `Harder: ${clock(offer.harder.ms)}`}
-                  </button>
-                )}
-                {offer.target.ghostDesc && (
-                  <button
-                    type="button"
-                    class="link"
-                    onClick={() => {
-                      actions.markUnlike(text, offer.target.ghostDesc);
-                      ui.toast('Noted. Those two will not be compared.');
-                    }}
-                  >
-                    Not the same kind
-                  </button>
-                )}
-              </span>
-            </>
+            <span>
+              <strong class="num">Target {clock(target.ms)}</strong>
+              {' · '}
+              {targetSource(target, today)}
+              {offer.pool.length > 1 ? ` · ${offer.pool.length} similar` : ''}
+            </span>
           )}
+          <span class="links">
+            {offer.harder && (
+              <button type="button" class="link" onClick={() => setHarder(!harder)}>
+                {harder ? 'Back to the first target' : `Harder: ${clock(offer.harder.ms)}`}
+              </button>
+            )}
+            {offer.target.ghostDesc && (
+              <button
+                type="button"
+                class="link"
+                onClick={() => {
+                  actions.markUnlike(text, offer.target.ghostDesc);
+                  ui.toast('Noted. Those two will not be compared.');
+                }}
+              >
+                Not the same kind
+              </button>
+            )}
+            <button type="button" class="link" id="steps-open" onClick={() => setEditing(true)}>
+              Break it into steps
+            </button>
+          </span>
         </div>
+      )}
+
+      {offer && editing && (
+        <StepsEditor
+          initial={stepNames.length ? stepNames : suggested ? suggested.names : []}
+          onUse={(names) => {
+            setOwnSteps(names);
+            setStepsMode('own');
+            setEditing(false);
+          }}
+          onCancel={() => setEditing(false)}
+        />
       )}
 
       {(chips.length > 0 || queuedDesc) && (
         <div class="chips scroll" role="group" aria-label={text ? 'Matching earlier tasks' : 'Recent tasks, one tap to start'}>
           {queuedDesc && !text && (
-            <button type="button" class="chip queued" onClick={() => start(queuedDesc)}>
+            <button type="button" class="chip queued" onClick={() => startKnown(queuedDesc)}>
               <Icon name="play" size={12} />
               <span>{queuedDesc}</span>
               <span class="t">queued</span>
@@ -187,10 +237,10 @@ function TaskStart({ now }) {
           {chips
             .filter((c) => c.desc !== queuedDesc || text)
             .map((c) => (
-              <button key={c.desc} type="button" class="chip" onClick={() => start(c.desc)}>
+              <button key={c.desc} type="button" class="chip" onClick={() => startKnown(c.desc, c.steps)}>
                 <Icon name="play" size={12} />
                 <span>{c.desc}</span>
-                <span class="t">{words(c.medianMs)}</span>
+                <span class="t">{c.steps ? `${c.steps.length} steps` : words(c.medianMs)}</span>
               </button>
             ))}
         </div>
@@ -250,18 +300,25 @@ function RunningTask() {
   const ms = taskElapsed(a, now);
   const marks = useMemo(() => actions.marksFor('task', now), [a.id, a.desc, state.rev]);
   const [editing, setEditing] = useState(false);
+  const [breaking, setBreaking] = useState(false);
   const target = a.target && a.target.ms ? a.target : null;
   const today = dayKey(now);
+  const stepped = Array.isArray(a.steps) && a.steps.length > 0;
+  const cur = stepped ? currentIndex(a.steps) : -1;
+  const counts = stepped ? stepCounts(a.steps) : null;
+  // The last open step: closing it finishes the task.
+  const onLast = stepped && (cur < 0 || !a.steps.slice(cur + 1).some((s) => s.ms === null && !s.skip));
 
   // One static line: the target, then the usual range, then nothing.
   let line = '';
   if (a.pausedAt) line = `Paused at ${timeOfDay(a.pausedAt)}.`;
+  else if (stepped) line = '';
   else if (target && ms <= target.ms) line = `Target ${clock(target.ms)}. ${targetSource(target, today)}.`;
   else {
     const range = marks.find((m) => m.kind === 'range' && m.ms > ms);
     line = range ? `Inside your usual range until ${clock(range.ms)}.` : target ? '' : 'No similar task yet. This one sets the first time to beat.';
   }
-  const pct = target ? Math.min(100, (ms / target.ms) * 100) : 0;
+  const pct = stepped ? ((counts.done + counts.skipped) / counts.total) * 100 : target ? Math.min(100, (ms / target.ms) * 100) : 0;
 
   const finish = () => {
     const out = actions.finishTask();
@@ -301,14 +358,19 @@ function RunningTask() {
         )}
       </div>
       <Clock ms={ms} label="Task time" />
-      {target && (
-        <div class={`track ${ms > target.ms ? 'past' : ''}`} aria-hidden="true">
+      {(target || stepped) && (
+        <div class={`track ${!stepped && ms > target.ms ? 'past' : ''}`} aria-hidden="true">
           <i style={{ width: `${pct}%` }} />
         </div>
       )}
-      <p class="mark-line" id="task-mark">
-        {line || ' '}
-      </p>
+      {(line || !stepped) && (
+        <p class="mark-line" id="task-mark">
+          {line || ' '}
+        </p>
+      )}
+
+      {stepped && <StepsPanel a={a} ms={ms} />}
+
       <div class="race-actions">
         {a.pausedAt ? (
           <button type="button" class="btn" id="task-resume" onClick={() => actions.resumeTask()}>
@@ -319,21 +381,51 @@ function RunningTask() {
             <Icon name="pause" size={16} /> Pause
           </button>
         )}
-        <button type="button" class="btn primary go" id="task-finish" onClick={finish}>
-          <Icon name="flag" size={18} /> Finish
+        {stepped && !onLast ? (
+          <button type="button" class="btn primary go" id="step-next" onClick={() => actions.nextStep()} disabled={Boolean(a.pausedAt)}>
+            Next step <Icon name="right" size={18} />
+          </button>
+        ) : (
+          <button type="button" class="btn primary go" id="task-finish" onClick={finish}>
+            <Icon name="flag" size={18} /> Finish
+          </button>
+        )}
+      </div>
+
+      {breaking && (
+        <StepsEditor
+          id="break-steps"
+          onUse={(names) => {
+            actions.setSteps(names);
+            setBreaking(false);
+          }}
+          onCancel={() => setBreaking(false)}
+        />
+      )}
+
+      <div class="step-links">
+        {!stepped && !breaking && (
+          <button type="button" class="link" id="task-break" onClick={() => setBreaking(true)}>
+            Break into steps
+          </button>
+        )}
+        {stepped && !onLast && (
+          <button type="button" class="link" id="task-finish-early" onClick={finish}>
+            Finish now, without the remaining steps
+          </button>
+        )}
+        <button
+          type="button"
+          class="link quiet"
+          onClick={() => {
+            const undo = state.active.task;
+            actions.discard('task');
+            ui.toast('Timer discarded. Nothing was logged.', { action: { label: 'Undo', run: () => actions.restoreActive('task', undo) } });
+          }}
+        >
+          Discard this timer
         </button>
       </div>
-      <button
-        type="button"
-        class="link quiet"
-        onClick={() => {
-          const undo = state.active.task;
-          actions.discard('task');
-          ui.toast('Timer discarded. Nothing was logged.', { action: { label: 'Undo', run: () => actions.restoreActive('task', undo) } });
-        }}
-      >
-        Discard this timer
-      </button>
     </section>
   );
 }

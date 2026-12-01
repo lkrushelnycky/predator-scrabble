@@ -130,6 +130,7 @@ export function Boards() {
                   <span class="title">{k.desc}</span>
                   <span class="sub" style={{ display: 'block' }}>
                     {k.count} logged, most recently {relDay(dayKey(k.lastEnd), today)}
+                    {k.steps ? `, in ${k.steps.length} steps` : ''}
                   </span>
                 </span>
                 <span class="kind-times">

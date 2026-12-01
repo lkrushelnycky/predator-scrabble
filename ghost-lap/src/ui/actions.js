@@ -6,7 +6,8 @@ import {
   tasks, focusRuns, checkValue, taskElapsed, focusElapsed, wipeAll, activeHabits,
 } from '../core/model.js';
 import { dayKey, MIN, HOUR } from '../core/time.js';
-import { taskTarget, focusTarget, shortStartTarget, difficulty, recentRecord, beatTarget, taskMarks, focusMarks } from '../core/targets.js';
+import { taskTarget, focusTarget, shortStartTarget, stepsTarget, difficulty, recentRecord, beatTarget, taskMarks, focusMarks } from '../core/targets.js';
+import * as Steps from '../core/steps.js';
 import { similarTo, unlikeKey } from '../core/similarity.js';
 import {
   eased, comeback, totals, daysAway, findFor, dipChange, checkFeedback, lastWeekRecap, MIN_SAVED_MS, hasFlag,
@@ -39,16 +40,22 @@ export function createActions(store) {
     });
   }
 
-  /** What a task with this description would be offered. */
+  /**
+   * What a task with this description would be offered: the target, and
+   * `steps` ({ names, from }) when a closely matching earlier task was
+   * broken into steps.
+   */
   function offerTask(desc, now = Date.now()) {
     const list = tasks(S());
-    return taskTarget(desc, list, now, {
+    const unlike = unlikeSet(S());
+    const offer = taskTarget(desc, list, now, {
       p: difficulty(list),
       eased: eased(S(), now),
       missRun: recentRecord(list).missRun,
-      unlike: unlikeSet(S()),
+      unlike,
       lastGhostId: lastGhost(list),
     });
+    return { ...offer, steps: Steps.lastStepsFor(desc, list, { unlike }) };
   }
 
   /** Marks for the running timers. */
@@ -100,7 +107,14 @@ export function createActions(store) {
 
   // ---------------------------------------------------------------- starting
 
-  function startTask(desc, target, now = Date.now()) {
+  /**
+   * Start a task.
+   *   opts.target  the target to store (default: what offerTask gives)
+   *   opts.steps   step names; a task with steps is not raced, so its
+   *                target is replaced by the "no target" marker
+   */
+  function startTask(desc, opts = {}, now = Date.now()) {
+    const { target = null, steps = null } = opts;
     const text = String(desc || '').trim().slice(0, 200);
     if (!text) return false;
     const ids = [];
@@ -109,8 +123,16 @@ export function createActions(store) {
       if (!isStale('task', now)) return false;
       ids.push(...closeStale('task', suggestedEnd('task') || S().active.task.start + MIN, now));
     }
-    const offer = target ? { target } : offerTask(text, now);
-    ids.push(...setActive(S(), 'task', { id: newId('t', now), desc: text, start: now, pausedAt: null, pausedMs: 0, target: offer.target }, now));
+    const names = Array.isArray(steps) ? steps.filter(Boolean) : [];
+    const active = { id: newId('t', now), desc: text, start: now, pausedAt: null, pausedMs: 0 };
+    if (names.length) {
+      active.target = stepsTarget();
+      active.steps = Steps.newSteps(names);
+      active.lapAt = 0;
+    } else {
+      active.target = target || offerTask(text, now).target;
+    }
+    ids.push(...setActive(S(), 'task', active, now));
     if (S().plan && S().plan.desc === text) ids.push(...setPlan(S(), null, now));
     noteAction();
     sound('start');
@@ -153,6 +175,47 @@ export function createActions(store) {
     const text = String(desc || '').trim().slice(0, 200);
     if (!a || !text || text === a.desc) return;
     store.commit(setActive(S(), 'task', { ...a, desc: text }, now));
+  }
+
+  // ---------------------------------------------------------------- steps
+
+  // Apply a change from core/steps.js to the running task.
+  function changeSteps(fn, now = Date.now(), urgent = false) {
+    const a = S().active.task;
+    if (!a) return false;
+    const next = fn(a, taskElapsed(a, now));
+    if (next === a) return false;
+    store.commit(setActive(S(), 'task', next, now), { urgent });
+    return true;
+  }
+
+  /** Close the current step and move to the next one. */
+  let lastNext = 0;
+  function nextStep(now = Date.now()) {
+    // A double tap must not close two steps.
+    if (now - lastNext < 700) return false;
+    lastNext = now;
+    const ok = changeSteps((a, ms) => Steps.completeStep(a, ms, now), now, true);
+    if (ok) {
+      noteAction();
+      sound('tick');
+      buzz('tick');
+    }
+    return ok;
+  }
+  const skipStep = (now = Date.now()) => changeSteps((a) => Steps.skipStep(a), now, true);
+  const backStep = (now = Date.now()) => changeSteps((a) => Steps.backStep(a), now, true);
+  const addStep = (name, where = 'end', now = Date.now()) => changeSteps((a) => Steps.addStep(a, name, where), now);
+  const noteStep = (index, note, now = Date.now()) => changeSteps((a) => Steps.noteStep(a, index, note), now);
+
+  /**
+   * Break a running task into steps. Time already on the clock goes to the
+   * first step. From here on the task is not raced.
+   */
+  function setSteps(names, now = Date.now()) {
+    const list = (names || []).filter(Boolean);
+    if (!list.length) return false;
+    return changeSteps((a) => ({ ...a, steps: Steps.newSteps(list), lapAt: 0, target: stepsTarget() }), now);
   }
 
   function discard(slot, now = Date.now()) {
@@ -226,6 +289,7 @@ export function createActions(store) {
       return { tooShort: true, ms, undo: a };
     }
     const rec = { id: a.id, kind: 'task', desc: a.desc, start: a.start, end, ms, pausedMs: a.pausedMs || 0, target: a.target };
+    if (a.steps && a.steps.length) rec.steps = Steps.closeSteps(a, ms, end);
     if (endAt) rec.edited = 1;
     const out = saveFinished(rec, now);
     out.ids.push(...setActive(S(), 'task', null, now));
@@ -265,6 +329,7 @@ export function createActions(store) {
       slot === 'task'
         ? { id: a.id, kind: 'task', desc: a.desc, start: a.start, end: a.start + ms + (a.pausedMs || 0), ms, pausedMs: a.pausedMs || 0, target: a.target }
         : { id: a.id, kind: 'focus', start: a.start, end: a.start + ms, ms, note: '', why: '', target: a.target };
+    if (slot === 'task' && a.steps && a.steps.length) rec.steps = Steps.closeSteps(a, ms, rec.end);
     const out = saveFinished(rec, now);
     store.commit(out.ids, { urgent: true });
     return out;
@@ -278,6 +343,7 @@ export function createActions(store) {
       slot === 'task'
         ? { id: a.id, kind: 'task', desc: a.desc, start: a.start, end, ms: Math.max(0, end - a.start - (a.pausedMs || 0)), pausedMs: a.pausedMs || 0, target: a.target, edited: 1 }
         : { id: a.id, kind: 'focus', start: a.start, end, ms: end - a.start, note: '', why: '', target: a.target, edited: 1 };
+    if (slot === 'task' && a.steps && a.steps.length) rec.steps = Steps.closeSteps(a, rec.ms, end);
     return [...putRec(S(), rec, now), ...setActive(S(), slot, null, now)];
   }
 
@@ -305,7 +371,21 @@ export function createActions(store) {
     if (!r) return;
     const ms = Math.max(1000, Math.min(r.ms, Math.round(newMs)));
     if (ms === r.ms) return;
-    store.commit(putRec(S(), { ...r, ms, end: r.end - (r.ms - ms), edited: 1, find: undefined }, now));
+    const next = { ...r, ms, end: r.end - (r.ms - ms), edited: 1, find: undefined };
+    // With steps, the time comes off the last step that was timed: that is
+    // the one that was left running.
+    if (Array.isArray(r.steps) && r.steps.length) {
+      let cut = r.ms - ms;
+      const steps = r.steps.map((x) => ({ ...x }));
+      for (let i = steps.length - 1; i >= 0 && cut > 0; i--) {
+        if (steps[i].ms === null) continue;
+        const take = Math.min(cut, steps[i].ms);
+        steps[i].ms -= take;
+        cut -= take;
+      }
+      next.steps = steps;
+    }
+    store.commit(putRec(S(), next, now));
   }
 
   function deleteRec(id, now = Date.now()) {
@@ -382,6 +462,7 @@ export function createActions(store) {
   return {
     offerFocus, offerTask, marksFor, isStale, suggestedEnd, keepGoing, restoreActive,
     startTask, startFocus, startShortFocus, pauseTask, resumeTask, renameTask, discard,
+    nextStep, skipStep, backStep, addStep, noteStep, setSteps,
     finishTask, stopFocus, saveShort, resolveStale,
     getRec, patchRec, shorten, deleteRec, restoreRec, markUnlike, queueNext,
     setHabitDay, cycleHabitDay, saveHabit, deleteHabit,

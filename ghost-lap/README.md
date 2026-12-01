@@ -5,6 +5,10 @@ A personal tracker with three parts:
 - **Task timer.** Type what you are starting, press Start, press Finish when
   it is done. The result is compared with earlier tasks that are worded
   alike.
+- **Steps.** A task can be broken into steps: the stages of a protocol, or
+  the parts of a larger job. Each step is timed on its own, the screen shows
+  which step you are on and what is left, and the next run of the same task
+  offers the same steps again.
 - **Focus run.** A stopwatch that runs until something pulls you away.
   Longest runs go on a leaderboard.
 - **Habit boxes.** One box per habit per day it is due (a class, the gym),
@@ -49,6 +53,7 @@ src/core/         rules, as pure functions over the log (no browser needed)
   similarity.js   which past tasks count as "similar"
   stats.js        comparisons, boards, habit counts, totals
   targets.js      choosing the target before a timer starts
+  steps.js        breaking a task into steps and timing each
   game.js         finds, the week, easing when things drop off
   insights.js     patterns in the log
   result.js       the words on a result card
@@ -100,6 +105,14 @@ timer since Friday. About half of timers have none, so one that appears
 means something. Every few timers a pattern from the log is revealed (when
 runs last longest, what follows a short one, what ends them). No dice, no
 prizes.
+
+**Careful work is not raced.** A task broken into steps gets no target and
+no fastest-time records, because work that has to be checked as it goes
+should not be hurried by a clock. Each step shows what it took in earlier
+runs, as two plain numbers. A duration written in a step's name ("Incubate
+30 min") is shown as that step's planned time. Each step records the clock
+time it was closed and can carry a note, and a finished run can be copied
+as text for a lab notebook.
 
 **Boards open on this week.** The top spot is open every Monday. Thirty
 days and all time are one tap away and are never the default, and all-time

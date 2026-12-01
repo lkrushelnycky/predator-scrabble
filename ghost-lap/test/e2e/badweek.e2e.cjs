@@ -128,6 +128,22 @@ async function readTabs(page, read) {
     await page.click('#result-more');
     await read('result card details, slow task', await text(page, '#result'));
     await page.keyboard.press('Escape');
+
+    // A protocol with steps that takes three times as long as it used to,
+    // and is stopped before the last steps.
+    await page.fill('#task-desc', 'PCR setup');
+    await page.click('#task-start');
+    await age(page, 'task', 40);
+    await read('running protocol, a step far past its usual time', await text(page, 'main'));
+    await page.click('#step-next');
+    await age(page, 'task', 35);
+    await page.waitForTimeout(800);
+    await page.click('#step-next');
+    await page.click('#task-finish-early');
+    await page.waitForTimeout(1900);
+    await read('result card, slow protocol stopped early', await text(page, '#result'));
+    if (/under the target|fastest/i.test(await text(page, '#result'))) problems.push('[five days away] a task with steps must not be raced or ranked by speed');
+    await page.keyboard.press('Escape');
     await read('home after a bad day', await text(page, 'main'));
     await readTabs(page, read);
     if (errors.length) problems.push(`[five days away] console errors: ${errors.join(' | ')}`);

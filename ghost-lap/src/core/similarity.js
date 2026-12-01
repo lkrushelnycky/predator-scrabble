@@ -241,7 +241,8 @@ export function unlikeKey(descA, descB) {
  * Past descriptions to offer while typing. Distinct by meaning (same stems),
  * ranked by how often and how recently they were used. With an empty prefix
  * this returns the most-used recent tasks.
- * Returns [{ desc, count, lastEnd, lastId, medianMs, fastestMs }].
+ * Returns [{ desc, count, lastEnd, lastId, medianMs, fastestMs, steps }];
+ * `steps` is the list of step names of the most recent one, or null.
  */
 export function suggestions(prefix, taskList, limit = 6, now = Date.now()) {
   const groups = new Map();
@@ -258,6 +259,7 @@ export function suggestions(prefix, taskList, limit = 6, now = Date.now()) {
       g.lastId = task.id;
       g.desc = task.desc;
       g.norm = e.norm;
+      g.steps = Array.isArray(task.steps) && task.steps.length ? task.steps.map((x) => x.name) : null;
     }
   }
   const p = normalize(prefix);
@@ -275,7 +277,7 @@ export function suggestions(prefix, taskList, limit = 6, now = Date.now()) {
     const sorted = [...g.times].sort((a, b) => a - b);
     const mid = sorted.length >> 1;
     const medianMs = sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
-    out.push({ desc: g.desc, count: g.count, lastEnd: g.lastEnd, lastId: g.lastId, medianMs, fastestMs: sorted[0], rank });
+    out.push({ desc: g.desc, count: g.count, lastEnd: g.lastEnd, lastId: g.lastId, medianMs, fastestMs: sorted[0], steps: g.steps || null, rank });
   }
   out.sort((a, b) => b.rank - a.rank);
   return out.slice(0, limit).map(({ rank, ...rest }) => rest);

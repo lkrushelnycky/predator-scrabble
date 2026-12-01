@@ -807,6 +807,51 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
 .row.top { align-items: flex-start; }
 .row.switch { cursor: pointer; }
 
+/* ------------------------------------------------------------------ steps */
+
+.field.area { min-height: 120px; resize: vertical; line-height: 1.5; font-size: 16px; }
+.steps-editor { display: flex; flex-direction: column; gap: 8px; }
+.steps-editor .label { margin: 0; }
+
+.steps { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.step-now { display: flex; flex-direction: column; gap: 2px; }
+.step-name { font-size: 22px; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; text-wrap: balance; }
+.step-meta { font-size: 14px; color: var(--ink-2); }
+.step-clock { font-weight: 700; color: var(--ink); font-size: 16px; }
+.step-note { font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+
+.step-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.step {
+  display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; align-items: baseline;
+  padding: 8px 0; border-bottom: 1px solid var(--line);
+  font-size: 14px; color: var(--ink-2);
+}
+.step-i {
+  width: 22px; height: 22px; border-radius: 50%;
+  display: inline-grid; place-items: center; align-self: center;
+  font-size: 12px; font-weight: 700;
+  border: 1.5px solid var(--line-strong); color: var(--ink-3);
+}
+.step-n { overflow-wrap: anywhere; }
+.step-t { font-size: 13px; color: var(--ink-3); white-space: nowrap; }
+.step.done .step-i { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.step.done .step-t { color: var(--ink); font-weight: 600; }
+.step.cur { color: var(--ink); font-weight: 700; }
+.step.cur .step-i { border-color: var(--ink); color: var(--ink); border-width: 2px; }
+.step.cur .step-t { color: var(--ink); }
+.step.skip .step-n { text-decoration: line-through; text-decoration-color: var(--line-strong); }
+.step.skip .step-i { border-style: dashed; }
+
+.step-links { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; }
+
+.steps-table th[scope="row"] { white-space: normal; font-weight: 500; width: 100%; }
+.steps-table .st-name { display: flex; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+.steps-table .st-i { color: var(--ink-3); font-size: 12px; flex: none; min-width: 16px; }
+.steps-table .bar { margin-top: 5px; height: 5px; }
+.steps-table .st-note { display: block; font-size: 12px; color: var(--ink-2); margin-top: 4px; overflow-wrap: anywhere; }
+.steps-table tr.open th, .steps-table tr.open td { color: var(--ink-3); }
+.steps-table td { vertical-align: top; }
+
 #fx { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 70; }
 
 @keyframes fade { from { opacity: 0; } }
@@ -1854,6 +1899,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
 
   // src/core/similarity.js
   var MIN_SIMILAR = 0.34;
+  var STRONG_MATCH = 0.6;
   var STOP = new Set(`a an and are as at be but by do does doing done finish finished for from get go
 going had has have i in into is it its just me my of on or out over some start started stuff task tasks
 that the then thing things this to up via was with work working`.split(/\s+/));
@@ -2078,6 +2124,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         g2.lastId = task.id;
         g2.desc = task.desc;
         g2.norm = e3.norm;
+        g2.steps = Array.isArray(task.steps) && task.steps.length ? task.steps.map((x3) => x3.name) : null;
       }
     }
     const p3 = normalize(prefix);
@@ -2095,7 +2142,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       const sorted = [...g2.times].sort((a3, b2) => a3 - b2);
       const mid = sorted.length >> 1;
       const medianMs = sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
-      out.push({ desc: g2.desc, count: g2.count, lastEnd: g2.lastEnd, lastId: g2.lastId, medianMs, fastestMs: sorted[0], rank });
+      out.push({ desc: g2.desc, count: g2.count, lastEnd: g2.lastEnd, lastId: g2.lastId, medianMs, fastestMs: sorted[0], steps: g2.steps || null, rank });
     }
     out.sort((a3, b2) => b2.rank - a3.rank);
     return out.slice(0, limit).map(({ rank, ...rest }) => rest);
@@ -2232,6 +2279,9 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     }
     const harder = n2 >= 3 && usualMs < target.ms * 0.97 ? { ms: usualMs, basis: "scaled", harder: true } : null;
     return { target, similar, pool, usualMs, harder };
+  }
+  function stepsTarget() {
+    return { ms: 0, basis: "steps" };
   }
   function taskMarks(target, pool) {
     const marks = [];
@@ -2377,6 +2427,8 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         return "Set from your last few times";
       case "start":
         return "A short one to get going";
+      case "steps":
+        return "Timed step by step, with no target to race";
       default:
         return target.harder ? "Your usual time" : target.eased ? "Set from your last 14 days" : "Set from your recent times";
     }
@@ -2616,7 +2668,8 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     } else if (ctx2.eased && ctx2.firstToday && lastDay === addDays(today, -1)) {
       add("second", 2, "Second day in a row with a timer.");
     }
-    const best = bestSince(state, rec, ctx2.similar || []);
+    const stepped = rec.kind === "task" && Array.isArray(rec.steps) && rec.steps.length > 0;
+    const best = stepped ? null : bestSince(state, rec, ctx2.similar || []);
     if (best) c3.push(best);
     if (rec.kind === "focus" && !rec.edited) {
       const runs = focusRuns(state).filter((r3) => !r3.edited);
@@ -2639,7 +2692,11 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     if (rec.kind === "task" && !rec.edited) {
       const earlier = (ctx2.similar || []).map((x3) => x3.task).filter((t3) => t3.id !== rec.id && t3.end <= rec.end);
       const n2 = earlier.length;
-      if (n2 === 0) add("baseline", 1, `First of its kind. ${clock(rec.ms)} is now the time to beat.`);
+      if (stepped) {
+        if (!earlier.some((t3) => Array.isArray(t3.steps) && t3.steps.length)) {
+          add("stepsfirst", 1, "First run with its steps timed. Next time each step shows its usual time.");
+        }
+      } else if (n2 === 0) add("baseline", 1, `First of its kind. ${clock(rec.ms)} is now the time to beat.`);
       if ([10, 25, 50, 100].includes(n2 + 1)) add("nth", 1, `${ordinal(n2 + 1)} task of this kind.`);
     }
     const others = [...tasks(state), ...focusRuns(state)].filter((r3) => r3.id !== rec.id && r3.end <= rec.end);
@@ -3392,6 +3449,407 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     );
   }
 
+  // src/core/steps.js
+  var MAX_STEPS = 60;
+  var MAX_STEP_NAME = 120;
+  function parseSteps(text) {
+    const marker = /^\s*(?:[-*\u2022\u2013\u2014]+|\[[ xX]?\]|\(?\d{1,3}[.):]|step\s+\d{1,3}\s*[.):-]?)\s+/i;
+    const out = [];
+    for (const raw of String(text || "").split(/\r?\n/)) {
+      const name = raw.replace(marker, "").replace(marker, "").replace(/\s+/g, " ").trim().slice(0, MAX_STEP_NAME);
+      if (name) out.push(name);
+      if (out.length >= MAX_STEPS) break;
+    }
+    return out;
+  }
+  function newSteps(names) {
+    return names.slice(0, MAX_STEPS).map((name) => ({ name: String(name).slice(0, MAX_STEP_NAME), ms: null }));
+  }
+  var open = (s3) => s3.ms === null && !s3.skip;
+  function currentIndex(steps) {
+    return steps ? steps.findIndex(open) : -1;
+  }
+  function stepCounts(steps) {
+    const total = steps ? steps.length : 0;
+    const done = steps ? steps.filter((s3) => s3.ms !== null).length : 0;
+    const skipped = steps ? steps.filter((s3) => s3.skip).length : 0;
+    return { total, done, skipped, left: total - done - skipped };
+  }
+  function stepKey(name) {
+    return normalize(name);
+  }
+  function completeStep(task, activeMs, at = Date.now()) {
+    const i4 = currentIndex(task.steps);
+    if (i4 < 0) return task;
+    const lapAt = task.lapAt || 0;
+    const steps = task.steps.map((s3, k3) => k3 === i4 ? { ...s3, ms: Math.max(0, Math.round(activeMs - lapAt)), at } : s3);
+    return { ...task, steps, lapAt: Math.max(lapAt, activeMs) };
+  }
+  function skipStep(task) {
+    const i4 = currentIndex(task.steps);
+    if (i4 < 0) return task;
+    return { ...task, steps: task.steps.map((s3, k3) => k3 === i4 ? { ...s3, skip: 1 } : s3) };
+  }
+  function backStep(task) {
+    const steps = task.steps || [];
+    const cur = currentIndex(steps);
+    const i4 = (cur < 0 ? steps.length : cur) - 1;
+    if (i4 < 0) return task;
+    const s3 = steps[i4];
+    const next = steps.map((x3, k3) => {
+      if (k3 !== i4) return x3;
+      const { skip, at, ...rest } = x3;
+      return { ...rest, ms: null };
+    });
+    return { ...task, steps: next, lapAt: s3.ms !== null ? Math.max(0, (task.lapAt || 0) - s3.ms) : task.lapAt || 0 };
+  }
+  function addStep(task, name, where = "end") {
+    const text = String(name || "").replace(/\s+/g, " ").trim().slice(0, MAX_STEP_NAME);
+    const steps = task.steps || [];
+    if (!text || steps.length >= MAX_STEPS) return task;
+    const cur = currentIndex(steps);
+    const at = where === "next" && cur >= 0 ? cur + 1 : steps.length;
+    return { ...task, steps: [...steps.slice(0, at), { name: text, ms: null }, ...steps.slice(at)], lapAt: task.lapAt || 0 };
+  }
+  function noteStep(task, index, note2) {
+    const text = String(note2 || "").trim().slice(0, 500);
+    return {
+      ...task,
+      steps: task.steps.map((s3, k3) => {
+        if (k3 !== index) return s3;
+        const { note: _old, ...rest } = s3;
+        return text ? { ...rest, note: text } : rest;
+      })
+    };
+  }
+  function closeSteps(task, activeMs, at = Date.now()) {
+    return completeStep(task, activeMs, at).steps;
+  }
+  var UNIT_MS = { h: 36e5, min: 6e4, s: 1e3 };
+  var unitOf = (u4) => /^h/i.test(u4) ? "h" : /^m/i.test(u4) ? "min" : "s";
+  var DURATION = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|seconds?|secs?|s)\b/gi;
+  function plannedMs(name) {
+    const text = String(name || "");
+    let total = 0;
+    let lastEnd = -1;
+    let m2;
+    DURATION.lastIndex = 0;
+    while (m2 = DURATION.exec(text)) {
+      if (lastEnd >= 0 && m2.index - lastEnd > 2) break;
+      let ms = Number(m2[1]) * UNIT_MS[unitOf(m2[2])];
+      if (lastEnd < 0) {
+        const times = text.slice(0, m2.index).match(/(\d+)\s*[x\u00d7]\s*$/i);
+        if (times) ms *= Number(times[1]);
+      }
+      total += ms;
+      lastEnd = m2.index + m2[0].length;
+    }
+    return total > 0 && total <= 24 * 36e5 ? Math.round(total) : 0;
+  }
+  function stepUsuals(steps, earlier) {
+    const byKey = /* @__PURE__ */ new Map();
+    for (const t3 of [...earlier].sort((a3, b2) => a3.end - b2.end)) {
+      for (const s3 of t3.steps || []) {
+        if (s3.ms === null || s3.ms === void 0) continue;
+        const k3 = stepKey(s3.name);
+        if (!byKey.has(k3)) byKey.set(k3, []);
+        byKey.get(k3).push(s3.ms);
+      }
+    }
+    return (steps || []).map((s3) => {
+      const times = byKey.get(stepKey(s3.name)) || [];
+      return { n: times.length, medianMs: times.length ? median(times) : 0, lastMs: times.length ? times[times.length - 1] : 0 };
+    });
+  }
+  function timeLeft(steps, usuals, currentStepMs) {
+    const cur = currentIndex(steps);
+    if (cur < 0) return { ms: 0, known: 0, of: 0 };
+    let ms = 0;
+    let known = 0;
+    let of = 0;
+    for (let i4 = cur; i4 < steps.length; i4++) {
+      if (steps[i4].skip || steps[i4].ms !== null) continue;
+      of++;
+      const expect = usuals[i4] && usuals[i4].n ? usuals[i4].medianMs : plannedMs(steps[i4].name);
+      if (!expect) continue;
+      known++;
+      ms += i4 === cur ? Math.max(0, expect - currentStepMs) : expect;
+    }
+    return { ms, known, of };
+  }
+  function lastStepsFor(desc, taskList, opts = {}) {
+    const similar = similarTo(desc, taskList, { min: STRONG_MATCH, unlike: opts.unlike });
+    const withSteps = similar.map((x3) => x3.task).filter((t3) => Array.isArray(t3.steps) && t3.steps.length >= 2);
+    if (!withSteps.length) return null;
+    const from = withSteps.reduce((a3, b2) => b2.end > a3.end ? b2 : a3);
+    return { names: from.steps.map((s3) => s3.name), from };
+  }
+
+  // src/platform/files.js
+  async function saveTextFile(filename, text) {
+    try {
+      const claude = window.claude;
+      if (claude && typeof claude.use === "function") {
+        const downloads = await claude.use("downloads");
+        if (downloads) {
+          try {
+            await downloads.save({ filename, data: text });
+            return "saved";
+          } catch (err) {
+            return err && err.code === "declined" ? "declined" : "unavailable";
+          }
+        }
+        if (window.self !== window.top) return "unavailable";
+      }
+    } catch {
+    }
+    try {
+      const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+      const a3 = document.createElement("a");
+      a3.href = url;
+      a3.download = filename;
+      document.body.appendChild(a3);
+      a3.click();
+      a3.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2e3);
+      return "saved";
+    } catch {
+      return "unavailable";
+    }
+  }
+  function readTextFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(file);
+    });
+  }
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // src/ui/steps.jsx
+  function StepsEditor({ initial = [], onUse, onCancel, id = "steps-text", useLabel = "Use these steps" }) {
+    const [text, setText] = h2(initial.join("\n"));
+    const names = parseSteps(text);
+    return /* @__PURE__ */ u3("div", { class: "steps-editor", children: [
+      /* @__PURE__ */ u3("label", { class: "label", for: id, children: "Steps, one per line. Paste a protocol or type the parts." }),
+      /* @__PURE__ */ u3(
+        "textarea",
+        {
+          id,
+          class: "field area",
+          rows: Math.min(10, Math.max(4, names.length + 1)),
+          placeholder: "Thaw reagents on ice\nLabel tubes\nMaster mix\n…",
+          value: text,
+          onInput: (e3) => setText(e3.currentTarget.value),
+          "data-autofocus": true
+        }
+      ),
+      /* @__PURE__ */ u3("div", { class: "sheet-actions", children: [
+        /* @__PURE__ */ u3("button", { type: "button", class: "btn small primary", id: `${id}-use`, disabled: !names.length, onClick: () => onUse(names), children: [
+          useLabel,
+          names.length ? ` (${names.length})` : ""
+        ] }),
+        /* @__PURE__ */ u3("button", { type: "button", class: "btn small quiet", onClick: onCancel, children: "Cancel" })
+      ] }),
+      names.length >= MAX_STEPS && /* @__PURE__ */ u3("p", { class: "faint small", children: [
+        "Up to ",
+        MAX_STEPS,
+        " steps are kept."
+      ] })
+    ] });
+  }
+  var usualText = (u4) => u4 && u4.n ? `${u4.n >= 3 ? "usual" : "last time"} ${clock(u4.n >= 3 ? u4.medianMs : u4.lastMs)}` : "";
+  var expectText = (u4, name) => usualText(u4) || (plannedMs(name) ? `planned ${clock(plannedMs(name))}` : "");
+  function StepsPanel({ a: a3, ms }) {
+    const { state, actions: actions2 } = useApp();
+    const [all, setAll] = h2(false);
+    const [form, setForm] = h2(null);
+    const [draft, setDraft] = h2("");
+    const steps = a3.steps;
+    const cur = currentIndex(steps);
+    const counts = stepCounts(steps);
+    const stepMs = Math.max(0, ms - (a3.lapAt || 0));
+    const namesKey = steps.map((s3) => s3.name).join("\n");
+    const usuals = T2(() => {
+      const { similar } = actions2.offerTask(a3.desc);
+      return stepUsuals(steps, similar.map((x3) => x3.task));
+    }, [a3.desc, namesKey, state.log.size]);
+    const left = timeLeft(steps, usuals, stepMs);
+    const anchor = cur < 0 ? steps.length - 1 : cur;
+    let from = 0;
+    let to = steps.length;
+    if (!all && steps.length > 7) {
+      from = Math.max(0, Math.min(anchor - 2, steps.length - 6));
+      to = Math.min(steps.length, from + 6);
+    }
+    const closed = counts.done + counts.skipped;
+    const here = cur >= 0 ? steps[cur] : null;
+    const planned = here ? plannedMs(here.name) : 0;
+    const reached = planned > 0 && stepMs >= planned;
+    const ticked = A2(`${cur}:${reached}`);
+    y2(() => {
+      const key = `${cur}:${reached}`;
+      if (reached && ticked.current === `${cur}:false` && document.visibilityState === "visible" && stepMs - planned < 3e3) {
+        sound("tick");
+        buzz("tick");
+      }
+      ticked.current = key;
+    }, [cur, reached]);
+    const openForm = (kind) => {
+      setDraft(kind === "note" && here ? here.note || "" : "");
+      setForm(form === kind ? null : kind);
+    };
+    return /* @__PURE__ */ u3("div", { class: "steps", id: "steps-panel", children: [
+      here ? /* @__PURE__ */ u3("div", { class: "step-now", "aria-live": "polite", children: [
+        /* @__PURE__ */ u3("div", { class: "eyebrow", children: [
+          "Step ",
+          cur + 1,
+          " of ",
+          steps.length
+        ] }),
+        /* @__PURE__ */ u3("div", { class: "step-name", id: "step-current", children: here.name }),
+        /* @__PURE__ */ u3("div", { class: "step-meta", id: "step-meta", children: [
+          /* @__PURE__ */ u3("span", { class: "num step-clock", children: clock(stepMs) }),
+          " on this step",
+          planned ? ` · planned ${clock(planned)}${reached ? ", reached" : ""}` : "",
+          usualText(usuals[cur]) ? ` · ${usualText(usuals[cur])}` : ""
+        ] }),
+        here.note && /* @__PURE__ */ u3("div", { class: "step-note", children: [
+          "Note: ",
+          here.note
+        ] })
+      ] }) : /* @__PURE__ */ u3("div", { class: "step-now", children: [
+        /* @__PURE__ */ u3("div", { class: "eyebrow", children: "Steps" }),
+        /* @__PURE__ */ u3("div", { class: "step-name", children: [
+          "All ",
+          steps.length,
+          " steps are closed. Finish when you are ready."
+        ] })
+      ] }),
+      /* @__PURE__ */ u3("ol", { class: "step-list", start: from + 1, children: steps.slice(from, to).map((s3, k3) => {
+        const i4 = from + k3;
+        const state2 = s3.ms !== null ? "done" : s3.skip ? "skip" : i4 === cur ? "cur" : "next";
+        return /* @__PURE__ */ u3("li", { class: `step ${state2}`, "aria-current": i4 === cur ? "step" : void 0, children: [
+          /* @__PURE__ */ u3("span", { class: "step-i num", children: s3.ms !== null ? /* @__PURE__ */ u3(Icon, { name: "check", size: 14 }) : i4 + 1 }),
+          /* @__PURE__ */ u3("span", { class: "step-n", children: s3.name }),
+          /* @__PURE__ */ u3("span", { class: "step-t num", children: s3.ms !== null ? clock(s3.ms) : s3.skip ? "skipped" : i4 === cur ? clock(stepMs) : expectText(usuals[i4], s3.name) })
+        ] }, i4);
+      }) }),
+      steps.length > 7 && /* @__PURE__ */ u3("button", { type: "button", class: "link", onClick: () => setAll(!all), children: all ? "Show fewer steps" : `Show all ${steps.length} steps` }),
+      left.of > 0 && left.known === left.of && left.ms >= 6e4 && /* @__PURE__ */ u3("p", { class: "hint", id: "steps-left", children: [
+        "About ",
+        words(left.ms),
+        " of steps left, going by earlier runs and planned times."
+      ] }),
+      /* @__PURE__ */ u3("div", { class: "step-links", children: [
+        closed > 0 && /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "step-back", onClick: () => actions2.backStep(), children: "Back a step" }),
+        here && /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "step-skip", onClick: () => actions2.skipStep(), children: "Skip this step" }),
+        /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "step-add", "aria-expanded": form === "add" ? "true" : "false", onClick: () => openForm("add"), children: "Add a step" }),
+        here && /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "step-note", "aria-expanded": form === "note" ? "true" : "false", onClick: () => openForm("note"), children: here.note ? "Edit note" : "Note on this step" })
+      ] }),
+      form === "add" && /* @__PURE__ */ u3(
+        "form",
+        {
+          class: "start-row",
+          onSubmit: (e3) => {
+            e3.preventDefault();
+            if (!draft.trim()) return;
+            actions2.addStep(draft, e3.submitter && e3.submitter.value === "end" ? "end" : "next");
+            setDraft("");
+            setForm(null);
+          },
+          children: [
+            /* @__PURE__ */ u3("input", { id: "step-add-name", class: "field", type: "text", placeholder: "Name of the new step", maxlength: 120, value: draft, onInput: (e3) => setDraft(e3.currentTarget.value), autoFocus: true }),
+            /* @__PURE__ */ u3("button", { type: "submit", class: "btn small", value: "next", disabled: !draft.trim(), children: "Next" }),
+            /* @__PURE__ */ u3("button", { type: "submit", class: "btn small", value: "end", disabled: !draft.trim(), children: "At the end" })
+          ]
+        }
+      ),
+      form === "note" && here && /* @__PURE__ */ u3(
+        "form",
+        {
+          class: "start-row",
+          onSubmit: (e3) => {
+            e3.preventDefault();
+            actions2.noteStep(cur, draft);
+            setForm(null);
+          },
+          children: [
+            /* @__PURE__ */ u3("input", { id: "step-note-text", class: "field", type: "text", placeholder: "What you saw, changed or want on record", maxlength: 500, value: draft, onInput: (e3) => setDraft(e3.currentTarget.value), autoFocus: true }),
+            /* @__PURE__ */ u3("button", { type: "submit", class: "btn small", children: "Save" })
+          ]
+        }
+      )
+    ] });
+  }
+  function stepsAsText(rec) {
+    const lines = [`${rec.desc} — ${shortDate(dayKey(rec.end))}, ${timeOfDay(rec.start)} to ${timeOfDay(rec.end)}, ${clock(rec.ms)} in total`];
+    rec.steps.forEach((s3, i4) => {
+      const time = s3.ms !== null ? `${clock(s3.ms)}${s3.at ? `, done ${timeOfDay(s3.at)}` : ""}` : s3.skip ? "skipped" : "not reached";
+      lines.push(`${i4 + 1}. ${s3.name} — ${time}`);
+      if (s3.note) lines.push(`   Note: ${s3.note}`);
+    });
+    return lines.join("\n");
+  }
+  function StepsTable({ rec, usuals }) {
+    const { ui } = useApp();
+    const steps = rec.steps;
+    const max = Math.max(1, ...steps.map((s3) => s3.ms || 0), ...usuals.map((u4) => u4 && u4.n ? u4.medianMs : 0));
+    const anyUsual = usuals.some((u4) => u4 && u4.n);
+    return /* @__PURE__ */ u3("div", { class: "table-wrap", children: [
+      /* @__PURE__ */ u3("table", { class: "table steps-table", id: "steps-table", children: [
+        /* @__PURE__ */ u3("thead", { children: /* @__PURE__ */ u3("tr", { children: [
+          /* @__PURE__ */ u3("th", { scope: "col", children: "Step" }),
+          /* @__PURE__ */ u3("th", { scope: "col", children: "Time" }),
+          anyUsual && /* @__PURE__ */ u3("th", { scope: "col", children: "Earlier" })
+        ] }) }),
+        /* @__PURE__ */ u3("tbody", { children: steps.map((s3, i4) => {
+          const u4 = usuals[i4];
+          return /* @__PURE__ */ u3("tr", { class: s3.ms === null ? "open" : "", children: [
+            /* @__PURE__ */ u3("th", { scope: "row", children: [
+              /* @__PURE__ */ u3("span", { class: "st-name", children: [
+                /* @__PURE__ */ u3("span", { class: "st-i num", children: i4 + 1 }),
+                /* @__PURE__ */ u3("span", { children: s3.name })
+              ] }),
+              s3.ms !== null && /* @__PURE__ */ u3("span", { class: "bar", "aria-hidden": "true", children: /* @__PURE__ */ u3("i", { style: { width: `${Math.max(1.5, s3.ms / max * 100)}%` } }) }),
+              s3.ms !== null && s3.at ? /* @__PURE__ */ u3("span", { class: "st-note", children: [
+                "Done at ",
+                timeOfDay(s3.at)
+              ] }) : null,
+              s3.note && /* @__PURE__ */ u3("span", { class: "st-note", children: [
+                "Note: ",
+                s3.note
+              ] })
+            ] }),
+            /* @__PURE__ */ u3("td", { class: "num", children: s3.ms !== null ? clock(s3.ms) : s3.skip ? "skipped" : "not reached" }),
+            anyUsual && /* @__PURE__ */ u3("td", { class: "num faint", children: u4 && u4.n ? clock(u4.n >= 3 ? u4.medianMs : u4.lastMs) : "–" })
+          ] }, i4);
+        }) })
+      ] }),
+      /* @__PURE__ */ u3(
+        "button",
+        {
+          type: "button",
+          class: "link",
+          id: "steps-copy",
+          style: { marginTop: "10px" },
+          onClick: async () => {
+            ui.toast(await copyText(stepsAsText(rec)) ? "Steps copied as text, with times and notes." : "Copying is not available in this view.");
+          },
+          children: "Copy these steps as text"
+        }
+      )
+    ] });
+  }
+
   // src/ui/run.jsx
   function Run() {
     const { state, actions: actions2 } = useApp();
@@ -3440,6 +3898,9 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     const { state, actions: actions2, ui } = useApp();
     const [desc, setDesc] = h2("");
     const [harder, setHarder] = h2(false);
+    const [stepsMode, setStepsMode] = h2("auto");
+    const [ownSteps, setOwnSteps] = h2([]);
+    const [editing, setEditing] = h2(false);
     const inputRef = A2(null);
     const list = tasks(state);
     const text = desc.trim();
@@ -3451,15 +3912,22 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         inputRef.current.focus({ preventScroll: true });
       }
     }, []);
-    const start = (d3, target2) => {
-      if (actions2.startTask(d3, target2)) {
-        setDesc("");
-        setHarder(false);
-      }
+    const reset = () => {
+      setDesc("");
+      setHarder(false);
+      setStepsMode("auto");
+      setOwnSteps([]);
+      setEditing(false);
+    };
+    const startKnown = (d3, steps) => {
+      const names = steps || (actions2.offerTask(d3, now).steps || {}).names || null;
+      if (actions2.startTask(d3, { steps: names })) reset();
     };
     const useHarder = harder && offer && offer.harder;
     const target = offer ? useHarder ? offer.harder : offer.target : null;
     const today = dayKey(now);
+    const suggested = offer && offer.steps ? offer.steps : null;
+    const stepNames = stepsMode === "own" ? ownSteps : stepsMode === "auto" && suggested ? suggested.names : [];
     return /* @__PURE__ */ u3("section", { class: "sec start", "aria-labelledby": "task-h", children: [
       /* @__PURE__ */ u3(
         "form",
@@ -3467,7 +3935,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
           class: "start-form",
           onSubmit: (e3) => {
             e3.preventDefault();
-            if (text) start(text, target);
+            if (text && actions2.startTask(text, { target, steps: stepNames })) reset();
           },
           children: [
             /* @__PURE__ */ u3("label", { class: "eyebrow", id: "task-h", for: "task-desc", children: "Task" }),
@@ -3495,8 +3963,26 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
           ]
         }
       ),
-      offer && /* @__PURE__ */ u3("div", { class: "source", id: "task-target", "aria-live": "polite", children: offer.target.basis === "first" ? /* @__PURE__ */ u3("span", { children: "No similar task yet. This one sets the first time to beat." }) : /* @__PURE__ */ u3(b, { children: [
+      offer && stepNames.length > 0 && !editing && /* @__PURE__ */ u3("div", { class: "source", id: "task-steps", "aria-live": "polite", children: [
         /* @__PURE__ */ u3("span", { children: [
+          /* @__PURE__ */ u3("strong", { children: [
+            stepNames.length,
+            " ",
+            stepNames.length === 1 ? "step" : "steps"
+          ] }),
+          stepsMode === "auto" && suggested ? ` from ‘${suggested.from.desc}’, ${relDay(dayKey(suggested.from.end), today)}` : "",
+          ": ",
+          stepNames.slice(0, 3).join(", "),
+          stepNames.length > 3 ? ", …" : "",
+          ". Timed step by step, with no target to race."
+        ] }),
+        /* @__PURE__ */ u3("span", { class: "links", children: [
+          /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "steps-edit", onClick: () => setEditing(true), children: "Edit steps" }),
+          /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "steps-none", onClick: () => setStepsMode("none"), children: "No steps this time" })
+        ] })
+      ] }),
+      offer && stepNames.length === 0 && !editing && /* @__PURE__ */ u3("div", { class: "source", id: "task-target", "aria-live": "polite", children: [
+        offer.target.basis === "first" ? /* @__PURE__ */ u3("span", { children: "No similar task yet. This one sets the first time to beat." }) : /* @__PURE__ */ u3("span", { children: [
           /* @__PURE__ */ u3("strong", { class: "num", children: [
             "Target ",
             clock(target.ms)
@@ -3518,19 +4004,32 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
               },
               children: "Not the same kind"
             }
-          )
+          ),
+          /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "steps-open", onClick: () => setEditing(true), children: "Break it into steps" })
         ] })
-      ] }) }),
+      ] }),
+      offer && editing && /* @__PURE__ */ u3(
+        StepsEditor,
+        {
+          initial: stepNames.length ? stepNames : suggested ? suggested.names : [],
+          onUse: (names) => {
+            setOwnSteps(names);
+            setStepsMode("own");
+            setEditing(false);
+          },
+          onCancel: () => setEditing(false)
+        }
+      ),
       (chips.length > 0 || queuedDesc) && /* @__PURE__ */ u3("div", { class: "chips scroll", role: "group", "aria-label": text ? "Matching earlier tasks" : "Recent tasks, one tap to start", children: [
-        queuedDesc && !text && /* @__PURE__ */ u3("button", { type: "button", class: "chip queued", onClick: () => start(queuedDesc), children: [
+        queuedDesc && !text && /* @__PURE__ */ u3("button", { type: "button", class: "chip queued", onClick: () => startKnown(queuedDesc), children: [
           /* @__PURE__ */ u3(Icon, { name: "play", size: 12 }),
           /* @__PURE__ */ u3("span", { children: queuedDesc }),
           /* @__PURE__ */ u3("span", { class: "t", children: "queued" })
         ] }),
-        chips.filter((c3) => c3.desc !== queuedDesc || text).map((c3) => /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => start(c3.desc), children: [
+        chips.filter((c3) => c3.desc !== queuedDesc || text).map((c3) => /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => startKnown(c3.desc, c3.steps), children: [
           /* @__PURE__ */ u3(Icon, { name: "play", size: 12 }),
           /* @__PURE__ */ u3("span", { children: c3.desc }),
-          /* @__PURE__ */ u3("span", { class: "t", children: words(c3.medianMs) })
+          /* @__PURE__ */ u3("span", { class: "t", children: c3.steps ? `${c3.steps.length} steps` : words(c3.medianMs) })
         ] }, c3.desc))
       ] })
     ] });
@@ -3578,16 +4077,22 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     const ms = taskElapsed(a3, now);
     const marks = T2(() => actions2.marksFor("task", now), [a3.id, a3.desc, state.rev]);
     const [editing, setEditing] = h2(false);
+    const [breaking, setBreaking] = h2(false);
     const target = a3.target && a3.target.ms ? a3.target : null;
     const today = dayKey(now);
+    const stepped = Array.isArray(a3.steps) && a3.steps.length > 0;
+    const cur = stepped ? currentIndex(a3.steps) : -1;
+    const counts = stepped ? stepCounts(a3.steps) : null;
+    const onLast = stepped && (cur < 0 || !a3.steps.slice(cur + 1).some((s3) => s3.ms === null && !s3.skip));
     let line = "";
     if (a3.pausedAt) line = `Paused at ${timeOfDay(a3.pausedAt)}.`;
+    else if (stepped) line = "";
     else if (target && ms <= target.ms) line = `Target ${clock(target.ms)}. ${targetSource(target, today)}.`;
     else {
       const range = marks.find((m2) => m2.kind === "range" && m2.ms > ms);
       line = range ? `Inside your usual range until ${clock(range.ms)}.` : target ? "" : "No similar task yet. This one sets the first time to beat.";
     }
-    const pct2 = target ? Math.min(100, ms / target.ms * 100) : 0;
+    const pct2 = stepped ? (counts.done + counts.skipped) / counts.total * 100 : target ? Math.min(100, ms / target.ms * 100) : 0;
     const finish = () => {
       const out = actions2.finishTask();
       if (!out) return;
@@ -3622,8 +4127,9 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         ] })
       ] }),
       /* @__PURE__ */ u3(Clock, { ms, label: "Task time" }),
-      target && /* @__PURE__ */ u3("div", { class: `track ${ms > target.ms ? "past" : ""}`, "aria-hidden": "true", children: /* @__PURE__ */ u3("i", { style: { width: `${pct2}%` } }) }),
-      /* @__PURE__ */ u3("p", { class: "mark-line", id: "task-mark", children: line || " " }),
+      (target || stepped) && /* @__PURE__ */ u3("div", { class: `track ${!stepped && ms > target.ms ? "past" : ""}`, "aria-hidden": "true", children: /* @__PURE__ */ u3("i", { style: { width: `${pct2}%` } }) }),
+      (line || !stepped) && /* @__PURE__ */ u3("p", { class: "mark-line", id: "task-mark", children: line || " " }),
+      stepped && /* @__PURE__ */ u3(StepsPanel, { a: a3, ms }),
       /* @__PURE__ */ u3("div", { class: "race-actions", children: [
         a3.pausedAt ? /* @__PURE__ */ u3("button", { type: "button", class: "btn", id: "task-resume", onClick: () => actions2.resumeTask(), children: [
           /* @__PURE__ */ u3(Icon, { name: "play", size: 16 }),
@@ -3632,24 +4138,42 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
           /* @__PURE__ */ u3(Icon, { name: "pause", size: 16 }),
           " Pause"
         ] }),
-        /* @__PURE__ */ u3("button", { type: "button", class: "btn primary go", id: "task-finish", onClick: finish, children: [
+        stepped && !onLast ? /* @__PURE__ */ u3("button", { type: "button", class: "btn primary go", id: "step-next", onClick: () => actions2.nextStep(), disabled: Boolean(a3.pausedAt), children: [
+          "Next step ",
+          /* @__PURE__ */ u3(Icon, { name: "right", size: 18 })
+        ] }) : /* @__PURE__ */ u3("button", { type: "button", class: "btn primary go", id: "task-finish", onClick: finish, children: [
           /* @__PURE__ */ u3(Icon, { name: "flag", size: 18 }),
           " Finish"
         ] })
       ] }),
-      /* @__PURE__ */ u3(
-        "button",
+      breaking && /* @__PURE__ */ u3(
+        StepsEditor,
         {
-          type: "button",
-          class: "link quiet",
-          onClick: () => {
-            const undo = state.active.task;
-            actions2.discard("task");
-            ui.toast("Timer discarded. Nothing was logged.", { action: { label: "Undo", run: () => actions2.restoreActive("task", undo) } });
+          id: "break-steps",
+          onUse: (names) => {
+            actions2.setSteps(names);
+            setBreaking(false);
           },
-          children: "Discard this timer"
+          onCancel: () => setBreaking(false)
         }
-      )
+      ),
+      /* @__PURE__ */ u3("div", { class: "step-links", children: [
+        !stepped && !breaking && /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "task-break", onClick: () => setBreaking(true), children: "Break into steps" }),
+        stepped && !onLast && /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "task-finish-early", onClick: finish, children: "Finish now, without the remaining steps" }),
+        /* @__PURE__ */ u3(
+          "button",
+          {
+            type: "button",
+            class: "link quiet",
+            onClick: () => {
+              const undo = state.active.task;
+              actions2.discard("task");
+              ui.toast("Timer discarded. Nothing was logged.", { action: { label: "Undo", run: () => actions2.restoreActive("task", undo) } });
+            },
+            children: "Discard this timer"
+          }
+        )
+      ] })
     ] });
   }
   function RunningFocus() {
@@ -3813,9 +4337,9 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     const { state, actions: actions2, ui } = useApp();
     const today = dayKey(now);
     const key = `hide-backfill:${today}`;
-    const open = T2(() => openBoxes(state, now), [state.rev, today]);
-    if (!open.length || !activeToday(state, now) || hasFlag(state, key)) return null;
-    const show = open.slice(-6);
+    const open2 = T2(() => openBoxes(state, now), [state.rev, today]);
+    if (!open2.length || !activeToday(state, now) || hasFlag(state, key)) return null;
+    const show = open2.slice(-6);
     return /* @__PURE__ */ u3("section", { class: "sec", "aria-label": "Earlier days", children: [
       /* @__PURE__ */ u3("p", { class: "muted small", children: "Some earlier days have open boxes. Tap any that happened and leave the rest." }),
       /* @__PURE__ */ u3("div", { class: "chips", children: [
@@ -3991,7 +4515,8 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
             /* @__PURE__ */ u3("span", { class: "sub", style: { display: "block" }, children: [
               k3.count,
               " logged, most recently ",
-              relDay(dayKey(k3.lastEnd), today)
+              relDay(dayKey(k3.lastEnd), today),
+              k3.steps ? `, in ${k3.steps.length} steps` : ""
             ] })
           ] }),
           /* @__PURE__ */ u3("span", { class: "kind-times", children: [
@@ -4061,14 +4586,14 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
   function weekText(habit, valueOf, today) {
     const monday = weekStart(today);
     let done = 0;
-    const open = [];
+    const open2 = [];
     for (let i4 = 0; i4 < 7; i4++) {
       const day = addDays(monday, i4);
       const v3 = valueOf(habit.id, day);
       if (v3 === 1) done++;
-      else if (v3 !== 2 && isDue(habit, day) && day >= today) open.push(day === today ? "today" : weekdayShort(weekdayOf(day)));
+      else if (v3 !== 2 && isDue(habit, day) && day >= today) open2.push(day === today ? "today" : weekdayShort(weekdayOf(day)));
     }
-    const openText = open.length ? `${open.join(open.length === 2 ? " and " : ", ").replace(/, ([^,]*)$/, " and $1")} ${open.length === 1 ? "is" : "are"} open` : "";
+    const openText = open2.length ? `${open2.join(open2.length === 2 ? " and " : ", ").replace(/, ([^,]*)$/, " and $1")} ${open2.length === 1 ? "is" : "are"} open` : "";
     if (done && openText) return `${done} this week. ${openText[0].toUpperCase()}${openText.slice(1)}.`;
     if (done) return `${done} this week.`;
     if (openText) return `${openText[0].toUpperCase()}${openText.slice(1)} this week.`;
@@ -4208,6 +4733,19 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     { names: ["Spanish vocab flashcards", "Spanish vocab"], numbered: false, mean: 16, spread: 0.25, weight: 2 },
     { names: ["Laundry", "Laundry and fold"], numbered: false, mean: 24, spread: 0.2, weight: 1 }
   ];
+  var PROTOCOL = {
+    names: ["PCR setup"],
+    weight: 1.6,
+    steps: [
+      ["Thaw reagents on ice", 6],
+      ["Label tubes", 3],
+      ["Master mix, no primers", 7],
+      ["Aliquot master mix", 5],
+      ["Add primers", 4],
+      ["Add polymerase last", 2],
+      ["Load thermocycler and start", 3]
+    ]
+  };
   var WHY = ["phone", "phone", "person", "tired", "stuck", "done", "done"];
   function addDemo(state, now = Date.now()) {
     const rand = rng(20261201);
@@ -4254,8 +4792,17 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       let cursor = at(day, weekend ? 11 : 9 + Math.floor(rand() * 3), Math.floor(rand() * 50));
       const nTasks = thin ? Math.floor(rand() * 2) : 1 + Math.floor(rand() * 3);
       for (let i4 = 0; i4 < nTasks; i4++) {
-        const total = KINDS.reduce((s3, k3) => s3 + k3.weight, 0);
+        const total = KINDS.reduce((s3, k3) => s3 + k3.weight, 0) + PROTOCOL.weight;
         let roll = rand() * total;
+        if ((roll -= PROTOCOL.weight) <= 0) {
+          const slow2 = thin ? 1.25 : 1;
+          const steps = PROTOCOL.steps.map(([name, mean]) => ({ name, ms: Math.max(3e4, Math.round(mean * MIN * slow2 * (1 + (rand() * 2 - 1) * 0.3))) }));
+          if (rand() < 0.15) steps[1] = { name: steps[1].name, ms: null, skip: 1 };
+          const ms2 = steps.reduce((sum, x3) => sum + (x3.ms || 0), 0);
+          all.push({ id: `t_demo_${String(seq++).padStart(3, "0")}`, kind: "task", desc: PROTOCOL.names[0], start: cursor, end: cursor + ms2, ms: ms2, pausedMs: 0, target: stepsTarget(), steps, demo: 1 });
+          cursor += ms2 + (8 + Math.floor(rand() * 40)) * MIN;
+          continue;
+        }
         const kind = KINDS.find((k3) => (roll -= k3.weight) <= 0) || KINDS[0];
         const n2 = (counters.get(kind) || 0) + 1;
         counters.set(kind, n2);
@@ -4303,55 +4850,6 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       if (h3.demo && !h3.del) removeHabit(state, h3.id, now).forEach((d3) => dirty.add(d3));
     }
     return [...dirty];
-  }
-
-  // src/platform/files.js
-  async function saveTextFile(filename, text) {
-    try {
-      const claude = window.claude;
-      if (claude && typeof claude.use === "function") {
-        const downloads = await claude.use("downloads");
-        if (downloads) {
-          try {
-            await downloads.save({ filename, data: text });
-            return "saved";
-          } catch (err) {
-            return err && err.code === "declined" ? "declined" : "unavailable";
-          }
-        }
-        if (window.self !== window.top) return "unavailable";
-      }
-    } catch {
-    }
-    try {
-      const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
-      const a3 = document.createElement("a");
-      a3.href = url;
-      a3.download = filename;
-      document.body.appendChild(a3);
-      a3.click();
-      a3.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 2e3);
-      return "saved";
-    } catch {
-      return "unavailable";
-    }
-  }
-  function readTextFile(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(reader.error);
-      reader.readAsText(file);
-    });
-  }
-  async function copyText(text) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   // src/ui/charts.jsx
@@ -4678,6 +5176,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
             /* @__PURE__ */ u3("p", { children: "Before each timer you get one target. Wherever possible it is a real entry of your own, from about a week ago, shown with its name and date. It is an ordinary one, never your best." }),
             /* @__PURE__ */ u3("p", { children: "It is picked so that you beat it about seven times in ten. A miss makes the next target easier by more than twice what a win makes it harder. After two misses in a row, and for the first few runs after several days away, the target is held to what your last few runs actually reached. The line under the Start button always says where the number came from." }),
             /* @__PURE__ */ u3("p", { children: "For a task, beating the target means finishing in that time or less. For a focus run, it means lasting at least that long. Use the Harder link when you want more, and Just 5 min when you want less. Neither changes later targets against you." }),
+            /* @__PURE__ */ u3("p", { children: "A task broken into steps is not raced. Work that has to be checked as it goes should not be hurried, so it gets no target and no fastest-time records. Each step shows what it took in earlier runs, as information." }),
             /* @__PURE__ */ u3("p", { children: "Tasks are matched by their wording. If two are matched that should not be, use Not the same kind and they will no longer be compared." })
           ] })
         ] }),
@@ -4798,11 +5297,24 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     const won = beatTarget(rec);
     const targetWhere = hasTarget && t3.basis === "ghost" && t3.ghostDesc ? `, ‘${t3.ghostDesc}’, ${shortDate(t3.ghostDay)}` : "";
     const rangeText = range ? `${words(range.lo)} to ${words(range.hi)}` : "";
+    const stepped = Array.isArray(rec.steps) && rec.steps.length > 0;
+    const fewList = () => pool.slice(0, 2).map((p3) => `‘${p3.desc}’, ${words(p3.ms)} on ${shortDate(dayKey(p3.end))}`).join("; ");
     let outcome;
     let compare;
+    let usual = "";
+    let steps = null;
+    if (stepped) steps = { counts: stepCounts(rec.steps), usuals: stepUsuals(rec.steps, pool) };
     if (rec.why === "partway") {
       outcome = "plain";
       compare = "Stopped partway. Logged, and left out of comparisons.";
+    } else if (stepped) {
+      const c3 = steps.counts;
+      outcome = "steps";
+      if (c3.done === 0) compare = "Finished. No step was timed.";
+      else if (c3.done === c3.total) compare = c3.total === 1 ? "The one step is done." : `All ${c3.total} steps done.`;
+      else compare = `${c3.done} of ${c3.total} steps done${c3.skipped ? `, ${c3.skipped} skipped` : ""}.`;
+      if (cmp.n >= 3) usual = `Tasks like this usually take you ${rangeText}.`;
+      else if (cmp.n >= 1) usual = `${cmp.n} similar ${cmp.n === 1 ? "task" : "tasks"} so far: ${fewList()}.`;
     } else if (cmp.n === 0) {
       outcome = "first";
       compare = "Nothing similar logged before.";
@@ -4812,8 +5324,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       compare = under >= 1e3 ? `${clock(under)} under the target (${clock(t3.ms)}${targetWhere}).` : `Right on the target (${clock(t3.ms)}${targetWhere}).`;
     } else if (cmp.n < 3) {
       outcome = "few";
-      const list = pool.slice(0, 2).map((p3) => `‘${p3.desc}’, ${words(p3.ms)} on ${shortDate(dayKey(p3.end))}`).join("; ");
-      compare = `${cmp.n} similar ${cmp.n === 1 ? "task" : "tasks"} so far: ${list}.`;
+      compare = `${cmp.n} similar ${cmp.n === 1 ? "task" : "tasks"} so far: ${fewList()}.`;
     } else {
       const hi = range ? range.hi : 0;
       const longCut = Math.max(cmp.medianMs * 1.5, hi);
@@ -4826,13 +5337,13 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       }
     }
     let rank = "";
-    if (cmp.n >= 3 && rec.why !== "partway" && cmp.rank <= Math.ceil(cmp.of / 2) && !(outcome === "beat" && cmp.rank === 1 && cmp.n >= 5)) {
+    if (!stepped && cmp.n >= 3 && rec.why !== "partway" && cmp.rank <= Math.ceil(cmp.of / 2) && !(outcome === "beat" && cmp.rank === 1 && cmp.n >= 5)) {
       rank = cmp.rank === 1 ? `Fastest of your ${cmp.of} similar tasks.` : `${ord(cmp.rank)} fastest of your ${cmp.of} similar tasks.`;
     }
     const earliest = pool.length ? pool.reduce((a3, b2) => b2.end < a3.end ? b2 : a3) : null;
     const basis = cmp.n >= 1 ? `${cmp.n} similar ${cmp.n === 1 ? "task" : "tasks"} since ${shortDate(dayKey(earliest.end)).replace(/^\w+ /, "")}.` : "";
     const askWhy = !rec.why && cmp.n >= 3 && (outcome === "long" || range && rec.ms > range.hi);
-    return { outcome, compare, rank, basis, cmp, similar, range, askWhy, today };
+    return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, askWhy, today };
   }
   var PERIOD_TEXT = { week: "this week", d30: "in the last 30 days", all: "on record", since: "since you came back" };
   function focusResult(state, rec, now = rec.end) {
@@ -4903,7 +5414,8 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     const quiet = fresh && longStretch(state, now);
     const reach = fresh && !quiet ? withinReach(state, now, { eased: isEased }) : null;
     const focusOffer = fresh && !state.active.focus ? actions2.offerFocus(now) : null;
-    const kindOffer = fresh && isTask && rec.why !== "partway" ? actions2.offerTask(rec.desc, now) : null;
+    const stepped = isTask && Array.isArray(rec.steps) && rec.steps.length > 0;
+    const kindOffer = fresh && isTask && !stepped && rec.why !== "partway" ? actions2.offerTask(rec.desc, now) : null;
     const queuedNow = queued(state, now);
     const close = () => ui.closeSheet();
     const startFocus = () => {
@@ -4919,6 +5431,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         ] }),
         !fresh && isTask && /* @__PURE__ */ u3("p", { class: "faint small", children: when }),
         /* @__PURE__ */ u3("p", { class: `result-line ${show(1) ? "in" : ""}`, id: "result-compare", children: res.compare }),
+        isTask && res.usual && /* @__PURE__ */ u3("p", { class: `result-line ${show(2) ? "in" : ""}`, id: "result-usual", children: res.usual }),
         isTask ? res.rank && /* @__PURE__ */ u3("p", { class: `result-line ${show(2) ? "in" : ""}`, id: "result-rank", children: res.rank }) : res.placing && /* @__PURE__ */ u3("p", { class: `result-line ${show(2) ? "in" : ""}`, id: "result-placing", children: res.placing }),
         rec.find && /* @__PURE__ */ u3("p", { class: `result-line find t${rec.find.tier} ${show(3) ? "in" : ""}`, id: "result-find", children: [
           rec.find.type === "hours" || rec.find.type === "tasks" ? /* @__PURE__ */ u3(Stamp, { kind: "good", children: "Milestone" }) : rec.find.tier >= 3 ? /* @__PURE__ */ u3(Stamp, { kind: "you", children: "Record" }) : /* @__PURE__ */ u3("i", { class: "pip", "aria-hidden": "true" }),
@@ -4940,6 +5453,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         ] })
       ] }),
       /* @__PURE__ */ u3("div", { class: `result-rest ${show(4) ? "in" : ""}`, children: [
+        stepped && res.steps && /* @__PURE__ */ u3("div", { class: "sec", children: /* @__PURE__ */ u3(StepsTable, { rec, usuals: res.steps.usuals }) }),
         isTask && res.cmp.n >= 1 && rec.why !== "partway" && /* @__PURE__ */ u3("div", { class: "sec", children: [
           /* @__PURE__ */ u3(StripChart, { points: res.cmp.points, medianMs: res.cmp.n >= 3 ? res.cmp.medianMs : 0, ghostId: rec.target ? rec.target.ghostId : null }),
           /* @__PURE__ */ u3("p", { class: "faint small", children: res.basis })
@@ -5732,13 +6246,15 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     }
     function offerTask(desc, now = Date.now()) {
       const list = tasks(S2());
-      return taskTarget(desc, list, now, {
+      const unlike = unlikeSet(S2());
+      const offer = taskTarget(desc, list, now, {
         p: difficulty(list),
         eased: eased(S2(), now),
         missRun: recentRecord(list).missRun,
-        unlike: unlikeSet(S2()),
+        unlike,
         lastGhostId: lastGhost(list)
       });
+      return { ...offer, steps: lastStepsFor(desc, list, { unlike }) };
     }
     function marksFor(slot, now = Date.now()) {
       const a3 = S2().active[slot];
@@ -5775,7 +6291,8 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       const seen = lastSeenBefore();
       return seen > a3.start + MIN ? seen : 0;
     }
-    function startTask(desc, target, now = Date.now()) {
+    function startTask(desc, opts = {}, now = Date.now()) {
+      const { target = null, steps = null } = opts;
       const text = String(desc || "").trim().slice(0, 200);
       if (!text) return false;
       const ids = [];
@@ -5783,8 +6300,16 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         if (!isStale("task", now)) return false;
         ids.push(...closeStale("task", suggestedEnd("task") || S2().active.task.start + MIN, now));
       }
-      const offer = target ? { target } : offerTask(text, now);
-      ids.push(...setActive(S2(), "task", { id: newId("t", now), desc: text, start: now, pausedAt: null, pausedMs: 0, target: offer.target }, now));
+      const names = Array.isArray(steps) ? steps.filter(Boolean) : [];
+      const active = { id: newId("t", now), desc: text, start: now, pausedAt: null, pausedMs: 0 };
+      if (names.length) {
+        active.target = stepsTarget();
+        active.steps = newSteps(names);
+        active.lapAt = 0;
+      } else {
+        active.target = target || offerTask(text, now).target;
+      }
+      ids.push(...setActive(S2(), "task", active, now));
       if (S2().plan && S2().plan.desc === text) ids.push(...setPlan(S2(), null, now));
       noteAction();
       sound("start");
@@ -5822,6 +6347,35 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       const text = String(desc || "").trim().slice(0, 200);
       if (!a3 || !text || text === a3.desc) return;
       store2.commit(setActive(S2(), "task", { ...a3, desc: text }, now));
+    }
+    function changeSteps(fn, now = Date.now(), urgent = false) {
+      const a3 = S2().active.task;
+      if (!a3) return false;
+      const next = fn(a3, taskElapsed(a3, now));
+      if (next === a3) return false;
+      store2.commit(setActive(S2(), "task", next, now), { urgent });
+      return true;
+    }
+    let lastNext = 0;
+    function nextStep(now = Date.now()) {
+      if (now - lastNext < 700) return false;
+      lastNext = now;
+      const ok = changeSteps((a3, ms) => completeStep(a3, ms, now), now, true);
+      if (ok) {
+        noteAction();
+        sound("tick");
+        buzz("tick");
+      }
+      return ok;
+    }
+    const skipStep2 = (now = Date.now()) => changeSteps((a3) => skipStep(a3), now, true);
+    const backStep2 = (now = Date.now()) => changeSteps((a3) => backStep(a3), now, true);
+    const addStep2 = (name, where = "end", now = Date.now()) => changeSteps((a3) => addStep(a3, name, where), now);
+    const noteStep2 = (index, note2, now = Date.now()) => changeSteps((a3) => noteStep(a3, index, note2), now);
+    function setSteps(names, now = Date.now()) {
+      const list = (names || []).filter(Boolean);
+      if (!list.length) return false;
+      return changeSteps((a3) => ({ ...a3, steps: newSteps(list), lapAt: 0, target: stepsTarget() }), now);
     }
     function discard(slot, now = Date.now()) {
       if (!S2().active[slot]) return;
@@ -5879,6 +6433,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         return { tooShort: true, ms, undo: a3 };
       }
       const rec = { id: a3.id, kind: "task", desc: a3.desc, start: a3.start, end, ms, pausedMs: a3.pausedMs || 0, target: a3.target };
+      if (a3.steps && a3.steps.length) rec.steps = closeSteps(a3, ms, end);
       if (endAt) rec.edited = 1;
       const out = saveFinished(rec, now);
       out.ids.push(...setActive(S2(), "task", null, now));
@@ -5908,6 +6463,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     }
     function saveShort(slot, a3, ms, now = Date.now()) {
       const rec = slot === "task" ? { id: a3.id, kind: "task", desc: a3.desc, start: a3.start, end: a3.start + ms + (a3.pausedMs || 0), ms, pausedMs: a3.pausedMs || 0, target: a3.target } : { id: a3.id, kind: "focus", start: a3.start, end: a3.start + ms, ms, note: "", why: "", target: a3.target };
+      if (slot === "task" && a3.steps && a3.steps.length) rec.steps = closeSteps(a3, ms, rec.end);
       const out = saveFinished(rec, now);
       store2.commit(out.ids, { urgent: true });
       return out;
@@ -5917,6 +6473,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       if (!a3) return [];
       const end = Math.max(a3.start + 1e3, Math.min(endAt, now));
       const rec = slot === "task" ? { id: a3.id, kind: "task", desc: a3.desc, start: a3.start, end, ms: Math.max(0, end - a3.start - (a3.pausedMs || 0)), pausedMs: a3.pausedMs || 0, target: a3.target, edited: 1 } : { id: a3.id, kind: "focus", start: a3.start, end, ms: end - a3.start, note: "", why: "", target: a3.target, edited: 1 };
+      if (slot === "task" && a3.steps && a3.steps.length) rec.steps = closeSteps(a3, rec.ms, end);
       return [...putRec(S2(), rec, now), ...setActive(S2(), slot, null, now)];
     }
     function resolveStale(slot, endAt, now = Date.now()) {
@@ -5936,7 +6493,19 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       if (!r3) return;
       const ms = Math.max(1e3, Math.min(r3.ms, Math.round(newMs)));
       if (ms === r3.ms) return;
-      store2.commit(putRec(S2(), { ...r3, ms, end: r3.end - (r3.ms - ms), edited: 1, find: void 0 }, now));
+      const next = { ...r3, ms, end: r3.end - (r3.ms - ms), edited: 1, find: void 0 };
+      if (Array.isArray(r3.steps) && r3.steps.length) {
+        let cut = r3.ms - ms;
+        const steps = r3.steps.map((x3) => ({ ...x3 }));
+        for (let i4 = steps.length - 1; i4 >= 0 && cut > 0; i4--) {
+          if (steps[i4].ms === null) continue;
+          const take = Math.min(cut, steps[i4].ms);
+          steps[i4].ms -= take;
+          cut -= take;
+        }
+        next.steps = steps;
+      }
+      store2.commit(putRec(S2(), next, now));
     }
     function deleteRec(id, now = Date.now()) {
       const r3 = getRec(id);
@@ -6003,6 +6572,12 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       resumeTask,
       renameTask,
       discard,
+      nextStep,
+      skipStep: skipStep2,
+      backStep: backStep2,
+      addStep: addStep2,
+      noteStep: noteStep2,
+      setSteps,
       finishTask,
       stopFocus,
       saveShort,

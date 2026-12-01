@@ -13,6 +13,7 @@ import { compareTask, placement, bestPlacing } from './stats.js';
 import { similarTo } from './similarity.js';
 import { beatTarget, usualRange, TASK_WIN_SLACK } from './targets.js';
 import { sinceDay } from './game.js';
+import { stepCounts, stepUsuals } from './steps.js';
 
 const ord = (n) => (n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`);
 
@@ -30,9 +31,14 @@ const comparable = (t) => !t.edited && t.why !== 'bigger' && t.why !== 'partway'
 
 /**
  * Everything a task result card says.
+ * A task broken into steps is not raced: its card says how many steps were
+ * done and gives the usual range for the whole task as information, with
+ * no "under the target" and no rank.
  * Returns {
- *   outcome   'first' | 'few' | 'beat' | 'range' | 'long' | 'plain'
+ *   outcome   'first' | 'few' | 'beat' | 'range' | 'long' | 'plain' | 'steps'
  *   compare   the one comparison sentence
+ *   usual     for a task with steps: a second sentence with the usual range
+ *   steps     for a task with steps: { counts, usuals } (see core/steps.js)
  *   rank      "3rd fastest of your 9 similar tasks." or '' (only in the
  *             faster half, and only with 3 or more to compare against)
  *   basis     "9 similar tasks since 20 Oct." or ''
@@ -57,11 +63,28 @@ export function taskResult(state, rec) {
   const targetWhere = hasTarget && t.basis === 'ghost' && t.ghostDesc ? `, ‘${t.ghostDesc}’, ${shortDate(t.ghostDay)}` : '';
   const rangeText = range ? `${words(range.lo)} to ${words(range.hi)}` : '';
 
+  const stepped = Array.isArray(rec.steps) && rec.steps.length > 0;
+  const fewList = () =>
+    pool
+      .slice(0, 2)
+      .map((p) => `‘${p.desc}’, ${words(p.ms)} on ${shortDate(dayKey(p.end))}`)
+      .join('; ');
   let outcome;
   let compare;
+  let usual = '';
+  let steps = null;
+  if (stepped) steps = { counts: stepCounts(rec.steps), usuals: stepUsuals(rec.steps, pool) };
   if (rec.why === 'partway') {
     outcome = 'plain';
     compare = 'Stopped partway. Logged, and left out of comparisons.';
+  } else if (stepped) {
+    const c = steps.counts;
+    outcome = 'steps';
+    if (c.done === 0) compare = 'Finished. No step was timed.';
+    else if (c.done === c.total) compare = c.total === 1 ? 'The one step is done.' : `All ${c.total} steps done.`;
+    else compare = `${c.done} of ${c.total} steps done${c.skipped ? `, ${c.skipped} skipped` : ''}.`;
+    if (cmp.n >= 3) usual = `Tasks like this usually take you ${rangeText}.`;
+    else if (cmp.n >= 1) usual = `${cmp.n} similar ${cmp.n === 1 ? 'task' : 'tasks'} so far: ${fewList()}.`;
   } else if (cmp.n === 0) {
     outcome = 'first';
     compare = 'Nothing similar logged before.';
@@ -71,11 +94,7 @@ export function taskResult(state, rec) {
     compare = under >= 1000 ? `${clock(under)} under the target (${clock(t.ms)}${targetWhere}).` : `Right on the target (${clock(t.ms)}${targetWhere}).`;
   } else if (cmp.n < 3) {
     outcome = 'few';
-    const list = pool
-      .slice(0, 2)
-      .map((p) => `‘${p.desc}’, ${words(p.ms)} on ${shortDate(dayKey(p.end))}`)
-      .join('; ');
-    compare = `${cmp.n} similar ${cmp.n === 1 ? 'task' : 'tasks'} so far: ${list}.`;
+    compare = `${cmp.n} similar ${cmp.n === 1 ? 'task' : 'tasks'} so far: ${fewList()}.`;
   } else {
     const hi = range ? range.hi : 0;
     const longCut = Math.max(cmp.medianMs * 1.5, hi);
@@ -89,13 +108,13 @@ export function taskResult(state, rec) {
   }
 
   let rank = '';
-  if (cmp.n >= 3 && rec.why !== 'partway' && cmp.rank <= Math.ceil(cmp.of / 2) && !(outcome === 'beat' && cmp.rank === 1 && cmp.n >= 5)) {
+  if (!stepped && cmp.n >= 3 && rec.why !== 'partway' && cmp.rank <= Math.ceil(cmp.of / 2) && !(outcome === 'beat' && cmp.rank === 1 && cmp.n >= 5)) {
     rank = cmp.rank === 1 ? `Fastest of your ${cmp.of} similar tasks.` : `${ord(cmp.rank)} fastest of your ${cmp.of} similar tasks.`;
   }
   const earliest = pool.length ? pool.reduce((a, b) => (b.end < a.end ? b : a)) : null;
   const basis = cmp.n >= 1 ? `${cmp.n} similar ${cmp.n === 1 ? 'task' : 'tasks'} since ${shortDate(dayKey(earliest.end)).replace(/^\w+ /, '')}.` : '';
   const askWhy = !rec.why && cmp.n >= 3 && (outcome === 'long' || (range && rec.ms > range.hi));
-  return { outcome, compare, rank, basis, cmp, similar, range, askWhy, today };
+  return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, askWhy, today };
 }
 
 const PERIOD_TEXT = { week: 'this week', d30: 'in the last 30 days', all: 'on record', since: 'since you came back' };

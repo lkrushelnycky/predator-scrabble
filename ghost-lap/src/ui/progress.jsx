@@ -195,6 +195,9 @@ export function Progress() {
                 For a task, beating the target means finishing in that time or less. For a focus run, it means lasting at least that long. Use the Harder link when you want more, and Just 5 min when you want less. Neither changes later targets against you.
               </p>
               <p>
+                A task broken into steps is not raced. Work that has to be checked as it goes should not be hurried, so it gets no target and no fastest-time records. Each step shows what it took in earlier runs, as information.
+              </p>
+              <p>
                 Tasks are matched by their wording. If two are matched that should not be, use Not the same kind and they will no longer be compared.
               </p>
             </div>

@@ -803,6 +803,51 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
 .row.top { align-items: flex-start; }
 .row.switch { cursor: pointer; }
 
+/* ------------------------------------------------------------------ steps */
+
+.field.area { min-height: 120px; resize: vertical; line-height: 1.5; font-size: 16px; }
+.steps-editor { display: flex; flex-direction: column; gap: 8px; }
+.steps-editor .label { margin: 0; }
+
+.steps { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.step-now { display: flex; flex-direction: column; gap: 2px; }
+.step-name { font-size: 22px; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; text-wrap: balance; }
+.step-meta { font-size: 14px; color: var(--ink-2); }
+.step-clock { font-weight: 700; color: var(--ink); font-size: 16px; }
+.step-note { font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+
+.step-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.step {
+  display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; align-items: baseline;
+  padding: 8px 0; border-bottom: 1px solid var(--line);
+  font-size: 14px; color: var(--ink-2);
+}
+.step-i {
+  width: 22px; height: 22px; border-radius: 50%;
+  display: inline-grid; place-items: center; align-self: center;
+  font-size: 12px; font-weight: 700;
+  border: 1.5px solid var(--line-strong); color: var(--ink-3);
+}
+.step-n { overflow-wrap: anywhere; }
+.step-t { font-size: 13px; color: var(--ink-3); white-space: nowrap; }
+.step.done .step-i { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.step.done .step-t { color: var(--ink); font-weight: 600; }
+.step.cur { color: var(--ink); font-weight: 700; }
+.step.cur .step-i { border-color: var(--ink); color: var(--ink); border-width: 2px; }
+.step.cur .step-t { color: var(--ink); }
+.step.skip .step-n { text-decoration: line-through; text-decoration-color: var(--line-strong); }
+.step.skip .step-i { border-style: dashed; }
+
+.step-links { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; }
+
+.steps-table th[scope="row"] { white-space: normal; font-weight: 500; width: 100%; }
+.steps-table .st-name { display: flex; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+.steps-table .st-i { color: var(--ink-3); font-size: 12px; flex: none; min-width: 16px; }
+.steps-table .bar { margin-top: 5px; height: 5px; }
+.steps-table .st-note { display: block; font-size: 12px; color: var(--ink-2); margin-top: 4px; overflow-wrap: anywhere; }
+.steps-table tr.open th, .steps-table tr.open td { color: var(--ink-3); }
+.steps-table td { vertical-align: top; }
+
 #fx { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 70; }
 
 @keyframes fade { from { opacity: 0; } }

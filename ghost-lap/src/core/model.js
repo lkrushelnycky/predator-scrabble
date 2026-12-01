@@ -7,8 +7,11 @@
 //
 // RECORD SHAPES
 //
-//   Task     { id, kind:'task', desc, start, end, ms, pausedMs, target, u }
+//   Task     { id, kind:'task', desc, start, end, ms, pausedMs, target,
+//              steps, u }
 //            ms = active time in milliseconds (end - start - pausedMs).
+//            steps (optional) = [{ name, ms, skip, note }], the parts the
+//            task was broken into and how long each took; see core/steps.js.
 //   Focus    { id, kind:'focus', start, end, ms, note, why, target, u }
 //            ms = how long the run lasted. why = what ended it (optional code).
 //   target   null, or { ms, basis, ghostId, ghostDay, ghostDesc, eased }

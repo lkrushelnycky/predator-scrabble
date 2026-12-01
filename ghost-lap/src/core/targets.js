@@ -17,6 +17,8 @@
 //          'start'   a fixed short target: the first run ever, the first
 //                    run back after days away, or the "5-minute focus" button
 //          'first'   nothing similar exists; ms is 0 and there is no target
+//          'steps'   the task is broken into steps and is not raced; ms is 0
+//                    (see core/steps.js)
 //   harder true when the person swapped to the harder option themselves
 //   eased  true when it was set while targets were being eased
 //
@@ -217,6 +219,11 @@ export function taskTarget(desc, taskList, now, opts = {}) {
   }
   const harder = n >= 3 && usualMs < target.ms * 0.97 ? { ms: usualMs, basis: 'scaled', harder: true } : null;
   return { target, similar, pool, usualMs, harder };
+}
+
+/** The target stored on a task that is broken into steps: none to race. */
+export function stepsTarget() {
+  return { ms: 0, basis: 'steps' };
 }
 
 /**
@@ -433,6 +440,8 @@ export function targetSource(target, today) {
       return 'Set from your last few times';
     case 'start':
       return 'A short one to get going';
+    case 'steps':
+      return 'Timed step by step, with no target to race';
     default:
       return target.harder ? 'Your usual time' : target.eased ? 'Set from your last 14 days' : 'Set from your recent times';
   }
