@@ -30,7 +30,15 @@ static host. Data is kept in that browser's local storage. Use
 is the file published as a Claude artifact. Opened there while signed in,
 the data is saved to your account (in the page's private per-person store)
 and follows you between phone and laptop; a timer started on one can be
-stopped on the other.
+stopped on the other. The page reads the account copy before it writes
+anything to it, keeps changes on the device while the connection is down,
+and says so under **Progress > Your data** when something is not saved.
+
+One limit: the two devices' clocks are trusted. The store offers no shared
+clock, so if they disagree by minutes, a timer started on one and stopped
+on the other is off by that much. Where the page can tell (the start lies
+in its own future), it counts from when it first saw the timer and tags the
+entry "edited".
 
 The app cannot send notifications. Put it where work starts: on the phone's
 home screen, and as the page the laptop browser opens on.
@@ -41,6 +49,7 @@ home screen, and as the page the laptop browser opens on.
 npm install
 npm run build     # writes dist/index.html and dist/ghost-lap.html
 npm test          # unit tests for the rules in src/core
+npm run test:e2e  # browser tests (needs Playwright and Chromium)
 npm run dev       # rebuild on change
 ```
 
