@@ -4968,7 +4968,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
               relDay(dayOf(r3), today),
               ", ",
               timeOfDay(r3.end),
-              r3.kind === "task" && r3.why === "partway" ? " · stopped partway" : ""
+              r3.kind === "task" && r3.why === "partway" ? " · stopped partway" : "",
+              r3.ask === "short" ? " · finished, or stopped partway? Open it to say" : ""
             ] })
           ] }),
           r3.edited ? /* @__PURE__ */ u3(Stamp, { children: "edited" }) : null,

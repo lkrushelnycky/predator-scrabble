@@ -175,6 +175,7 @@ export function Boards() {
                   <span class="sub" style={{ display: 'block' }}>
                     {relDay(dayOf(r), today)}, {timeOfDay(r.end)}
                     {r.kind === 'task' && r.why === 'partway' ? ' · stopped partway' : ''}
+                    {r.ask === 'short' ? ' · finished, or stopped partway? Open it to say' : ''}
                   </span>
                 </span>
                 {r.edited ? <Stamp>edited</Stamp> : null}
