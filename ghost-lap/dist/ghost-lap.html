@@ -4264,7 +4264,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       ] }),
       /* @__PURE__ */ u3("div", { class: "col", children: [
         /* @__PURE__ */ u3(TodayHabits, { now }),
-        !empty && /* @__PURE__ */ u3(HabitStarters, {}),
+        !empty && entries < 3 && /* @__PURE__ */ u3(HabitStarters, {}),
         /* @__PURE__ */ u3(WeekFooter, { now }),
         empty && /* @__PURE__ */ u3(FirstRun, {}),
         entries >= 3 && /* @__PURE__ */ u3(HomeTip, {})

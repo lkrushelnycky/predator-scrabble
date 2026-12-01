@@ -45,7 +45,7 @@ export function Run() {
       </div>
       <div class="col">
         <TodayHabits now={now} />
-        {!empty && <HabitStarters />}
+        {!empty && entries < 3 && <HabitStarters />}
         <WeekFooter now={now} />
         {empty && <FirstRun />}
         {entries >= 3 && <HomeTip />}
@@ -713,8 +713,9 @@ export function StarterChips({ taken = [], other = true }) {
 }
 
 /**
- * After the first habit is added, the other starters stay one tap away
- * until both are in use, there are three habits, or the row is hidden.
+ * In the first days, after the first habit is added, the other starters
+ * stay one tap away: until both are in use, there are three habits or
+ * three logged entries, or the row is hidden.
  */
 function HabitStarters() {
   const { state, actions } = useApp();
