@@ -1,21 +1,24 @@
 // Boards: the longest focus runs and the biggest focus days, in windows
-// that open on this week; then the task log by kind.
+// that open on this week; then the tasks by kind; then the whole log, where
+// every entry can be opened and corrected.
 
 import { useMemo, useState } from 'preact/hooks';
 import { tasks, focusRuns } from '../core/model.js';
-import { dayKey, clock, words, shortDate, relDay } from '../core/time.js';
+import { dayKey, dayOf, clock, words, shortDate, relDay, timeOfDay } from '../core/time.js';
 import { boards, dayBoards } from '../core/stats.js';
 import { sinceDay } from '../core/game.js';
 import { suggestions } from '../core/similarity.js';
 import { useApp } from './app.jsx';
 import { Seg, Stamp, useNow } from './bits.jsx';
 
+// An empty board is an open top spot, not a count of nothing.
 const EMPTY = {
-  week: 'No focus runs yet this week. The next one is first.',
-  d30: 'No focus runs in the last 30 days. The next one is first.',
-  all: 'No focus runs yet. Start one from Run: it stops when you get pulled away, and lands here.',
-  since: 'No focus runs since you came back. The next one is first.',
+  week: 'This week’s board is open. The next focus run takes the top spot.',
+  d30: 'The 30-day board is open. The next focus run takes the top spot.',
+  all: 'Start a focus run from Run: it stops when you get pulled away, and lands here.',
+  since: 'This board is open. The next focus run takes the top spot.',
 };
+const LOG_STEP = 30;
 
 export function Boards() {
   const { state, ui, actions } = useApp();
@@ -23,7 +26,8 @@ export function Boards() {
   const today = dayKey(now);
   const runs = focusRuns(state);
   const since = sinceDay(state, now);
-  const [period, setPeriod] = useState(since ? 'since' : 'week');
+  // Always opens on this week. The "since" window is one tap away.
+  const [period, setPeriod] = useState('week');
   const [mode, setMode] = useState('runs');
   const [full, setFull] = useState(false);
   const active = period === 'since' && !since ? 'week' : period;
@@ -43,8 +47,10 @@ export function Boards() {
 
   const taskList = tasks(state);
   const kinds = useMemo(() => suggestions('', taskList, 40, now).sort((a, b) => b.count - a.count || b.lastEnd - a.lastEnd), [state.rev]);
-  const recent = useMemo(() => [...taskList].reverse().slice(0, 12), [state.rev]);
-  const [showRecent, setShowRecent] = useState(false);
+  // Every entry, newest first: the one place from which any of them can be
+  // opened, corrected or deleted.
+  const log = useMemo(() => [...taskList, ...runs].sort((a, b) => b.end - a.end), [state.rev]);
+  const [shown, setShown] = useState(8);
 
   return (
     <>
@@ -86,7 +92,7 @@ export function Boards() {
                     </span>
                     <span class="sub">
                       {mode === 'runs'
-                        ? `${relDay(dayKey(row.run.end), today)}${row.run.note ? ` · on ‘${row.run.note}’` : ''}`
+                        ? `${relDay(dayOf(row.run), today)}${row.run.note ? ` · on ‘${row.run.note}’` : ''}`
                         : `${relDay(row.day, today)} · ${row.runs} ${row.runs === 1 ? 'run' : 'runs'}`}
                     </span>
                   </span>
@@ -129,50 +135,61 @@ export function Boards() {
                 <span class="grow">
                   <span class="title">{k.desc}</span>
                   <span class="sub" style={{ display: 'block' }}>
-                    {k.count} logged, most recently {relDay(dayKey(k.lastEnd), today)}
+                    {k.count} logged, most recently {relDay(dayOf(state.log.get(k.lastId) || { end: k.lastEnd }), today)}
                     {k.steps ? `, in ${k.steps.length} steps` : ''}
                   </span>
                 </span>
-                <span class="kind-times">
-                  <span>
-                    <b class="num">{clock(k.medianMs)}</b>
-                    <i>{k.count >= 3 ? 'usual' : k.count === 1 ? 'only time' : 'middle'}</i>
-                  </span>
-                  {k.count >= 2 && (
+                {/* Times come from the entries fit to compare (see core/rules.js).
+                    A task done in steps is not raced, so it shows no fastest. */}
+                {k.timed > 0 && (
+                  <span class="kind-times">
                     <span>
-                      <b class="num">{clock(k.fastestMs)}</b>
-                      <i>fastest</i>
+                      <b class="num">{clock(k.medianMs)}</b>
+                      <i>{k.timed >= 3 ? 'usual' : k.timed === 1 ? 'only time' : 'average'}</i>
                     </span>
-                  )}
-                </span>
+                    {k.timed >= 2 && !k.steps && (
+                      <span>
+                        <b class="num">{clock(k.fastestMs)}</b>
+                        <i>fastest</i>
+                      </span>
+                    )}
+                  </span>
+                )}
               </button>
             ))}
           </div>
         )}
-        {recent.length > 0 && (
-          <>
-            <button type="button" class="link" onClick={() => setShowRecent(!showRecent)} aria-expanded={showRecent ? 'true' : 'false'}>
-              {showRecent ? 'Hide the recent task log' : 'Show the recent task log'}
-            </button>
-            {showRecent && (
-              <div class="rows" id="task-log">
-                {recent.map((t) => (
-                  <button key={t.id} type="button" class="row" onClick={() => ui.openSheet({ type: 'result', id: t.id })}>
-                    <span class="grow">
-                      <span class="title small">{t.desc}</span>
-                      <span class="sub" style={{ display: 'block' }}>
-                        {relDay(dayKey(t.end), today)}
-                      </span>
-                    </span>
-                    <span class="num">{clock(t.ms)}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </>
-        )}
       </section>
-      {!state.log.size && (
+
+      {log.length > 0 && (
+        <section class="sec" aria-labelledby="log-h">
+          <div class="sec-head">
+            <h2 id="log-h">Log</h2>
+            <span class="aside">Every entry, newest first. Tap one to open or correct it.</span>
+          </div>
+          <div class="rows" id="log">
+            {log.slice(0, shown).map((r) => (
+              <button key={r.id} type="button" class="row" onClick={() => ui.openSheet({ type: 'result', id: r.id })}>
+                <span class="grow">
+                  <span class="title small">{r.kind === 'task' ? r.desc : r.note ? `Focus run, on ‘${r.note}’` : 'Focus run'}</span>
+                  <span class="sub" style={{ display: 'block' }}>
+                    {relDay(dayOf(r), today)}, {timeOfDay(r.end)}
+                    {r.kind === 'task' && r.why === 'partway' ? ' · stopped partway' : ''}
+                  </span>
+                </span>
+                {r.edited ? <Stamp>edited</Stamp> : null}
+                <span class="num">{clock(r.ms)}</span>
+              </button>
+            ))}
+          </div>
+          {log.length > shown && (
+            <button type="button" class="link" id="log-more" onClick={() => setShown(shown + LOG_STEP)}>
+              Show {Math.min(LOG_STEP, log.length - shown)} more of {log.length}
+            </button>
+          )}
+        </section>
+      )}
+      {!log.length && (
         <p class="muted small">
           Nothing here yet.{' '}
           <button type="button" class="link" onClick={() => actions.loadDemo()}>

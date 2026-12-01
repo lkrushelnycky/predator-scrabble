@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   MIN_SAVED_MS, WEEK_TARGET, activeDays, daysAway, activeToday, comeback, gapTest, sinceDay, signals, inDip, dipChange, eased,
-  totals, nextHourMark, nextCountMark, milestonesCrossed, totalLine, bestSince, findFor, checkFeedback, openBoxes,
+  totals, nextHourMark, nextCountMark, milestonesCrossed, totalLine, bestSince, findFor, veryShort, checkFeedback, openBoxes,
   week, weekLine, lastWeekRecap, longStretch, withinReach, todayLine, statusLine, queued,
 } from '../src/core/game.js';
 import { patterns, patternReady, shownPatterns } from '../src/core/insights.js';
@@ -29,6 +29,8 @@ import { emptyState, putRec, removeRec, putHabit, setCheck, stampFlag, setPlan, 
 import { taskTarget, focusTarget, difficulty, recentRecord, targetSource } from '../src/core/targets.js';
 import { similarTo, unlikeKey } from '../src/core/similarity.js';
 import { addDemo } from '../src/core/demo.js';
+import { habitSummary } from '../src/core/stats.js';
+import { checkValue } from '../src/core/model.js';
 import { dayKey, addDays, daysBetween, weekdayOf, weekStart, words } from '../src/core/time.js';
 
 const MIN = 60_000;
@@ -95,7 +97,6 @@ function offerTask(st, desc, now) {
   return taskTarget(desc, list, now, {
     p: difficulty(list),
     eased: eased(st, now),
-    missRun: recentRecord(list).missRun,
     unlike: unlikeSet(st),
     lastGhostId: last && last.target ? last.target.ghostId : null,
   });
@@ -105,15 +106,17 @@ function checkDip(st, now) {
   if (change) stampFlag(st, change === 'on' ? 'dip:on' : 'dip:off', now);
   return change;
 }
-function saveFinished(st, rec, now) {
+function saveFinished(st, given, now) {
+  let rec = given;
   const today = dayKey(now);
   const before = totals(st);
   const away = daysAway(st, now);
   const isEased = eased(st, now);
   const firstToday = !timers(st).some((r) => dayKey(r.end) === today && r.ms >= MIN_SAVED_MS);
   const ready = rec.ms >= MIN_SAVED_MS ? patternReady(st, now, { eased: isEased }) : null;
-  putRec(st, rec, now);
   const similar = rec.kind === 'task' ? similarTo(rec.desc, tasks(st), { excludeId: rec.id, unlike: unlikeSet(st), limit: Infinity }) : [];
+  if (rec.kind === 'task' && !rec.steps && !rec.why && !rec.edited && veryShort(rec, similar)) rec = { ...rec, ask: 'short' };
+  putRec(st, rec, now);
   const find = findFor(st, rec, { before, away, firstToday, similar, eased: isEased });
   if (find || ready) {
     const saved = { ...rec };
@@ -846,7 +849,9 @@ const taskRec = (end, minutes, desc = 'Stats problem set', extra = {}) => ({ id:
 
 test('findFor: nothing notable gives null', () => {
   const st = emptyState();
-  for (let d = 3; d <= 10; d++) addFocus(st, nov(d, 10), 30); // four hours exactly
+  // Eight runs, four hours exactly, the last on Monday the 9th: Wednesday
+  // the 11th is then the second active day of its week, not the third.
+  for (let d = 2; d <= 9; d++) addFocus(st, nov(d, 10), 30);
   assert.equal(finish(st, focusRec(nov(11, 10), 20)), null);
   assert.equal(finish(st, focusRec(nov(11, 11), 5)), null);
   const earlier = addTask(st, nov(4, 12), 25, 'Essay');
@@ -911,14 +916,18 @@ test('findFor: the first timer after three or more empty days says since when, o
 test('findFor: the same kind of find is not repeated within three timers', () => {
   // The first two runs are on Monday and Tuesday, so that nothing else
   // (longest on a Wednesday, most in a day) is true of the later ones.
+  // A chore early on Wednesday is the third active day's first entry, so the
+  // runs after it do not also make the week.
   const st = emptyState();
   assert.equal(finish(st, focusRec(nov(16, 8, 0), 3)), null);
   assert.equal(finish(st, focusRec(nov(17, 8, 0), 4)), null);
+  addTask(st, nov(18, 8, 5), 3, 'Chore z');
   assert.equal(finish(st, focusRec(nov(18, 8, 20), 5)).text, 'Longest of your 3 focus runs so far.');
   assert.equal(finish(st, focusRec(nov(18, 8, 30), 6)), null, 'one timer later');
   const st2 = emptyState();
   finish(st2, focusRec(nov(16, 8, 0), 3));
   finish(st2, focusRec(nov(17, 8, 0), 4));
+  addTask(st2, nov(18, 8, 5), 3, 'Chore z');
   assert.equal(finish(st2, focusRec(nov(18, 8, 20), 5)).type, 'record');
   addTask(st2, nov(18, 9, 0), 3, 'Chore a');
   addTask(st2, nov(18, 9, 10), 3, 'Chore b');
@@ -1103,7 +1112,7 @@ test('findFor: "Second day in a row with a timer" needs a timer yesterday', () =
   const st = emptyState();
   addHabit(st, 'g', 'Gym', EVERY, nov(1, 8));
   stampFlag(st, 'dip:on', nov(12, 8));
-  addFocus(st, nov(10, 10), 10);
+  addFocus(st, nov(6, 10), 10); // the week before, so Saturday is only the second active day of its week
   tick(st, 'g', key(13), nov(13, 18)); // yesterday: one tick, no timer
   const res = doFocus(st, nov(14, 10), 6);
   assert.equal(timers(st).filter((r) => dayKey(r.end) === key(13)).length, 0);
@@ -1165,7 +1174,12 @@ test('checkFeedback: after a long absence only its first two days count, and the
   for (let i = 0; i < 7; i++) tick(st, 'g', addDays('2026-10-26', i), dayAt(addDays('2026-10-26', i), 19));
   tick(st, 'g', TODAY, NOW); // 16 empty days before it: 2nd to 17th Nov
   // Today, then the 3rd and 2nd (empty, counted), then five ticked days: 6 of 8, not 1 of 8.
-  assert.deepEqual(checkFeedback(st, gym, TODAY, NOW), { tier: 1, text: 'Gym checked. First since Sun 1 Nov. 6 of last 8.' });
+  const valueOf = (id, d) => checkValue(st, id, d);
+  const sum = habitSummary(gym, valueOf, TODAY, { inGap: gapTest(st, NOW) });
+  assert.deepEqual([sum.done, sum.of], [6, 8]);
+  // The count was 6 of 8 before the tick as well (a ticked day dropped out of
+  // the eight as today came in), so the toast does not repeat it.
+  assert.deepEqual(checkFeedback(st, gym, TODAY, NOW), { tier: 1, text: 'Gym checked. First since Sun 1 Nov.' });
 });
 
 test('checkFeedback: the last of several due habits today is tier 1', () => {
@@ -1930,7 +1944,7 @@ test('taskResult: nothing similar, then one or two similar tasks listed by name'
   const st = emptyState();
   const first = addTask(st, nov(9, 10), 40, 'Stats problem set 1');
   let res = taskResult(st, first);
-  assert.deepEqual([res.outcome, res.compare, res.rank, res.basis, res.range, res.askWhy], ['first', 'Nothing similar logged before.', '', '', null, false]);
+  assert.deepEqual([res.outcome, res.compare, res.rank, res.basis, res.range], ['first', 'Nothing similar logged before.', '', '', null]);
   const second = addTask(st, nov(10, 10), 50, 'Stats problem set 2');
   res = taskResult(st, second);
   assert.deepEqual([res.outcome, res.compare, res.rank, res.basis], ['few', '1 similar task so far: ‘Stats problem set 1’, 40 min on Mon 9 Nov.', '', '1 similar task since 9 Nov.']);
@@ -1970,7 +1984,7 @@ test('taskResult: a slow task is stated once as the usual range, with no rank an
   const { st } = fourSets();
   const slow = addTask(st, nov(16, 10), 96, 'Stats problem set 5', { target: { ms: 47 * MIN, basis: 'scaled' } });
   const res = taskResult(st, slow);
-  assert.deepEqual([res.outcome, res.compare, res.rank, res.basis, res.askWhy], ['long', 'Logged. Tasks like this usually take you 43 min to 49 min.', '', '4 similar tasks since 9 Nov.', true]);
+  assert.deepEqual([res.outcome, res.compare, res.rank, res.basis], ['long', 'Logged. Tasks like this usually take you 43 to 49 min.', '', '4 similar tasks since 9 Nov.']);
   assert.deepEqual(res.range, { lo: 43 * MIN, hi: 49 * MIN });
   const bit = addTask(st, nov(16, 12), 55, 'Stats problem set 6');
   const res2 = taskResult(st, bit);
@@ -1981,10 +1995,10 @@ test('taskResult: a slow task is stated once as the usual range, with no rank an
 test('taskResult: inside the usual range, with and without a target', () => {
   const a = fourSets();
   let res = taskResult(a.st, addTask(a.st, nov(16, 10), 46, 'Stats problem set 5'));
-  assert.deepEqual([res.outcome, res.compare], ['range', 'Inside your usual range for this kind (43 min to 49 min).']);
+  assert.deepEqual([res.outcome, res.compare], ['range', 'Inside your usual range for this kind (43 to 49 min).']);
   const b = fourSets();
   res = taskResult(b.st, addTask(b.st, nov(16, 12), 48, 'Stats problem set 6', { target: { ms: 42 * MIN, basis: 'scaled' } }));
-  assert.deepEqual([res.outcome, res.compare], ['range', 'Target was 42:00. Inside your usual range for this kind (43 min to 49 min).']);
+  assert.deepEqual([res.outcome, res.compare], ['range', 'Target was 42:00. Inside your usual range for this kind (43 to 49 min).']);
 });
 
 test('taskResult: the rank is given only in the faster half, and only with three or more to compare with', () => {
@@ -2024,14 +2038,23 @@ test('taskResult: for any pool and any time, the rank line never names the last 
   }
 });
 
-test('taskResult: the fastest of six that also beat its target leaves the rank to the find', () => {
+test('taskResult: the fastest of its kind leaves the rank to the find when the card has one, and says it otherwise', () => {
   const st = emptyState();
   const pool = [50, 52, 54, 56, 58].map((m, i) => addTask(st, nov(9 + i, 10), m, 'Stats problem set'));
-  const rec = addTask(st, nov(16, 10), 45, 'Stats problem set', { target: ghost(52 * MIN, pool[1]) });
+  const find = { type: 'record', tier: 3, text: 'Fastest of your 6 tasks of this kind.' };
+  const rec = addTask(st, nov(16, 10), 45, 'Stats problem set', { target: ghost(52 * MIN, pool[1]), find });
   const res = taskResult(st, rec);
   assert.equal(res.outcome, 'beat');
-  assert.equal(res.rank, '');
+  assert.equal(res.rank, '', 'the find already says it');
   assert.equal(res.basis, '5 similar tasks since 9 Nov.');
+  // The same result with no find on the card (it was held back as a repeat).
+  const bare = addTask(st, nov(16, 12), 44, 'Stats problem set', { target: ghost(52 * MIN, pool[1]) });
+  assert.equal(taskResult(st, bare).rank, 'Fastest of your 7 similar tasks.');
+  // With four of the kind the find is the smaller one, and it is still said once.
+  const few = emptyState();
+  [50, 52, 54].forEach((m, i) => addTask(few, nov(9 + i, 10), m, 'Essay outline'));
+  const small = addTask(few, nov(16, 10), 45, 'Essay outline', { find: { type: 'record', tier: 2, text: 'Fastest of your 4 tasks of this kind.' } });
+  assert.equal(taskResult(few, small).rank, '');
 });
 
 test('taskResult: partway, bigger and edited tasks, and tasks finished later, are left out of the comparison', () => {
@@ -2055,7 +2078,7 @@ test('taskResult: a task with steps is not raced', () => {
   const steps = [{ name: 'Read', ms: 10 * MIN }, { name: 'Solve', ms: 15 * MIN }, { name: 'Check', ms: 5 * MIN }];
   const rec = addTask(st, nov(16, 10), 30, 'Stats problem set 5', { steps, target: { ms: 0, basis: 'steps' } });
   const res = taskResult(st, rec);
-  assert.deepEqual([res.outcome, res.compare, res.usual, res.rank], ['steps', 'All 3 steps done.', 'Tasks like this usually take you 43 min to 49 min.', '']);
+  assert.deepEqual([res.outcome, res.compare, res.usual, res.rank], ['steps', 'All 3 steps done.', 'Tasks like this usually take you 43 to 49 min.', '']);
   const skipped = addTask(st, nov(16, 12), 30, 'Stats problem set 6', { steps: [steps[0], { name: 'Solve', ms: null, skip: 1 }, { name: 'Check', ms: null }] });
   assert.equal(taskResult(st, skipped).compare, '1 of 3 steps done, 1 skipped.');
 });
@@ -2530,4 +2553,143 @@ test('bad week: the line under the focus button does not say "the last 14 days" 
   const newest = daysBetween(dayKey(focusRuns(st).at(-1).end), TODAY);
   assert.equal(newest, 76);
   assert.notEqual(targetSource(offer.target, TODAY), 'Set from your last 14 days', `target ${offer.target.ms / MIN} min (${offer.target.basis}); the newest focus run is ${newest} days old`);
+});
+
+// ------------------------------------------------------------------ a very short task is asked about, not celebrated
+
+test('veryShort: under half the quickest of three or more comparable earlier tasks', () => {
+  const st = emptyState();
+  const sim = (list) => list.map((task) => ({ task, score: 1 }));
+  const pool = [50, 52, 54].map((m, i) => addTask(st, nov(9 + i, 10), m));
+  const quick = (m) => addTask(st, nov(16, 10), m);
+  assert.equal(veryShort(quick(24), sim(pool)), true, '24 min against a quickest of 50');
+  assert.equal(veryShort(quick(25), sim(pool)), false, 'exactly half is not under half');
+  assert.equal(veryShort(quick(9), sim(pool.slice(0, 2))), false, 'two earlier tasks are too few to tell');
+  // Entries that are not fit to compare do not set the bar.
+  const odd = [addTask(st, nov(12, 12), 5, 'Stats problem set', { why: 'partway' }), addTask(st, nov(12, 14), 6, 'Stats problem set', { edited: 1 })];
+  assert.equal(veryShort(quick(24), sim([...pool, ...odd])), true);
+});
+
+test('an abandoned task is saved, asked about, and earns no record until the answer', () => {
+  const st = emptyState();
+  for (let i = 0; i < 10; i++) addTask(st, nov(2 + i, 10), 48.5 + i, `Stats problem set ${i + 1}`);
+  const res = doTask(st, nov(16, 10), 9, 'Stats problem set 11');
+  assert.equal(res.rec.ask, 'short');
+  assert.ok(!res.find || res.find.type !== 'record', `no speed record, got "${res.find && res.find.text}"`);
+  const card = taskResult(st, res.rec);
+  assert.deepEqual([card.outcome, card.compare, card.rank], ['ask', 'Well under your quickest of this kind so far (48:30).', '']);
+  // Until it is answered it is left out of everything that compares or sets targets.
+  const next = taskResult(st, addTask(st, nov(16, 14), 50, 'Stats problem set 12'));
+  assert.equal(next.cmp.n, 10, 'the next card does not count it');
+  assert.equal(next.fastest, 48.5 * MIN);
+  const offer = offerTask(st, 'Stats problem set 13', nov(17, 10));
+  assert.ok(offer.pool.every((t) => t.id !== res.rec.id));
+  assert.ok(offer.target.ms > 40 * MIN, 'and the next target is not pulled down by it');
+  assert.equal(recentRecord(tasks(st)).total, 0, 'nor does it count as a win');
+});
+
+test('a short result confirmed as finished gets its record; one marked partway does not', () => {
+  const sim = (st, rec) => similarTo(rec.desc, tasks(st), { excludeId: rec.id, unlike: unlikeSet(st), limit: Infinity });
+  const st = emptyState();
+  for (let i = 0; i < 10; i++) addTask(st, nov(2 + i, 10), 48.5 + i, 'Stats problem set');
+  const held = addTask(st, nov(16, 10), 9, 'Stats problem set', { ask: 'short' });
+  assert.equal(bestSince(st, held, sim(st, held)), null);
+  // "Finished": the mark comes off and the find is worked out then.
+  const { ask, ...rest } = held;
+  putRec(st, rest, nov(16, 11));
+  const done = st.log.get(held.id);
+  assert.deepEqual(bestSince(st, done, sim(st, done)), { type: 'record', tier: 3, text: 'Fastest of your 11 tasks of this kind.' });
+  // "Stopped partway": no record, and the card says so.
+  putRec(st, { ...rest, why: 'partway' }, nov(16, 12));
+  const part = st.log.get(held.id);
+  assert.equal(bestSince(st, part, sim(st, part)), null);
+  assert.equal(taskResult(st, part).compare, 'Stopped partway. Logged, and left out of comparisons.');
+});
+
+test('taskResult: a task with steps that was finished early says how far it got', () => {
+  const { st } = fourSets();
+  const steps = [{ name: 'Read', ms: 10 * MIN }, { name: 'Solve', ms: 5 * MIN }, { name: 'Check', ms: null }, { name: 'Write up', ms: null }];
+  const rec = addTask(st, nov(16, 10), 15, 'Stats problem set 5', { steps, why: 'partway', target: { ms: 0, basis: 'steps' } });
+  const res = taskResult(st, rec);
+  assert.deepEqual([res.outcome, res.compare, res.rank], ['plain', '2 of 4 steps done. Stopped before the rest, so it is left out of comparisons.', '']);
+  const next = taskResult(st, addTask(st, nov(16, 14), 46, 'Stats problem set 6'));
+  assert.equal(next.cmp.n, 4, 'and it is not one of the times the next card compares with');
+});
+
+test('the numbers on a comparison line add up as printed', () => {
+  // A time with a fraction of a second: 10:00.6 against a target of 13:52.4.
+  const { st, pool } = fourSets();
+  const target = ghost(13 * MIN + 52_400, pool[0]);
+  const rec = addTask(st, nov(16, 10), 0, 'Stats problem set 5', { target });
+  putRec(st, { ...rec, ms: 10 * MIN + 600, start: rec.end - 10 * MIN - 600 }, NOW);
+  const res = taskResult(st, st.log.get(rec.id));
+  assert.equal(res.compare, '3:52 under the target (13:52, ‘Stats problem set 1’, Mon 9 Nov).', '13:52 minus 10:00');
+  const f = emptyState();
+  const run = addFocus(f, nov(16, 10), 0, { target: { ms: 27 * MIN + 55_400, basis: 'scaled' } });
+  putRec(f, { ...run, ms: 31 * MIN + 600 }, NOW);
+  assert.equal(focusResult(f, f.log.get(run.id)).compare, 'Target 27:55 passed by 3:05.', '31:00 minus 27:55');
+});
+
+test('taskResult: a usual range with one value reads "about"', () => {
+  const st = emptyState();
+  for (let i = 0; i < 4; i++) addTask(st, nov(9 + i, 10), 23, 'Reply to emails');
+  const res = taskResult(st, addTask(st, nov(16, 10), 60, 'Reply to emails'));
+  assert.equal(res.compare, 'Logged. Tasks like this usually take you about 23 min.');
+});
+
+test('focusResult: "longest on record" is said once, by the find', () => {
+  const st = emptyState();
+  for (let d = 1; d <= 6; d++) addFocus(st, nov(d, 10), 20 + d);
+  const res = doFocus(st, nov(9, 10), 100);
+  assert.equal(res.find.text, 'Your longest focus run on record.');
+  assert.equal(focusResult(st, res.rec, res.rec.end).placing, '');
+  // With no find on the card, the placing says it.
+  const bare = addFocus(st, nov(10, 10), 110);
+  assert.equal(focusResult(st, bare, bare.end).placing, 'Longest of 8 on record.');
+});
+
+// ------------------------------------------------------------------ making the week is said on the card
+
+test('findFor: the timer that makes the week says so, once', () => {
+  const st = emptyState();
+  // Two weeks made earlier, then Monday and Tuesday of this week.
+  for (const d of [2, 3, 4, 9, 10, 11, 16, 17]) addFocus(st, nov(d, 10), 30);
+  assert.equal(statusLine(st, nov(18, 9), { focusTargetMs: 20 * MIN }), 'A 2 min timer today makes the week.');
+  const res = doFocus(st, nov(18, 10), 3);
+  assert.deepEqual(res.find, { type: 'week', tier: 2, text: 'Three active days this week. Weeks made so far: 3.' });
+  // A second timer the same day does not say it again.
+  const again = doFocus(st, nov(18, 11), 3);
+  assert.ok(!again.find || again.find.type !== 'week');
+  // A fourth active day does not either.
+  const thursday = doFocus(st, nov(19, 10), 3);
+  assert.ok(!thursday.find || thursday.find.type !== 'week');
+});
+
+test('findFor: no week line when a habit tick had already made the week today, and none for a timer under two minutes', () => {
+  const st = emptyState();
+  addHabit(st, 'g', 'Gym', EVERY, nov(1, 8));
+  for (const d of [16, 17]) addFocus(st, nov(d, 10), 30);
+  tick(st, 'g', TODAY, nov(18, 9));
+  const res = doFocus(st, nov(18, 10), 3);
+  assert.ok(!res.find || res.find.type !== 'week', 'the tick made the week, not this timer');
+  const st2 = emptyState();
+  for (const d of [16, 17]) addFocus(st2, nov(d, 10), 30);
+  assert.equal(doFocus(st2, nov(18, 10), 1.5).find, null, 'a run under two minutes is not an active day');
+  const first = emptyState();
+  for (const d of [16, 17]) addFocus(first, nov(d, 10), 30);
+  assert.equal(doFocus(first, nov(18, 10), 3).find.text, 'Three active days this week.', 'the first week made has no count to give');
+});
+
+test('checkFeedback: the count is given when the tick raised it, and left out when it did not', () => {
+  const st = emptyState();
+  const gym = addHabit(st, 'g', 'Gym', EVERY, nov(1, 8));
+  for (let d = 1; d <= 17; d++) addFocus(st, nov(d, 10), 10); // the app in use every day
+  for (const d of [10, 12]) tick(st, 'g', key(d), nov(d, 19));
+  // Before today's tick: the 10th to the 17th, two of eight. Today's tick
+  // pushes the 10th out, so the count is still two.
+  tick(st, 'g', TODAY, NOW);
+  assert.doesNotMatch(checkFeedback(st, gym, TODAY, NOW).text, /of last/);
+  // A box further back that is inside the window does raise it.
+  tick(st, 'g', key(15), NOW);
+  assert.match(checkFeedback(st, gym, key(15), NOW).text, /3 of last 8\.$/);
 });

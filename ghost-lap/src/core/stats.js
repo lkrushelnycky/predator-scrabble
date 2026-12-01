@@ -2,7 +2,7 @@
 // leaderboards, habit consistency, and daily and weekly totals.
 // Pure functions over the records described in core/model.js.
 
-import { dayKey, addDays, weekStart, lastDays, weekdayOf, daysBetween } from './time.js';
+import { dayKey, dayOf, addDays, weekStart, lastDays, weekdayOf, daysBetween } from './time.js';
 
 // Times are whole milliseconds, so a list of whole numbers gives a whole
 // number back. Any other list gives the exact value.
@@ -92,9 +92,9 @@ export function compareTask(task, similar) {
 
 export const PERIODS = ['week', 'd30', 'all'];
 
-function inPeriod(endTs, period, refDay, sinceDay) {
+// `d` is the day the entry belongs to (see time.js dayOf).
+function inPeriod(d, period, refDay, sinceDay) {
   if (period === 'all') return true;
-  const d = dayKey(endTs);
   if (period === 'week') return weekStart(d) === weekStart(refDay);
   if (period === 'd30') return daysBetween(d, refDay) < 30;
   if (period === 'since') return Boolean(sinceDay) && d >= sinceDay;
@@ -117,7 +117,7 @@ export function boards(runs, now, opts = {}) {
       p === 'since' && !sinceDay
         ? []
         : runs
-            .filter((r) => inPeriod(r.end, p, refDay, sinceDay))
+            .filter((r) => inPeriod(dayOf(r), p, refDay, sinceDay))
             .sort(longestFirst)
             .slice(0, limit)
             .map((run, i) => ({ run, rank: i + 1 }));
@@ -135,7 +135,7 @@ export function dayBoards(runs, now, opts = {}) {
   const refDay = dayKey(now);
   const byDay = new Map();
   for (const r of runs) {
-    const d = dayKey(r.end);
+    const d = dayOf(r);
     const row = byDay.get(d) || { day: d, ms: 0, runs: 0, end: r.end };
     row.ms += r.ms;
     row.runs++;
@@ -149,7 +149,7 @@ export function dayBoards(runs, now, opts = {}) {
       p === 'since' && !sinceDay
         ? []
         : rows
-            .filter((row) => inPeriod(row.end, p, refDay, sinceDay))
+            .filter((row) => inPeriod(row.day, p, refDay, sinceDay))
             .sort((a, b) => b.ms - a.ms || (a.day < b.day ? -1 : 1))
             .slice(0, limit)
             .map((row, i) => ({ ...row, rank: i + 1 }));
@@ -162,10 +162,10 @@ export function dayBoards(runs, now, opts = {}) {
  * Returns { week, d30, all, since }, each { rank, of }.
  */
 export function placement(run, runs, sinceDay = null) {
-  const refDay = dayKey(run.end);
+  const refDay = dayOf(run);
   const out = {};
   for (const p of [...PERIODS, 'since']) {
-    const pool = runs.filter((r) => r.id !== run.id && r.end <= run.end && inPeriod(r.end, p, refDay, sinceDay));
+    const pool = runs.filter((r) => r.id !== run.id && r.end <= run.end && inPeriod(dayOf(r), p, refDay, sinceDay));
     out[p] = { rank: 1 + pool.filter((r) => r.ms >= run.ms).length, of: pool.length + 1 };
   }
   return out;
@@ -191,7 +191,7 @@ export function bestRun(runs, period, now, sinceDay = null) {
   const refDay = dayKey(now);
   let best = null;
   for (const r of runs) {
-    if (inPeriod(r.end, period, refDay, sinceDay) && (!best || r.ms > best.ms)) best = r;
+    if (inPeriod(dayOf(r), period, refDay, sinceDay) && (!best || r.ms > best.ms)) best = r;
   }
   return best;
 }
@@ -365,14 +365,14 @@ export function dailyTotals(taskList, runs, endDay, n) {
   const days = lastDays(endDay, n);
   const map = new Map(days.map((day) => [day, { day, focusMs: 0, runCount: 0, bestRunMs: 0, taskMs: 0, taskCount: 0 }]));
   for (const r of runs) {
-    const row = map.get(dayKey(r.end));
+    const row = map.get(dayOf(r));
     if (!row) continue;
     row.focusMs += r.ms;
     row.runCount++;
     if (r.ms > row.bestRunMs) row.bestRunMs = r.ms;
   }
   for (const t of taskList) {
-    const row = map.get(dayKey(t.end));
+    const row = map.get(dayOf(t));
     if (!row) continue;
     row.taskMs += t.ms;
     row.taskCount++;
@@ -384,7 +384,7 @@ function sumRange(taskList, runs, fromDay, toDay) {
   const out = { focusMs: 0, runCount: 0, bestRunMs: 0, taskMs: 0, taskCount: 0, activeDays: 0 };
   const active = new Set();
   for (const r of runs) {
-    const d = dayKey(r.end);
+    const d = dayOf(r);
     if (d < fromDay || d > toDay) continue;
     out.focusMs += r.ms;
     out.runCount++;
@@ -392,7 +392,7 @@ function sumRange(taskList, runs, fromDay, toDay) {
     active.add(d);
   }
   for (const t of taskList) {
-    const d = dayKey(t.end);
+    const d = dayOf(t);
     if (d < fromDay || d > toDay) continue;
     out.taskMs += t.ms;
     out.taskCount++;
@@ -424,7 +424,7 @@ export function weekSummary(taskList, runs, today) {
 export function whyBreakdown(runs, sinceDay) {
   const counts = new Map();
   for (const r of runs) {
-    if (!r.why || dayKey(r.end) < sinceDay) continue;
+    if (!r.why || dayOf(r) < sinceDay) continue;
     counts.set(r.why, (counts.get(r.why) || 0) + 1);
   }
   return [...counts].map(([why, count]) => ({ why, count })).sort((a, b) => b.count - a.count);

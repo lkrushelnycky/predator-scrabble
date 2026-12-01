@@ -5,18 +5,18 @@ import {
   newId, putRec, removeRec, putHabit, removeHabit, setCheck, setSettings, setFlag, stampFlag, setActive, setPlan,
   tasks, focusRuns, checkValue, taskElapsed, focusElapsed, timerStart, wipeAll, activeHabits,
 } from '../core/model.js';
-import { dayKey, dayStartTs, weekStart, MIN, HOUR } from '../core/time.js';
+import { dayKey, dayOf, addDays, daysBetween, weekStart, MIN, HOUR, DAY } from '../core/time.js';
 import { taskTarget, focusTarget, shortStartTarget, stepsTarget, difficulty, recentRecord, beatTarget, taskMarks, focusMarks } from '../core/targets.js';
 import * as Steps from '../core/steps.js';
 import { similarTo, unlikeKey } from '../core/similarity.js';
 import {
-  eased, comeback, totals, daysAway, findFor, dipChange, checkFeedback, lastWeekRecap, MIN_SAVED_MS, hasFlag,
+  eased, comeback, totals, daysAway, findFor, veryShort, dipChange, checkFeedback, lastWeekRecap, MIN_SAVED_MS, hasFlag,
 } from '../core/game.js';
 import { patternReady } from '../core/insights.js';
 import { unlikeSet } from '../core/result.js';
 import { addDemo, removeDemo } from '../core/demo.js';
 import { quantile, withDueDays, withPause } from '../core/stats.js';
-import { noteAction, hovering, lastSeenBefore } from './device.js';
+import { noteAction, hovering, lastSeenBefore, leftAt, keepLeftAt } from './device.js';
 import { celebrate, sound, buzz } from './fx.js';
 
 export function createActions(store) {
@@ -51,7 +51,6 @@ export function createActions(store) {
     const offer = taskTarget(desc, list, now, {
       p: difficulty(list),
       eased: eased(S(), now),
-      missRun: recentRecord(list).missRun,
       unlike,
       lastGhostId: lastGhost(list),
     });
@@ -67,23 +66,36 @@ export function createActions(store) {
     return taskMarks(a.target, pool);
   }
 
-  // A timer left running far longer than is plausible. It is shown as a
-  // small row asking when it really ended, and never blocks a new start.
+  // How long a timer may run before the app asks whether it was left on.
+  // A focus run: twice the longest run of the last 30 days, and never under
+  // 45 minutes; with fewer than three runs to go by, three hours. A run whose
+  // end was set by hand does not raise the limit. A task: three times the
+  // slow end of its kind, and never under four hours.
+  function staleLimit(slot, now) {
+    if (slot === 'focus') {
+      const own = focusRuns(S()).filter((r) => !r.edited);
+      const recent = own.filter((r) => now - r.end < 30 * DAY);
+      const from = recent.length >= 3 ? recent : own;
+      if (from.length < 3) return 3 * HOUR;
+      return Math.max(45 * MIN, 2 * from.reduce((m, r) => Math.max(m, r.ms), 0));
+    }
+    const { pool } = offerTask(S().active.task.desc, now);
+    const p90 = pool.length >= 3 ? quantile(pool.map((t) => t.ms), 0.9) : 0;
+    return Math.max(4 * HOUR, 3 * p90);
+  }
+
+  // A timer that has run far longer than is plausible for this person. It
+  // is shown as a small row asking when it really ended, and never blocks a
+  // new start. A long run is not ranked or celebrated until that is answered.
   function isStale(slot, now = Date.now()) {
     const a = S().active[slot];
     if (!a) return false;
+    if (slot === 'task' && a.pausedAt) return false;
     // "Still going" restarts the clock on this check, not on the timer.
     const since = a.confirmed ? now - a.confirmed : Infinity;
-    if (slot === 'focus') {
-      const best = focusRuns(S()).reduce((m, r) => Math.max(m, r.ms), 0);
-      const limit = Math.max(3 * HOUR, 2 * best);
-      return focusElapsed(a, now) > limit && since > limit;
-    }
-    if (a.pausedAt) return false;
-    const { pool } = offerTask(a.desc, now);
-    const p90 = pool.length >= 3 ? quantile(pool.map((t) => t.ms), 0.9) : 0;
-    const limit = Math.max(4 * HOUR, 3 * p90);
-    return taskElapsed(a, now) > limit && since > limit;
+    const limit = staleLimit(slot, now);
+    const ms = slot === 'focus' ? focusElapsed(a, now) : taskElapsed(a, now);
+    return ms > limit && since > limit;
   }
 
   /** "Still going": the timer is real; stop asking for a while. */
@@ -97,12 +109,32 @@ export function createActions(store) {
     if (a && !S().active[slot]) store.commit(setActive(S(), slot, a, now), { urgent: true });
   }
 
-  /** The end time to suggest for a stale timer: when the app was last on screen. */
-  function suggestedEnd(slot) {
+  /**
+   * The end time to suggest for a stale timer: when the app was last on
+   * screen, if the timer was still within its limit then. The first such
+   * time is remembered on this device, so a second visit does not offer the
+   * first visit (when the app was already asking) as the end. 0 when there
+   * is nothing to go by.
+   */
+  function suggestedEnd(slot, now = Date.now()) {
     const a = S().active[slot];
     if (!a) return 0;
+    // After "Still going", only times later than that answer make sense.
+    const base = a.confirmed || a.start;
+    const kept = leftAt(a.id);
+    if (kept > base + MIN) return kept;
     const seen = lastSeenBefore();
-    return seen > a.start + MIN ? seen : 0;
+    if (seen <= base + MIN || seen - base > staleLimit(slot, now)) return 0;
+    keepLeftAt(a.id, seen);
+    return seen;
+  }
+
+  // A new start over an unresolved stale timer: the old one is closed at the
+  // suggested time, or dropped when there is nothing to go by. A guessed
+  // length is not logged. Returns { ids, dropped }.
+  function closeOrDrop(slot, now) {
+    const end = suggestedEnd(slot, now);
+    return end ? { ids: closeStale(slot, end, now), dropped: false } : { ids: setActive(S(), slot, null, now), dropped: true };
   }
 
   // ---------------------------------------------------------------- starting
@@ -112,16 +144,20 @@ export function createActions(store) {
    *   opts.target  the target to store (default: what offerTask gives)
    *   opts.steps   step names; a task with steps is not raced, so its
    *                target is replaced by the "no target" marker
+   * Returns false if nothing was started, 'dropped' if it started and a
+   * timer left running was dropped with nothing logged, else true.
    */
   function startTask(desc, opts = {}, now = Date.now()) {
     const { target = null, steps = null } = opts;
     const text = String(desc || '').trim().slice(0, 200);
     if (!text) return false;
     const ids = [];
+    let dropped = false;
     if (S().active.task) {
-      // Starting over an unresolved stale timer closes it at the suggested time.
       if (!isStale('task', now)) return false;
-      ids.push(...closeStale('task', suggestedEnd('task') || S().active.task.start + MIN, now));
+      const old = closeOrDrop('task', now);
+      ids.push(...old.ids);
+      dropped = old.dropped;
     }
     const names = Array.isArray(steps) ? steps.filter(Boolean) : [];
     const active = { id: newId('t', now), desc: text, start: now, pausedAt: null, pausedMs: 0 };
@@ -138,14 +174,18 @@ export function createActions(store) {
     sound('start');
     buzz('start');
     store.commit(ids, { urgent: true });
-    return true;
+    return dropped ? 'dropped' : true;
   }
 
+  /** Start a focus run. Returns as startTask does. */
   function startFocus(target, now = Date.now()) {
     const ids = [];
+    let dropped = false;
     if (S().active.focus) {
       if (!isStale('focus', now)) return false;
-      ids.push(...closeStale('focus', suggestedEnd('focus') || S().active.focus.start + MIN, now));
+      const old = closeOrDrop('focus', now);
+      ids.push(...old.ids);
+      dropped = old.dropped;
     }
     const t = target || offerFocus(now).target;
     ids.push(...setActive(S(), 'focus', { id: newId('f', now), start: now, target: t }, now));
@@ -153,7 +193,7 @@ export function createActions(store) {
     sound('start');
     buzz('start');
     store.commit(ids, { urgent: true });
-    return true;
+    return dropped ? 'dropped' : true;
   }
 
   const startShortFocus = (now = Date.now()) => startFocus(shortStartTarget(), now);
@@ -227,22 +267,27 @@ export function createActions(store) {
 
   // Save a finished record, work out its find and any pattern, and return
   // what the result card needs.
-  function saveFinished(rec, now) {
+  function saveFinished(given, now) {
+    let rec = given;
     const st = S();
     const today = dayKey(now);
     const before = totals(st);
     const away = daysAway(st, now);
     const isEased = eased(st, now);
     const all = [...tasks(st), ...focusRuns(st)];
-    const firstToday = !all.some((r) => dayKey(r.end) === today && r.ms >= MIN_SAVED_MS);
-    const firstThisWeek = !all.some((r) => r.end >= mondayStart(now) && r.ms >= MIN_SAVED_MS);
+    const firstToday = !all.some((r) => dayOf(r) === today && r.ms >= MIN_SAVED_MS);
+    const firstThisWeek = !all.some((r) => weekStart(dayOf(r)) === weekStart(today) && r.ms >= MIN_SAVED_MS);
     const ready = rec.ms >= MIN_SAVED_MS ? patternReady(st, now, { eased: isEased }) : null;
     const ids = new Set();
     const add = (list) => list.forEach((id) => ids.add(id));
 
-    add(putRec(st, rec, now));
     // Every similar task, not the best 30: a record find has to be true of them all.
     const similar = rec.kind === 'task' ? similarTo(rec.desc, tasks(st), { excludeId: rec.id, unlike: unlikeSet(st), limit: Infinity }) : [];
+    // A task far quicker than any earlier one of its kind may have been
+    // stopped early. It is saved, and held out of records and comparisons
+    // until the person says which (see confirmShort).
+    if (rec.kind === 'task' && !rec.steps && !rec.why && !rec.edited && veryShort(rec, similar)) rec = { ...rec, ask: 'short' };
+    add(putRec(st, rec, now));
     const find = findFor(st, rec, { before, away, firstToday, similar, eased: isEased });
     let saved = rec;
     if (find || ready) {
@@ -263,12 +308,39 @@ export function createActions(store) {
         add(setFlag(st, `recap:${r.monday}`, now));
       }
     }
-    const won = beatTarget(saved);
+    const won = saved.ask ? null : beatTarget(saved);
     const tier = Math.max(find ? find.tier : 0, won ? 1 : 0);
     return { ids: [...ids], rec: saved, tier, recap };
   }
 
-  const mondayStart = (now) => dayStartTs(weekStart(dayKey(now)));
+  /**
+   * Answer "finished, or stopped partway?" on a task that came in very
+   * short. Finished: it joins the comparisons, and any record it sets is
+   * worked out now. Returns the strength of the feedback given (0 when it
+   * was stopped partway).
+   */
+  function confirmShort(id, finished, now = Date.now()) {
+    const r = getRec(id);
+    if (!r || r.ask !== 'short') return 0;
+    const st = S();
+    const { ask, ...rest } = r;
+    if (!finished) {
+      store.commit(putRec(st, { ...rest, why: 'partway' }, now));
+      return 0;
+    }
+    let next = rest;
+    const ids = putRec(st, next, now);
+    const similar = similarTo(next.desc, tasks(st), { excludeId: next.id, unlike: unlikeSet(st), limit: Infinity });
+    const find = findFor(st, next, { before: totals(st), away: 0, firstToday: false, similar, eased: eased(st, now) });
+    if (find && (!next.find || find.tier > next.find.tier)) {
+      next = { ...next, find };
+      ids.push(...putRec(st, next, now));
+    }
+    store.commit(ids, { urgent: true });
+    const tier = Math.max(next.find ? next.find.tier : 0, beatTarget(next) ? 1 : 0);
+    celebrate(tier);
+    return tier;
+  }
 
   /**
    * Finish the running task. Returns { rec, tier, recap } for the result
@@ -287,8 +359,13 @@ export function createActions(store) {
       store.commit(setActive(S(), 'task', null, now), { urgent: true });
       return { tooShort: true, ms, undo: a };
     }
-    const rec = { id: a.id, kind: 'task', desc: a.desc, start, end, ms, pausedMs: a.pausedMs || 0, target: a.target };
-    if (a.steps && a.steps.length) rec.steps = Steps.closeSteps(a, ms, end);
+    const rec = { id: a.id, kind: 'task', desc: a.desc, start, end, day: dayKey(end), ms, pausedMs: a.pausedMs || 0, target: a.target };
+    if (a.steps && a.steps.length) {
+      rec.steps = Steps.closeSteps(a, ms, end);
+      // Finished with steps still to come: stopped partway, by the person's
+      // own tap. It can be unmarked on the card.
+      if (Steps.currentIndex(rec.steps) >= 0) rec.why = 'partway';
+    }
     // A length worked out across two clocks is a best guess: tagged like
     // any other corrected entry, and left out of targets.
     if (endAt || start !== a.start) rec.edited = 1;
@@ -315,7 +392,7 @@ export function createActions(store) {
       return { tooShort: true, ms, undo: a };
     }
     const running = S().active.task;
-    const rec = { id: a.id, kind: 'focus', start, end, ms, note: running ? running.desc : '', why: '', target: a.target };
+    const rec = { id: a.id, kind: 'focus', start, end, day: dayKey(end), ms, note: running ? running.desc : '', why: '', target: a.target };
     if (endAt || start !== a.start) rec.edited = 1;
     const out = saveFinished(rec, now);
     out.ids.push(...setActive(S(), 'focus', null, now));
@@ -331,6 +408,7 @@ export function createActions(store) {
       slot === 'task'
         ? { id: a.id, kind: 'task', desc: a.desc, start: a.start, end: a.start + ms + (a.pausedMs || 0), ms, pausedMs: a.pausedMs || 0, target: a.target }
         : { id: a.id, kind: 'focus', start: a.start, end: a.start + ms, ms, note: '', why: '', target: a.target };
+    rec.day = dayKey(rec.end);
     if (slot === 'task' && a.steps && a.steps.length) rec.steps = Steps.closeSteps(a, ms, rec.end);
     const out = saveFinished(rec, now);
     store.commit(out.ids, { urgent: true });
@@ -345,6 +423,7 @@ export function createActions(store) {
       slot === 'task'
         ? { id: a.id, kind: 'task', desc: a.desc, start: a.start, end, ms: Math.max(0, end - a.start - (a.pausedMs || 0)), pausedMs: a.pausedMs || 0, target: a.target, edited: 1 }
         : { id: a.id, kind: 'focus', start: a.start, end, ms: end - a.start, note: '', why: '', target: a.target, edited: 1 };
+    rec.day = dayKey(end);
     if (slot === 'task' && a.steps && a.steps.length) rec.steps = Steps.closeSteps(a, rec.ms, end);
     return [...putRec(S(), rec, now), ...setActive(S(), slot, null, now)];
   }
@@ -373,7 +452,10 @@ export function createActions(store) {
     if (!r) return;
     const ms = Math.max(1000, Math.min(r.ms, Math.round(newMs)));
     if (ms === r.ms) return;
-    const next = { ...r, ms, end: r.end - (r.ms - ms), edited: 1, find: undefined };
+    const end = r.end - (r.ms - ms);
+    const next = { ...r, ms, end, edited: 1, find: undefined, ask: undefined };
+    // If the new end falls on an earlier day, the entry moves with it.
+    if (r.day) next.day = addDays(r.day, -daysBetween(dayKey(end), dayKey(r.end)));
     // With steps, the time comes off the last step that was timed: that is
     // the one that was left running.
     if (Array.isArray(r.steps) && r.steps.length) {
@@ -483,7 +565,7 @@ export function createActions(store) {
     offerFocus, offerTask, marksFor, isStale, suggestedEnd, keepGoing, restoreActive,
     startTask, startFocus, startShortFocus, pauseTask, resumeTask, renameTask, discard,
     nextStep, skipStep, backStep, addStep, noteStep, setSteps,
-    finishTask, stopFocus, saveShort, resolveStale,
+    finishTask, stopFocus, saveShort, resolveStale, confirmShort,
     getRec, patchRec, shorten, deleteRec, restoreRec, markUnlike, queueNext,
     setHabitDay, cycleHabitDay, saveHabit, deleteHabit,
     setSetting, dismiss, loadDemo, clearDemo, eraseAll,

@@ -1149,3 +1149,36 @@ test('clock change days in London and on Lord Howe Island (a half-hour change)',
   assert.deepEqual(howe.autumn, [['2026-04-04', 30], ['2026-04-05', 20]]);
   assert.deepEqual(howe.spring, [['2026-10-03', 40], ['2026-10-04', 10]]);
 });
+
+// ------------------------------------------------------------------ the day stored on a record
+
+test('a record that carries its day is filed under that day in every time zone', (t) => {
+  // A focus run saved in New York at 23:30 on Monday 23 Nov 2026 (04:30 UTC
+  // on the 24th), with the day the saving device gave it, and two more.
+  const body = `
+    const utc = (d, h, mi = 0) => Date.UTC(2026, 10, d, h, mi);
+    const runs = [
+      { id: 'a', kind: 'focus', ms: 20 * MIN, end: utc(24, 4, 30), day: '2026-11-23' },
+      { id: 'b', kind: 'focus', ms: 30 * MIN, end: utc(24, 15, 0), day: '2026-11-24' },
+      { id: 'c', kind: 'focus', ms: 10 * MIN, end: utc(26, 15, 0), day: '2026-11-26' },
+    ];
+    const now = utc(26, 18, 0);
+    out.days = S.dailyTotals([], runs, '2026-11-26', 4).map((d) => [d.day, d.focusMs / MIN]);
+    out.board = S.dayBoards(runs, now).week.map((d) => [d.day, d.ms / MIN]);
+    out.place = S.placement(runs[0], runs).week;
+    out.dayOf = runs.map((r) => T.dayOf(r));
+    // The same run with no stored day falls back to this device's clock.
+    out.bare = T.dayOf({ end: utc(24, 4, 30) });
+  `;
+  const ny = inZone('America/New_York', body);
+  const london = inZone('Europe/London', body);
+  if (!ny.shifts || !london.shifts) return t.skip('this Node build has no timezone data');
+  for (const z of [ny, london]) {
+    assert.deepEqual(z.dayOf, ['2026-11-23', '2026-11-24', '2026-11-26'], z.zone);
+    assert.deepEqual(z.days, [['2026-11-23', 20], ['2026-11-24', 30], ['2026-11-25', 0], ['2026-11-26', 10]], z.zone);
+    assert.deepEqual(z.board, [['2026-11-24', 30], ['2026-11-23', 20], ['2026-11-26', 10]], z.zone);
+    assert.deepEqual(z.place, { rank: 1, of: 1 }, z.zone);
+  }
+  assert.equal(ny.bare, '2026-11-23');
+  assert.equal(london.bare, '2026-11-24', 'without a stored day the two zones would disagree');
+});

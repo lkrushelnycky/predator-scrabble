@@ -21,6 +21,8 @@
 // costs more trust than a missed one, so the rules lean towards not
 // matching.
 
+import { comparable } from './rules.js';
+
 export const MIN_SIMILAR = 0.4;
 export const STRONG_MATCH = 0.6;
 
@@ -451,8 +453,12 @@ export function similarTo(desc, taskList, opts = {}) {
  * prefix this returns the most-used recent tasks. A prefix matches the
  * start of any word in the description as it was typed, or of its stems, so
  * "lab r" finds "Lab report" and "hw" finds "Homework".
- * Returns [{ desc, count, lastEnd, lastId, medianMs, fastestMs, steps }];
- * `steps` is the list of step names of the most recent one, or null.
+ * Returns [{ desc, count, timed, lastEnd, lastId, medianMs, fastestMs,
+ * steps }]. `count` is every task of the kind; `timed` is how many of them
+ * the usual (medianMs) and fastest times are taken from, which leaves out
+ * entries that were edited, marked as a bigger job, or stopped partway (0
+ * for both times when none is left). `steps` is the list of step names of
+ * the most recent one, or null.
  */
 export function suggestions(prefix, taskList, limit = 6, now = Date.now()) {
   const groups = new Map();
@@ -464,7 +470,8 @@ export function suggestions(prefix, taskList, limit = 6, now = Date.now()) {
     if (!g) groups.set(key, (g = { desc: task.desc, norm: e.norm, toks: e.toks, count: 0, recent: 0, lastEnd: 0, lastId: task.id, times: [] }));
     g.count++;
     g.recent += 0.9 ** Math.max(0, (now - task.end) / 86_400_000);
-    g.times.push(task.ms);
+    // The usual and fastest times leave out what the result card leaves out.
+    if (comparable(task)) g.times.push(task.ms);
     if (task.end >= g.lastEnd) {
       g.lastEnd = task.end;
       g.lastId = task.id;
@@ -497,8 +504,8 @@ export function suggestions(prefix, taskList, limit = 6, now = Date.now()) {
     }
     const sorted = [...g.times].sort((a, b) => a - b);
     const mid = sorted.length >> 1;
-    const medianMs = sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
-    out.push({ desc: g.desc, count: g.count, lastEnd: g.lastEnd, lastId: g.lastId, medianMs, fastestMs: sorted[0], steps: g.steps || null, rank: g.recent });
+    const medianMs = !sorted.length ? 0 : sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+    out.push({ desc: g.desc, count: g.count, timed: sorted.length, lastEnd: g.lastEnd, lastId: g.lastId, medianMs, fastestMs: sorted[0] || 0, steps: g.steps || null, rank: g.recent });
   }
   out.sort((a, b) => b.rank - a.rank || b.lastEnd - a.lastEnd);
   return out.slice(0, limit).map(({ rank, ...rest }) => rest);

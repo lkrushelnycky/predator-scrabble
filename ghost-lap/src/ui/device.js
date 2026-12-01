@@ -3,6 +3,8 @@
 
 const KEY_SEEN = 'ghost-lap:v1:seen';
 const KEY_OPENS = 'ghost-lap:v1:opens';
+const KEY_LEFT = 'ghost-lap:v1:left';
+const KEY_PREFS = 'ghost-lap:v1:prefs';
 
 const read = (key, fallback) => {
   try {
@@ -20,6 +22,16 @@ const write = (key, value) => {
   }
 };
 
+/** A small preference kept on this device, such as whether a section is open. */
+export function pref(name, fallback) {
+  const all = read(KEY_PREFS, {});
+  return all && name in all ? all[name] : fallback;
+}
+
+export function setPref(name, value) {
+  write(KEY_PREFS, { ...read(KEY_PREFS, {}), [name]: value });
+}
+
 let seenBefore = read(KEY_SEEN, 0);
 
 /**
@@ -28,6 +40,25 @@ let seenBefore = read(KEY_SEEN, 0);
  */
 export function lastSeenBefore() {
   return seenBefore;
+}
+
+/**
+ * The end time first suggested for a timer that was left running, by timer
+ * id. It is kept so that a later visit offers the same time again: by then
+ * "when the app was last on screen" is the earlier visit that asked, which
+ * says nothing about when the work stopped.
+ */
+export function leftAt(id) {
+  const at = read(KEY_LEFT, {})[id];
+  return typeof at === 'number' ? at : 0;
+}
+
+export function keepLeftAt(id, at) {
+  const all = read(KEY_LEFT, {});
+  if (all[id] === at) return;
+  const next = Object.fromEntries(Object.entries(all).slice(-5));
+  next[id] = at;
+  write(KEY_LEFT, next);
 }
 
 function stampSeen() {

@@ -9,8 +9,9 @@
 // habit links), a difference of at least 15%, sample sizes always shown,
 // and wording that describes ("on days when") and never explains ("because").
 
-import { dayKey, weekdayOf, weekdayName, words, MIN, DAY } from './time.js';
+import { dayKey, dayOf, weekdayOf, weekdayName, words, MIN, DAY } from './time.js';
 import { tasks, focusRuns, activeHabits, checkValue } from './model.js';
+import { comparable } from './rules.js';
 import { median } from './stats.js';
 import { makeIndex } from './similarity.js';
 
@@ -88,7 +89,7 @@ function findPatterns(state, now) {
   // First run of a day against later ones.
   const byDay = new Map();
   for (const r of runs) {
-    const d = dayKey(r.end);
+    const d = dayOf(r);
     if (!byDay.has(d)) byDay.set(d, []);
     byDay.get(d).push(r);
   }
@@ -143,7 +144,7 @@ function findPatterns(state, now) {
   // Best weekday.
   const byWd = new Map();
   for (const r of runs) {
-    const wd = weekdayOf(dayKey(r.end));
+    const wd = weekdayOf(dayOf(r));
     if (!byWd.has(wd)) byWd.set(wd, []);
     byWd.get(wd).push(r.ms);
   }
@@ -151,7 +152,7 @@ function findPatterns(state, now) {
   if (wds.length >= 3) {
     wds.sort((a, b) => b.med - a.med);
     const best = wds[0];
-    const rest = runs.filter((r) => weekdayOf(dayKey(r.end)) !== best.wd).map((r) => r.ms);
+    const rest = runs.filter((r) => weekdayOf(dayOf(r)) !== best.wd).map((r) => r.ms);
     const restMed = median(rest);
     const d = pct(best.med, restMed);
     if (rest.length >= 5 && d >= 15 && best.med > restMed) {
@@ -210,7 +211,7 @@ function findPatterns(state, now) {
   }
 
   // Tasks: morning against evening, each measured against its own kind.
-  const ts = tasks(state).filter((t) => !t.edited && t.why !== 'bigger' && t.why !== 'partway' && now - t.end < 120 * DAY);
+  const ts = tasks(state).filter((t) => comparable(t) && now - t.end < 120 * DAY);
   if (ts.length >= 12) {
     // Each task is measured against the others worded the same way (the same
     // stems). Grouping by stems is one pass over the log; scoring every
@@ -242,7 +243,7 @@ function findPatterns(state, now) {
         // Only the good side is put into words: a pattern names what works,
         // and "81% over" in a bad week would be a verdict.
         const rel = (m) => (m < 0.98 ? `${Math.round((1 - m) * 100)}% under` : m > 1.02 ? `${Math.round((m - 1) * 100)}% over` : 'right at');
-        const best = quick.med <= 1.02 ? `They run ${rel(quick.med)} your usual time for their kind.` : `That is ${d} points closer to your usual time than tasks started ${slow.b.label}.`;
+        const best = quick.med <= 1.02 ? `They run ${rel(quick.med)} your usual time for their kind.` : `That is ${d} percentage points closer to your usual time than tasks started ${slow.b.label}.`;
         add({
           id: `tasktod:${quick.b.key}:${slow.b.key}`,
           kind: 'Tasks by time of day',

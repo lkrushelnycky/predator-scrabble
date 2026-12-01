@@ -1712,6 +1712,9 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     if (d3.getHours() < ROLLOVER_HOUR) d3.setDate(d3.getDate() - 1);
     return `${d3.getFullYear()}-${pad(d3.getMonth() + 1)}-${pad(d3.getDate())}`;
   }
+  function dayOf(rec) {
+    return typeof rec.day === "string" && rec.day.length === 10 ? rec.day : dayKey(rec.end);
+  }
   function dayDate(key) {
     const [y3, m2, d3] = key.split("-").map(Number);
     return new Date(y3, m2 - 1, d3, 12, 0, 0, 0);
@@ -1735,10 +1738,6 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const out = [];
     for (let i4 = n2 - 1; i4 >= 0; i4--) out.push(addDays(endKey, -i4));
     return out;
-  }
-  function dayStartTs(key) {
-    const [y3, m2, d3] = key.split("-").map(Number);
-    return new Date(y3, m2 - 1, d3, ROLLOVER_HOUR, 0, 0, 0).getTime();
   }
   function clock(ms) {
     const total = Math.max(0, Math.floor(ms / 1e3));
@@ -1834,9 +1833,8 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     };
   }
   var PERIODS = ["week", "d30", "all"];
-  function inPeriod(endTs, period, refDay, sinceDay2) {
+  function inPeriod(d3, period, refDay, sinceDay2) {
     if (period === "all") return true;
-    const d3 = dayKey(endTs);
     if (period === "week") return weekStart(d3) === weekStart(refDay);
     if (period === "d30") return daysBetween(d3, refDay) < 30;
     if (period === "since") return Boolean(sinceDay2) && d3 >= sinceDay2;
@@ -1848,7 +1846,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const refDay = dayKey(now);
     const out = {};
     for (const p3 of [...PERIODS, "since"]) {
-      out[p3] = p3 === "since" && !sinceDay2 ? [] : runs.filter((r3) => inPeriod(r3.end, p3, refDay, sinceDay2)).sort(longestFirst).slice(0, limit).map((run, i4) => ({ run, rank: i4 + 1 }));
+      out[p3] = p3 === "since" && !sinceDay2 ? [] : runs.filter((r3) => inPeriod(dayOf(r3), p3, refDay, sinceDay2)).sort(longestFirst).slice(0, limit).map((run, i4) => ({ run, rank: i4 + 1 }));
     }
     return out;
   }
@@ -1857,7 +1855,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const refDay = dayKey(now);
     const byDay = /* @__PURE__ */ new Map();
     for (const r3 of runs) {
-      const d3 = dayKey(r3.end);
+      const d3 = dayOf(r3);
       const row = byDay.get(d3) || { day: d3, ms: 0, runs: 0, end: r3.end };
       row.ms += r3.ms;
       row.runs++;
@@ -1867,15 +1865,15 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const rows = [...byDay.values()];
     const out = {};
     for (const p3 of [...PERIODS, "since"]) {
-      out[p3] = p3 === "since" && !sinceDay2 ? [] : rows.filter((row) => inPeriod(row.end, p3, refDay, sinceDay2)).sort((a3, b2) => b2.ms - a3.ms || (a3.day < b2.day ? -1 : 1)).slice(0, limit).map((row, i4) => ({ ...row, rank: i4 + 1 }));
+      out[p3] = p3 === "since" && !sinceDay2 ? [] : rows.filter((row) => inPeriod(row.day, p3, refDay, sinceDay2)).sort((a3, b2) => b2.ms - a3.ms || (a3.day < b2.day ? -1 : 1)).slice(0, limit).map((row, i4) => ({ ...row, rank: i4 + 1 }));
     }
     return out;
   }
   function placement(run, runs, sinceDay2 = null) {
-    const refDay = dayKey(run.end);
+    const refDay = dayOf(run);
     const out = {};
     for (const p3 of [...PERIODS, "since"]) {
-      const pool = runs.filter((r3) => r3.id !== run.id && r3.end <= run.end && inPeriod(r3.end, p3, refDay, sinceDay2));
+      const pool = runs.filter((r3) => r3.id !== run.id && r3.end <= run.end && inPeriod(dayOf(r3), p3, refDay, sinceDay2));
       out[p3] = { rank: 1 + pool.filter((r3) => r3.ms >= run.ms).length, of: pool.length + 1 };
     }
     return out;
@@ -1984,14 +1982,14 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const days = lastDays(endDay, n2);
     const map = new Map(days.map((day) => [day, { day, focusMs: 0, runCount: 0, bestRunMs: 0, taskMs: 0, taskCount: 0 }]));
     for (const r3 of runs) {
-      const row = map.get(dayKey(r3.end));
+      const row = map.get(dayOf(r3));
       if (!row) continue;
       row.focusMs += r3.ms;
       row.runCount++;
       if (r3.ms > row.bestRunMs) row.bestRunMs = r3.ms;
     }
     for (const t3 of taskList) {
-      const row = map.get(dayKey(t3.end));
+      const row = map.get(dayOf(t3));
       if (!row) continue;
       row.taskMs += t3.ms;
       row.taskCount++;
@@ -2002,7 +2000,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const out = { focusMs: 0, runCount: 0, bestRunMs: 0, taskMs: 0, taskCount: 0, activeDays: 0 };
     const active = /* @__PURE__ */ new Set();
     for (const r3 of runs) {
-      const d3 = dayKey(r3.end);
+      const d3 = dayOf(r3);
       if (d3 < fromDay || d3 > toDay) continue;
       out.focusMs += r3.ms;
       out.runCount++;
@@ -2010,7 +2008,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
       active.add(d3);
     }
     for (const t3 of taskList) {
-      const d3 = dayKey(t3.end);
+      const d3 = dayOf(t3);
       if (d3 < fromDay || d3 > toDay) continue;
       out.taskMs += t3.ms;
       out.taskCount++;
@@ -2032,11 +2030,15 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   function whyBreakdown(runs, sinceDay2) {
     const counts2 = /* @__PURE__ */ new Map();
     for (const r3 of runs) {
-      if (!r3.why || dayKey(r3.end) < sinceDay2) continue;
+      if (!r3.why || dayOf(r3) < sinceDay2) continue;
       counts2.set(r3.why, (counts2.get(r3.why) || 0) + 1);
     }
     return [...counts2].map(([why, count]) => ({ why, count })).sort((a3, b2) => b2.count - a3.count);
   }
+
+  // src/core/rules.js
+  var heldBack = (rec) => rec.why === "partway" || rec.ask === "short";
+  var comparable = (rec) => !rec.edited && rec.why !== "bigger" && !heldBack(rec);
 
   // src/core/similarity.js
   var MIN_SIMILAR = 0.4;
@@ -2389,7 +2391,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       if (!g2) groups.set(key, g2 = { desc: task.desc, norm: e3.norm, toks: e3.toks, count: 0, recent: 0, lastEnd: 0, lastId: task.id, times: [] });
       g2.count++;
       g2.recent += 0.9 ** Math.max(0, (now - task.end) / 864e5);
-      g2.times.push(task.ms);
+      if (comparable(task)) g2.times.push(task.ms);
       if (task.end >= g2.lastEnd) {
         g2.lastEnd = task.end;
         g2.lastId = task.id;
@@ -2415,8 +2417,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       }
       const sorted = [...g2.times].sort((a3, b2) => a3 - b2);
       const mid = sorted.length >> 1;
-      const medianMs = sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
-      out.push({ desc: g2.desc, count: g2.count, lastEnd: g2.lastEnd, lastId: g2.lastId, medianMs, fastestMs: sorted[0], steps: g2.steps || null, rank: g2.recent });
+      const medianMs = !sorted.length ? 0 : sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+      out.push({ desc: g2.desc, count: g2.count, timed: sorted.length, lastEnd: g2.lastEnd, lastId: g2.lastId, medianMs, fastestMs: sorted[0] || 0, steps: g2.steps || null, rank: g2.recent });
     }
     out.sort((a3, b2) => b2.rank - a3.rank || b2.lastEnd - a3.lastEnd);
     return out.slice(0, limit).map(({ rank, ...rest }) => rest);
@@ -2433,7 +2435,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   var SHORT_START = 5 * MIN;
   var MIN_SAVED_MS = 2 * MIN;
   var COUNTED = /* @__PURE__ */ new Set(["ghost", "scaled", "capped"]);
-  var counts = (rec) => Boolean(rec.target) && COUNTED.has(rec.target.basis) && !rec.edited && rec.why !== "partway";
+  var counts = (rec) => Boolean(rec.target) && COUNTED.has(rec.target.basis) && !rec.edited && !heldBack(rec);
   function beatTarget(rec) {
     const t3 = rec && rec.target;
     if (!t3 || !t3.ms || t3.basis === "first") return null;
@@ -2473,7 +2475,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     for (let i4 = outcomes.length - 1; i4 >= 0 && !outcomes[i4]; i4--) missRun++;
     return { wins: last.filter(Boolean).length, total: last.length, missRun };
   }
-  var usable = (rec) => !rec.edited && rec.why !== "bigger" && rec.why !== "partway";
+  var usable = comparable;
   function lastMissed(recs) {
     for (const rec of recs) {
       if (!counts(rec)) continue;
@@ -2483,7 +2485,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     }
     return 0;
   }
-  var ageDays = (rec, today) => daysBetween(dayKey(rec.end), today);
+  var ageDays = (rec, today) => daysBetween(dayOf(rec), today);
   var band = (ts) => {
     const h3 = new Date(ts).getHours();
     return h3 < 12 ? 0 : h3 < 18 ? 1 : 2;
@@ -2495,7 +2497,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       const age = ageDays(r3, today);
       let s3 = 0;
       if (age >= 5 && age <= 9) s3 += 4;
-      if (weekdayOf(dayKey(r3.end)) === wd) s3 += 2;
+      if (weekdayOf(dayOf(r3)) === wd) s3 += 2;
       if (sameBand && band(r3.start) === band(now)) s3 += 1;
       return s3;
     };
@@ -2507,7 +2509,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       basis: "ghost",
       ghostId: rec.id,
       ghostDesc: rec.desc || "",
-      ghostDay: dayKey(rec.end)
+      ghostDay: dayOf(rec)
     };
   }
   function taskPool(similar, today, recentOnly) {
@@ -2525,13 +2527,17 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   }
   function taskTarget(desc, taskList, now, opts = {}) {
     const today = dayKey(now);
-    const held = (opts.missRun || 0) >= 2;
+    const every = similarTo(desc, taskList, { unlike: opts.unlike, limit: Infinity });
+    const similar = every.slice(0, 30);
+    const count = every.filter((x3) => comparable(x3.task)).length;
+    const oldestFirst = similar.map((x3) => x3.task).sort((a3, b2) => a3.end - b2.end);
+    const missRun = opts.missRun ?? recentRecord(oldestFirst).missRun;
+    const held = missRun >= 2;
     const eased2 = Boolean(opts.eased) || held;
-    const similar = similarTo(desc, taskList, { unlike: opts.unlike });
     const pool = taskPool(similar, today, eased2);
     const n2 = pool.length;
     if (!n2) {
-      return { target: { ms: 0, basis: "first" }, similar, pool, usualMs: 0, harder: null };
+      return { target: { ms: 0, basis: "first" }, similar, pool, usualMs: 0, harder: null, count };
     }
     const times = pool.map((t3) => t3.ms);
     const usualMs = median(times);
@@ -2539,7 +2545,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const eligible = pool.filter((t3) => t3.ms > fastest || times.filter((ms) => ms === fastest).length > 1);
     let target;
     if (n2 === 1) {
-      target = { ms: Math.round(1.15 * pool[0].ms / 1e3) * 1e3, basis: "scaled", over: true, ghostDesc: pool[0].desc || "", ghostDay: dayKey(pool[0].end) };
+      target = { ms: Math.round(1.15 * pool[0].ms / 1e3) * 1e3, basis: "scaled", over: true, ghostDesc: pool[0].desc || "", ghostDay: dayOf(pool[0]) };
     } else if (n2 === 2) {
       target = ghostTarget(pool[0].ms >= pool[1].ms ? pool[0] : pool[1]);
     } else {
@@ -2562,13 +2568,18 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       }
     }
     if (eased2) target.eased = true;
-    const recent = similar.map((x3) => x3.task).sort((a3, b2) => b2.end - a3.end);
+    const recent = [...oldestFirst].reverse();
     if (held) {
-      const last = recent.filter(usable).slice(0, (opts.missRun || 0) >= 3 ? 3 : 2).map((t3) => t3.ms);
+      const lastRecs = recent.filter(usable).slice(0, missRun >= 3 ? 3 : 2);
+      const last = lastRecs.map((t3) => t3.ms);
       if (last.length >= 2) {
-        const slow = Math.min(Math.max(...last), 2 * (last.length === 3 ? median(last) : Math.min(...last)));
+        const slowest = lastRecs.reduce((a3, b2) => b2.ms > a3.ms ? b2 : a3);
+        const slow = Math.min(slowest.ms, 2 * (last.length === 3 ? median(last) : Math.min(...last)));
         const cap = Math.round((last.length === 3 ? 1.2 : 1.15) * slow);
-        if (cap > target.ms) target = { ms: cap, basis: "capped", eased: true };
+        if (cap > target.ms) {
+          target = { ms: cap, basis: "capped", eased: true };
+          if (slow === slowest.ms) Object.assign(target, { over: true, ghostDesc: slowest.desc || "", ghostDay: dayOf(slowest) });
+        }
       }
     }
     const missed = lastMissed(recent);
@@ -2579,7 +2590,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       if (eased2) target.eased = true;
     }
     const harder = n2 >= 3 && usualMs < target.ms * 0.97 ? { ms: usualMs, basis: "scaled", harder: true } : null;
-    return { target, similar, pool, usualMs, harder };
+    return { target, similar, pool, usualMs, harder, count };
   }
   function stepsTarget() {
     return { ms: 0, basis: "steps" };
@@ -2617,7 +2628,12 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const floor = Math.max(MIN_SAVED_MS, Math.min(FOCUS_FLOOR, Math.round(0.8 * median(all.slice(-5).map((r3) => r3.ms)))));
     const clamp = (ms, cap = FOCUS_CAP) => Math.min(cap, Math.max(floor, Math.round(ms)));
     const missed = lastMissed([...runs].reverse());
-    const result = (target, harder = null) => ({ target, pool, usualMs, harder });
+    const whole = (t3) => t3.ms % MIN ? { ...t3, ms: Math.max(MIN_SAVED_MS, Math.floor(t3.ms / MIN) * MIN) } : t3;
+    const result = (given, alt = null) => {
+      const target = whole(given);
+      const harder = alt ? whole(alt) : null;
+      return { target, pool, usualMs, harder: harder && harder.ms > target.ms ? harder : null };
+    };
     const fixed = (ms) => result({ ms: missed ? Math.min(ms, missed) : ms, basis: "start", eased: true });
     if (opts.back && opts.back.done === 0) {
       const away = opts.back.away;
@@ -2665,7 +2681,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   function focusMarks(runs, now, target, opts = {}) {
     const today = dayKey(now);
     const ranked = runs;
-    const week2 = ranked.filter((r3) => weekStart(dayKey(r3.end)) === weekStart(today)).sort((a3, b2) => b2.ms - a3.ms);
+    const week2 = ranked.filter((r3) => weekStart(dayOf(r3)) === weekStart(today)).sort((a3, b2) => b2.ms - a3.ms);
     const month = ranked.filter((r3) => ageDays(r3, today) < 30).sort((a3, b2) => b2.ms - a3.ms);
     const all = [...ranked].sort((a3, b2) => b2.ms - a3.ms);
     const ord2 = ["1st", "2nd", "3rd"];
@@ -2735,6 +2751,10 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         return target.ghostDesc ? `From ‘${target.ghostDesc}’, ${when}` : `From your run ${when === "today" ? "earlier today" : when}`;
       }
       case "capped":
+        if (target.over && target.ghostDay) {
+          const when = relDay(target.ghostDay, today);
+          return target.ghostDesc ? `A little over ‘${target.ghostDesc}’, ${when}` : `A little over your time ${when}`;
+        }
         return "Set from your last few times";
       case "start":
         return "A short one to get going";
@@ -2759,12 +2779,13 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   function activeDays(state) {
     return cached(state, "activeDays", () => {
       const set = /* @__PURE__ */ new Set();
-      for (const t3 of tasks(state)) if (t3.ms >= MIN_SAVED_MS) set.add(dayKey(t3.end));
-      for (const r3 of focusRuns(state)) if (r3.ms >= MIN_SAVED_MS) set.add(dayKey(r3.end));
-      for (const c3 of checks(state)) if (c3.v === 1) set.add(dayKey(c3.at || c3.u));
+      for (const t3 of tasks(state)) if (t3.ms >= MIN_SAVED_MS) set.add(dayOf(t3));
+      for (const r3 of focusRuns(state)) if (r3.ms >= MIN_SAVED_MS) set.add(dayOf(r3));
+      for (const c3 of checks(state)) if (c3.v === 1) set.add(checkDay(c3));
       return [...set].sort();
     });
   }
+  var checkDay = (c3) => typeof c3.on === "string" && c3.on.length === 10 ? c3.on : dayKey(c3.at || c3.u);
   function usualGap(days, lastIdx) {
     const from = addDays(days[lastIdx], -28);
     const gaps = [];
@@ -2786,7 +2807,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   }
   function anyToday(state, now) {
     const today = dayKey(now);
-    return activeToday(state, now) || tasks(state).some((t3) => dayKey(t3.end) === today) || focusRuns(state).some((r3) => dayKey(r3.end) === today);
+    return activeToday(state, now) || tasks(state).some((t3) => dayOf(t3) === today) || focusRuns(state).some((r3) => dayOf(r3) === today);
   }
   function comeback(state, now) {
     return cached(state, `comeback:${dayKey(now)}`, () => {
@@ -2800,7 +2821,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         if (!isAway(gap, days, i4 - 1)) continue;
         const since = days[i4];
         const activeSince = days.length - i4;
-        const done = focusRuns(state).filter((r3) => dayKey(r3.end) >= since).length;
+        const done = focusRuns(state).filter((r3) => dayOf(r3) >= since).length;
         if (daysBetween(since, today) > 10 || activeSince > 3 || done >= 4) return null;
         return { away: gap, done, since };
       }
@@ -2845,8 +2866,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       const aR = countIn(days, rFrom, rTo);
       const aB = countIn(days, bFrom, bTo);
       const all = [...tasks(state), ...focusRuns(state)];
-      const msIn = (from, to) => all.reduce((sum, r3) => dayKey(r3.end) >= from && dayKey(r3.end) <= to ? sum + r3.ms : sum, 0);
-      const runsIn = (from, to) => focusRuns(state).filter((r3) => !r3.edited && dayKey(r3.end) >= from && dayKey(r3.end) <= to).map((r3) => r3.ms);
+      const msIn = (from, to) => all.reduce((sum, r3) => dayOf(r3) >= from && dayOf(r3) <= to ? sum + r3.ms : sum, 0);
+      const runsIn = (from, to) => focusRuns(state).filter((r3) => !r3.edited && dayOf(r3) >= from && dayOf(r3) <= to).map((r3) => r3.ms);
       const out = { activeDays: false, minutes: false, habits: false, targets: false, focusLength: false };
       if (aB >= 8) {
         out.activeDays = aR <= 0.5 * (aB / 4) && aB / 4 - aR >= 2;
@@ -2962,7 +2983,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     return shortDate(day).replace(/^\w+ /, "");
   }
   function bestSince(state, rec, similar = []) {
-    const today = dayKey(rec.end);
+    const today = dayOf(rec);
     if (rec.edited) return null;
     if (rec.kind === "focus") {
       const earlier2 = focusRuns(state).filter((r3) => r3.id !== rec.id && r3.end <= rec.end).sort((a3, b2) => b2.end - a3.end);
@@ -2972,14 +2993,14 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         if (earlier2.length >= 2) return { type: "record", tier: 2, text: `Longest of your ${earlier2.length + 1} focus runs so far.` };
         return null;
       }
-      const n2 = daysBetween(dayKey(earlier2[at2].end), today);
+      const n2 = daysBetween(dayOf(earlier2[at2]), today);
       if (n2 >= 3 && at2 >= 3) {
-        return { type: "since", tier: n2 >= 30 ? 3 : n2 >= 7 ? 2 : 1, text: `Longest focus run since ${sinceWhen(dayKey(earlier2[at2].end), today)}.` };
+        return { type: "since", tier: n2 >= 30 ? 3 : n2 >= 7 ? 2 : 1, text: `Longest focus run since ${sinceWhen(dayOf(earlier2[at2]), today)}.` };
       }
       return null;
     }
-    if (rec.why === "partway") return null;
-    const earlier = similar.map((x3) => x3.task).filter((t3) => t3.id !== rec.id && !t3.edited && t3.why !== "partway" && t3.end <= rec.end).sort((a3, b2) => b2.end - a3.end);
+    if (heldBack(rec)) return null;
+    const earlier = similar.map((x3) => x3.task).filter((t3) => t3.id !== rec.id && !t3.edited && !heldBack(t3) && t3.end <= rec.end).sort((a3, b2) => b2.end - a3.end);
     const at = earlier.findIndex((t3) => t3.ms <= rec.ms);
     if (at === -1) {
       if (earlier.length >= 5) return { type: "record", tier: 3, text: `Fastest of your ${earlier.length + 1} tasks of this kind.` };
@@ -2989,19 +3010,29 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     if (at >= 3) return { type: "since", tier: 2, text: `Fastest of your last ${at + 1} similar tasks.` };
     return null;
   }
+  function veryShort(rec, similar = []) {
+    const earlier = similar.map((x3) => x3.task).filter((t3) => t3.id !== rec.id && t3.end <= rec.end && comparable(t3));
+    return earlier.length >= 3 && rec.ms < 0.5 * Math.min(...earlier.map((t3) => t3.ms));
+  }
   function findFor(state, rec, ctx2) {
     if (rec.ms < MIN_SAVED_MS) return null;
     const c3 = [];
     const add = (type, tier, text) => c3.push({ type, tier, text });
-    const today = dayKey(rec.end);
+    const today = dayOf(rec);
     const after = totals(state);
+    const timers = [...tasks(state), ...focusRuns(state)];
+    const wk = week(state, rec.end);
+    const elseToday = timers.some((r3) => r3.id !== rec.id && r3.ms >= MIN_SAVED_MS && dayOf(r3) === today) || checks(state).some((x3) => x3.v === 1 && checkDay(x3) === today);
+    if (wk.made && wk.active === WEEK_TARGET && !elseToday && wk.cells.some((x3) => x3.day === today && x3.active)) {
+      add("week", 2, wk.weeksMade > 1 ? `Three active days this week. Weeks made so far: ${wk.weeksMade}.` : "Three active days this week.");
+    }
     for (const m2 of milestonesCrossed(ctx2.before, after)) {
       if (m2.kind === "hours") add("hours", m2.big ? 3 : 2, `${m2.at / HOUR} ${m2.at === HOUR ? "hour" : "hours"} of focus in total.`);
       if (m2.kind === "tasks") add("tasks", m2.big ? 3 : m2.at >= 25 ? 2 : 1, m2.at === 1 ? "First task finished." : `${ordinal(m2.at)} task finished.`);
     }
     const prior = activeDays(state).filter((d3) => d3 < today);
     const lastDay = prior[prior.length - 1];
-    const timerOn = (day) => [...tasks(state), ...focusRuns(state)].some((r3) => r3.id !== rec.id && r3.ms >= MIN_SAVED_MS && dayKey(r3.end) === day);
+    const timerOn = (day) => timers.some((r3) => r3.id !== rec.id && r3.ms >= MIN_SAVED_MS && dayOf(r3) === day);
     if (ctx2.away >= 3 && ctx2.firstToday) {
       add("back", 2, lastDay ? `First timer since ${sinceWhen(lastDay, today)}.` : "First timer back.");
     } else if (ctx2.eased && ctx2.firstToday && timerOn(addDays(today, -1)) && !timerOn(addDays(today, -2))) {
@@ -3013,10 +3044,10 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     if (rec.kind === "focus" && !rec.edited) {
       const runs = focusRuns(state);
       const wd = weekdayOf(today);
-      const sameWd = runs.filter((r3) => r3.id !== rec.id && r3.end <= rec.end && weekdayOf(dayKey(r3.end)) === wd);
+      const sameWd = runs.filter((r3) => r3.id !== rec.id && r3.end <= rec.end && weekdayOf(dayOf(r3)) === wd);
       if (!ctx2.eased && sameWd.length >= 3 && sameWd.every((r3) => r3.ms < rec.ms)) add("weekday", 2, `Your longest run on a ${weekdayName(wd)}.`);
       const sums = /* @__PURE__ */ new Map();
-      for (const r3 of runs) if (r3.end <= rec.end) sums.set(dayKey(r3.end), (sums.get(dayKey(r3.end)) || 0) + r3.ms);
+      for (const r3 of runs) if (r3.end <= rec.end) sums.set(dayOf(r3), (sums.get(dayOf(r3)) || 0) + r3.ms);
       const mine = sums.get(today) || 0;
       const days = [...sums.keys()].filter((d3) => d3 < today).sort().reverse();
       const beaten = days.findIndex((d3) => sums.get(d3) >= mine);
@@ -3038,13 +3069,13 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       } else if (n2 === 0) add("baseline", 1, `First of its kind. ${clock(rec.ms)} is now the time to beat.`);
       if ([10, 25, 50, 100].includes(n2 + 1)) add("nth", 1, `${ordinal(n2 + 1)} task of this kind.`);
     }
-    const others = [...tasks(state), ...focusRuns(state)].filter((r3) => r3.id !== rec.id && r3.end <= rec.end);
+    const others = timers.filter((r3) => r3.id !== rec.id && r3.end <= rec.end);
     const recentTypes = others.sort((a3, b2) => b2.end - a3.end).slice(0, 3).map((r3) => r3.find && r3.find.type);
     const fresh = c3.filter((f4) => f4.tier >= 3 || !recentTypes.includes(f4.type));
     if (!fresh.length) return null;
     let pick = fresh[0];
     for (const f4 of fresh) if (f4.tier > pick.tier) pick = f4;
-    if (pick.tier >= 3 && others.some((r3) => dayKey(r3.end) === today && r3.find && r3.find.tier >= 3)) pick = { ...pick, tier: 2 };
+    if (pick.tier >= 3 && others.some((r3) => dayOf(r3) === today && r3.find && r3.find.tier >= 3)) pick = { ...pick, tier: 2 };
     return pick;
   }
   function checkFeedback(state, habit, day, now) {
@@ -3053,7 +3084,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const valueOf = (id, d3) => checkValue(state, id, d3);
     const sum = habitSummary(habit, valueOf, today, { inGap });
     if (!sum.done) return { tier: 0, text: `${habit.name} checked.` };
-    const count = sum.of >= 2 ? ` ${sum.done} of last ${sum.of}.` : "";
+    const was = habitSummary(habit, (id, d3) => id === habit.id && d3 === day ? 0 : valueOf(id, d3), today, { inGap });
+    const count = sum.of >= 2 && sum.done > was.done ? ` ${sum.done} of last ${sum.of}.` : "";
     if (day <= today && isDue(habit, day) && backAfterMiss(habit, valueOf, day, today, inGap)) {
       let last = null;
       for (let i4 = 1; i4 <= 120 && !last; i4++) {
@@ -3124,21 +3156,21 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const to = addDays(monday, -1);
     const active = countIn(activeDays(state), from, to);
     if (active < 2) return null;
-    const inRange = (ts) => dayKey(ts) >= from && dayKey(ts) <= to;
-    const runs = focusRuns(state).filter((r3) => inRange(r3.end));
+    const inRange = (r3) => dayOf(r3) >= from && dayOf(r3) <= to;
+    const runs = focusRuns(state).filter(inRange);
     return {
       monday,
       activeDays: active,
       focusMs: runs.reduce((s3, r3) => s3 + r3.ms, 0),
       bestRunMs: runs.reduce((m2, r3) => Math.max(m2, r3.ms), 0),
-      tasks: tasks(state).filter((t3) => inRange(t3.end)).length,
+      tasks: tasks(state).filter(inRange).length,
       checks: checks(state).filter((c3) => c3.v === 1 && c3.day >= from && c3.day <= to).length
     };
   }
   function focusByDay(state) {
     return cached(state, "focusByDay", () => {
       const m2 = /* @__PURE__ */ new Map();
-      for (const r3 of focusRuns(state)) m2.set(dayKey(r3.end), (m2.get(dayKey(r3.end)) || 0) + r3.ms);
+      for (const r3 of focusRuns(state)) m2.set(dayOf(r3), (m2.get(dayOf(r3)) || 0) + r3.ms);
       return m2;
     });
   }
@@ -3180,7 +3212,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       const need = upMin(yesterday - mine + 1e3);
       cands.push({ minutes: need / MIN, order: 2, text: `${words(need)} more focus today passes yesterday’s ${words(downMin(yesterday))}.` });
     }
-    const runs = focusRuns(state).filter((r3) => weekStart(dayKey(r3.end)) === weekStart(today)).sort((a3, b2) => b2.ms - a3.ms);
+    const runs = focusRuns(state).filter((r3) => weekStart(dayOf(r3)) === weekStart(today)).sort((a3, b2) => b2.ms - a3.ms);
     if (runs.length >= 3) {
       const need = upMin(runs[2].ms + 1e3);
       cands.push({ minutes: need / MIN, order: 3, text: `A ${words(need)} focus run takes 3rd this week.` });
@@ -3193,8 +3225,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   function todayLine(state, now) {
     const today = dayKey(now);
     const focusMs = focusByDay(state).get(today) || 0;
-    const nRuns = focusRuns(state).filter((r3) => dayKey(r3.end) === today).length;
-    const nTasks = tasks(state).filter((x3) => dayKey(x3.end) === today).length;
+    const nRuns = focusRuns(state).filter((r3) => dayOf(r3) === today).length;
+    const nTasks = tasks(state).filter((x3) => dayOf(x3) === today).length;
     const due = activeHabits(state).filter((h3) => isDue(h3, today) || checkValue(state, h3.id, today) === 1);
     const done = due.filter((h3) => checkValue(state, h3.id, today) === 1).length;
     const parts2 = [];
@@ -3502,7 +3534,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     }
     const byDay = /* @__PURE__ */ new Map();
     for (const r3 of runs) {
-      const d3 = dayKey(r3.end);
+      const d3 = dayOf(r3);
       if (!byDay.has(d3)) byDay.set(d3, []);
       byDay.get(d3).push(r3);
     }
@@ -3550,7 +3582,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     }
     const byWd = /* @__PURE__ */ new Map();
     for (const r3 of runs) {
-      const wd = weekdayOf(dayKey(r3.end));
+      const wd = weekdayOf(dayOf(r3));
       if (!byWd.has(wd)) byWd.set(wd, []);
       byWd.get(wd).push(r3.ms);
     }
@@ -3558,7 +3590,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     if (wds.length >= 3) {
       wds.sort((a3, b2) => b2.med - a3.med);
       const best = wds[0];
-      const rest = runs.filter((r3) => weekdayOf(dayKey(r3.end)) !== best.wd).map((r3) => r3.ms);
+      const rest = runs.filter((r3) => weekdayOf(dayOf(r3)) !== best.wd).map((r3) => r3.ms);
       const restMed = median(rest);
       const d3 = pct(best.med, restMed);
       if (rest.length >= 5 && d3 >= 15 && best.med > restMed) {
@@ -3608,7 +3640,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         });
       }
     }
-    const ts = tasks(state).filter((t3) => !t3.edited && t3.why !== "bigger" && t3.why !== "partway" && now - t3.end < 120 * DAY);
+    const ts = tasks(state).filter((t3) => comparable(t3) && now - t3.end < 120 * DAY);
     if (ts.length >= 12) {
       const groups2 = /* @__PURE__ */ new Map();
       const entries = makeIndex(ts).entries;
@@ -3635,7 +3667,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         const d3 = Math.round((slow.med - quick.med) * 100);
         if (d3 >= 15) {
           const rel = (m2) => m2 < 0.98 ? `${Math.round((1 - m2) * 100)}% under` : m2 > 1.02 ? `${Math.round((m2 - 1) * 100)}% over` : "right at";
-          const best = quick.med <= 1.02 ? `They run ${rel(quick.med)} your usual time for their kind.` : `That is ${d3} points closer to your usual time than tasks started ${slow.b.label}.`;
+          const best = quick.med <= 1.02 ? `They run ${rel(quick.med)} your usual time for their kind.` : `That is ${d3} percentage points closer to your usual time than tasks started ${slow.b.label}.`;
           add({
             id: `tasktod:${quick.b.key}:${slow.b.key}`,
             kind: "Tasks by time of day",
@@ -4150,7 +4182,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     ] });
   }
   function stepsAsText(rec) {
-    const lines = [`${rec.desc} — ${shortDate(dayKey(rec.end))}, ${timeOfDay(rec.start)} to ${timeOfDay(rec.end)}, ${clock(rec.ms)} in total`];
+    const lines = [`${rec.desc} — ${shortDate(dayOf(rec))}, ${timeOfDay(rec.start)} to ${timeOfDay(rec.end)}, ${clock(rec.ms)} in total`];
     rec.steps.forEach((s3, i4) => {
       const time = s3.ms !== null ? `${clock(s3.ms)}${s3.at ? `, done ${timeOfDay(s3.at)}` : ""}` : s3.skip ? "skipped" : "not reached";
       lines.push(`${i4 + 1}. ${s3.name} — ${time}`);
@@ -4218,7 +4250,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const staleFocus = a3.focus && actions2.isStale("focus", now);
     const taskRunning = a3.task && !staleTask;
     const focusRunning = a3.focus && !staleFocus;
-    const empty = !state.log.size && !state.habits.size;
+    const entries = tasks(state).length + focusRuns(state).length;
+    const empty = !entries && !habits(state).length;
     return /* @__PURE__ */ u3("div", { class: "cols", children: [
       /* @__PURE__ */ u3("div", { class: "col", children: [
         /* @__PURE__ */ u3(Status, { now }),
@@ -4231,17 +4264,17 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       ] }),
       /* @__PURE__ */ u3("div", { class: "col", children: [
         /* @__PURE__ */ u3(TodayHabits, { now }),
-        /* @__PURE__ */ u3(Backfill, { now }),
+        !empty && /* @__PURE__ */ u3(HabitStarters, {}),
         /* @__PURE__ */ u3(WeekFooter, { now }),
         empty && /* @__PURE__ */ u3(FirstRun, {}),
-        /* @__PURE__ */ u3(HomeTip, {})
+        entries >= 3 && /* @__PURE__ */ u3(HomeTip, {})
       ] })
     ] });
   }
   function Status({ now }) {
     const { state, actions: actions2 } = useApp();
     const isEased = eased(state, now);
-    const offer = state.active.focus ? null : actions2.offerFocus(now);
+    const offer = state.active.focus && !actions2.isStale("focus", now) ? null : actions2.offerFocus(now);
     const ready = patternReady(state, now, { eased: isEased });
     const liveToday = liveActive(state, now);
     const text = statusLine(state, now, {
@@ -4253,6 +4286,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     return /* @__PURE__ */ u3("p", { class: "status", id: "status-line", children: text });
   }
   var liveActive = (state, now) => taskElapsed(state.active.task, now) >= MIN_SAVED_MS || focusElapsed(state.active.focus, now) >= MIN_SAVED_MS;
+  var DROPPED = "The timer that was left running had no end time to go by, so it was not logged.";
   function TaskStart({ now }) {
     const { state, actions: actions2, ui } = useApp();
     const [desc, setDesc] = h2("");
@@ -4278,9 +4312,13 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       setOwnSteps([]);
       setEditing(false);
     };
+    const started = (res) => {
+      if (res) reset();
+      if (res === "dropped") ui.toast(DROPPED);
+    };
     const startKnown = (d3, steps) => {
       const names = steps || (actions2.offerTask(d3, now).steps || {}).names || null;
-      if (actions2.startTask(d3, { steps: names })) reset();
+      started(actions2.startTask(d3, { steps: names }));
     };
     const useHarder = harder && offer && offer.harder;
     const target = offer ? useHarder ? offer.harder : offer.target : null;
@@ -4294,7 +4332,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           class: "start-form",
           onSubmit: (e3) => {
             e3.preventDefault();
-            if (text && actions2.startTask(text, { target, steps: stepNames })) reset();
+            if (text) started(actions2.startTask(text, { target, steps: stepNames }));
           },
           children: [
             /* @__PURE__ */ u3("label", { class: "eyebrow", id: "task-h", for: "task-desc", children: "Task" }),
@@ -4329,7 +4367,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
             " ",
             stepNames.length === 1 ? "step" : "steps"
           ] }),
-          stepsMode === "auto" && suggested ? ` from ‘${suggested.from.desc}’, ${relDay(dayKey(suggested.from.end), today)}` : "",
+          stepsMode === "auto" && suggested ? ` from ‘${suggested.from.desc}’, ${relDay(dayOf(suggested.from), today)}` : "",
           ": ",
           stepNames.slice(0, 3).join(", "),
           stepNames.length > 3 ? ", …" : "",
@@ -4348,10 +4386,10 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           ] }),
           " · ",
           targetSource(target, today),
-          offer.pool.length > 1 ? ` · ${offer.pool.length} similar` : ""
+          offer.count > 1 ? ` · ${offer.count} similar` : ""
         ] }),
         /* @__PURE__ */ u3("span", { class: "links", children: [
-          offer.harder && /* @__PURE__ */ u3("button", { type: "button", class: "link", onClick: () => setHarder(!harder), children: harder ? "Back to the first target" : `Harder: ${clock(offer.harder.ms)}` }),
+          offer.harder && /* @__PURE__ */ u3("button", { type: "button", class: "link", onClick: () => setHarder(!harder), children: harder ? "Back to the first target" : `Your usual time instead: ${clock(offer.harder.ms)}` }),
           offer.target.ghostDesc && /* @__PURE__ */ u3(
             "button",
             {
@@ -4389,13 +4427,13 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         chips.filter((c3) => c3.desc !== queuedDesc || text).map((c3) => /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => startKnown(c3.desc, c3.steps), children: [
           /* @__PURE__ */ u3(Icon, { name: "play", size: 12 }),
           /* @__PURE__ */ u3("span", { children: c3.desc }),
-          /* @__PURE__ */ u3("span", { class: "t", children: c3.steps ? `${c3.steps.length} steps` : words(c3.medianMs) })
+          /* @__PURE__ */ u3("span", { class: "t", children: c3.steps ? `${c3.steps.length} steps` : c3.medianMs ? words(c3.medianMs) : "" })
         ] }, c3.desc))
       ] })
     ] });
   }
   function FocusStart({ now }) {
-    const { state, actions: actions2 } = useApp();
+    const { state, actions: actions2, ui } = useApp();
     const [harder, setHarder] = h2(false);
     const offer = T2(() => actions2.offerFocus(now), [state.rev, Math.floor(now / MIN)]);
     const useHarder = harder && offer.harder;
@@ -4407,25 +4445,47 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         "Focus run",
         on ? ` · on ‘${on.length > 36 ? `${on.slice(0, 34)}…` : on}’` : ""
       ] }),
-      /* @__PURE__ */ u3("button", { type: "button", class: "btn primary go block", id: "focus-start", onClick: () => actions2.startFocus(target), children: [
-        /* @__PURE__ */ u3(Icon, { name: "play", size: 18 }),
-        /* @__PURE__ */ u3("span", { children: [
-          "Start focus ",
-          /* @__PURE__ */ u3("span", { class: "go-sub", children: [
-            "·",
-            " target ",
-            words(target.ms)
-          ] })
-        ] })
-      ] }),
+      /* @__PURE__ */ u3(
+        "button",
+        {
+          type: "button",
+          class: "btn primary go block",
+          id: "focus-start",
+          onClick: () => {
+            if (actions2.startFocus(target) === "dropped") ui.toast(DROPPED);
+          },
+          children: [
+            /* @__PURE__ */ u3(Icon, { name: "play", size: 18 }),
+            /* @__PURE__ */ u3("span", { children: [
+              "Start focus ",
+              /* @__PURE__ */ u3("span", { class: "go-sub", children: [
+                "·",
+                " target ",
+                words(target.ms)
+              ] })
+            ] })
+          ]
+        }
+      ),
       /* @__PURE__ */ u3("div", { class: "source", children: [
         /* @__PURE__ */ u3("span", { children: [
           targetSource(target, today),
           ". Stop it when something pulls you away."
         ] }),
         /* @__PURE__ */ u3("span", { class: "links", children: [
-          offer.harder && /* @__PURE__ */ u3("button", { type: "button", class: "link", onClick: () => setHarder(!harder), children: harder ? "Back to the first target" : `Harder: ${words(offer.harder.ms)}` }),
-          offer.target.ms > 8 * MIN && /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "focus-short", onClick: () => actions2.startShortFocus(), children: "Just 5 min" })
+          offer.harder && /* @__PURE__ */ u3("button", { type: "button", class: "link", onClick: () => setHarder(!harder), children: harder ? "Back to the first target" : `Your usual time instead: ${words(offer.harder.ms)}` }),
+          offer.target.ms > 8 * MIN && /* @__PURE__ */ u3(
+            "button",
+            {
+              type: "button",
+              class: "link",
+              id: "focus-short",
+              onClick: () => {
+                if (actions2.startShortFocus() === "dropped") ui.toast(DROPPED);
+              },
+              children: "Just 5 min"
+            }
+          )
         ] })
       ] })
     ] });
@@ -4613,6 +4673,10 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const today = dayKey(Date.now());
     const when = (ts) => dayKey(ts) === today ? timeOfDay(ts) : `${shortDate(dayKey(ts))}, ${timeOfDay(ts)}`;
     const what = slot === "task" ? `‘${a3.desc}’` : "A focus run";
+    const endNow = () => {
+      const out = slot === "task" ? actions2.finishTask() : actions2.stopFocus();
+      if (out && !out.tooShort) ui.openSheet({ type: "result", fresh: true, ...out });
+    };
     const pad2 = (n2) => String(n2).padStart(2, "0");
     const local = (ts) => {
       const d3 = new Date(ts);
@@ -4626,10 +4690,11 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         ". When did it end?"
       ] }),
       /* @__PURE__ */ u3("div", { class: "chips", children: [
-        suggested > 0 && /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => actions2.resolveStale(slot, suggested), children: /* @__PURE__ */ u3("span", { children: [
+        suggested > 0 && /* @__PURE__ */ u3("button", { type: "button", class: "chip", id: `stale-${slot}-seen`, onClick: () => actions2.resolveStale(slot, suggested), children: /* @__PURE__ */ u3("span", { children: [
           when(suggested),
-          ", when this was last open"
+          ", when this was last on screen"
         ] }) }),
+        /* @__PURE__ */ u3("button", { type: "button", class: "chip", id: `stale-${slot}-now`, onClick: endNow, children: /* @__PURE__ */ u3("span", { children: "Just now" }) }),
         /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => setPicking(!picking), children: /* @__PURE__ */ u3("span", { children: "Pick a time" }) }),
         /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => actions2.keepGoing(slot), children: /* @__PURE__ */ u3("span", { children: "Still going" }) }),
         /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => actions2.discard(slot), children: /* @__PURE__ */ u3("span", { children: "Discard" }) })
@@ -4693,37 +4758,6 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       ] })
     ] });
   }
-  function Backfill({ now }) {
-    const { state, actions: actions2, ui } = useApp();
-    const today = dayKey(now);
-    const key = `hide-backfill:${today}`;
-    const open2 = T2(() => openBoxes(state, now), [state.rev, today]);
-    if (!open2.length || !activeToday(state, now) || hasFlag(state, key)) return null;
-    const show = open2.slice(-6);
-    return /* @__PURE__ */ u3("section", { class: "sec", "aria-label": "Earlier days", children: [
-      /* @__PURE__ */ u3("p", { class: "muted small", children: "Some earlier days have open boxes. Tap any that happened and leave the rest." }),
-      /* @__PURE__ */ u3("div", { class: "chips", children: [
-        show.map(({ habit, day }) => /* @__PURE__ */ u3(
-          "button",
-          {
-            type: "button",
-            class: "chip",
-            onClick: () => {
-              const fb = actions2.setHabitDay(habit, day, 1);
-              if (fb) ui.toast(fb.text);
-            },
-            children: /* @__PURE__ */ u3("span", { children: [
-              habit.name,
-              ", ",
-              relDay(day, today)
-            ] })
-          },
-          habit.id + day
-        )),
-        /* @__PURE__ */ u3("button", { type: "button", class: "chip ghosty", onClick: () => actions2.dismiss(key), children: /* @__PURE__ */ u3("span", { children: "Hide" }) })
-      ] })
-    ] });
-  }
   function WeekFooter({ now }) {
     const { state } = useApp();
     const wk = week(state, now, { liveToday: liveActive(state, now) });
@@ -4744,6 +4778,35 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       total && /* @__PURE__ */ u3("p", { class: "small muted", id: "total-line", children: total })
     ] });
   }
+  var HABIT_PRESETS = [
+    { name: "Class", days: [false, true, false, true, false, true, false] },
+    { name: "Gym", days: [false, true, true, true, true, true, false] }
+  ];
+  function StarterChips({ taken = [], other = true }) {
+    const { ui } = useApp();
+    const used = new Set(taken.map((n2) => n2.trim().toLowerCase()));
+    return /* @__PURE__ */ u3(b, { children: [
+      HABIT_PRESETS.filter((p3) => !used.has(p3.name.toLowerCase())).map((p3) => /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => ui.openSheet({ type: "habit", preset: p3 }), children: [
+        /* @__PURE__ */ u3(Icon, { name: "plus", size: 14 }),
+        /* @__PURE__ */ u3("span", { children: p3.name })
+      ] }, p3.name)),
+      other && /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => ui.openSheet({ type: "habit" }), children: [
+        /* @__PURE__ */ u3(Icon, { name: "plus", size: 14 }),
+        /* @__PURE__ */ u3("span", { children: "Something else" })
+      ] })
+    ] });
+  }
+  function HabitStarters() {
+    const { state, actions: actions2 } = useApp();
+    const all = habits(state);
+    const names = all.map((h3) => h3.name);
+    const left = HABIT_PRESETS.filter((p3) => !names.some((n2) => n2.trim().toLowerCase() === p3.name.toLowerCase()));
+    if (!all.length || all.length >= 3 || !left.length || hasFlag(state, "tip:starters")) return null;
+    return /* @__PURE__ */ u3("section", { class: "sec", "aria-label": "More habits", children: /* @__PURE__ */ u3("div", { class: "chips", id: "habit-starters", children: [
+      /* @__PURE__ */ u3(StarterChips, { taken: names }),
+      /* @__PURE__ */ u3("button", { type: "button", class: "chip ghosty", onClick: () => actions2.dismiss("tip:starters"), children: /* @__PURE__ */ u3("span", { children: "Hide" }) })
+    ] }) });
+  }
   function FirstRun() {
     const { actions: actions2, ui } = useApp();
     return /* @__PURE__ */ u3("section", { class: "sec", children: /* @__PURE__ */ u3("div", { class: "empty", children: [
@@ -4751,20 +4814,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         /* @__PURE__ */ u3("strong", { children: "Habits to tick off." }),
         " Add the things you want a box for each day they happen, such as a class or the gym."
       ] }),
-      /* @__PURE__ */ u3("div", { class: "chips", style: { marginTop: "10px" }, children: [
-        /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => ui.openSheet({ type: "habit", preset: { name: "Class", days: [false, true, false, true, false, true, false] } }), children: [
-          /* @__PURE__ */ u3(Icon, { name: "plus", size: 14 }),
-          /* @__PURE__ */ u3("span", { children: "Class" })
-        ] }),
-        /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => ui.openSheet({ type: "habit", preset: { name: "Gym", days: [false, true, true, true, true, true, false] } }), children: [
-          /* @__PURE__ */ u3(Icon, { name: "plus", size: 14 }),
-          /* @__PURE__ */ u3("span", { children: "Gym" })
-        ] }),
-        /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => ui.openSheet({ type: "habit" }), children: [
-          /* @__PURE__ */ u3(Icon, { name: "plus", size: 14 }),
-          /* @__PURE__ */ u3("span", { children: "Something else" })
-        ] })
-      ] }),
+      /* @__PURE__ */ u3("div", { class: "chips", style: { marginTop: "10px" }, children: /* @__PURE__ */ u3(StarterChips, {}) }),
       /* @__PURE__ */ u3("p", { class: "small muted", style: { marginTop: "12px" }, children: [
         "Want to see the boards and charts filled in first?",
         " ",
@@ -4785,7 +4835,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   }
   function HomeTip() {
     const { state, actions: actions2 } = useApp();
-    if (hasFlag(state, "tip:home") || state.log.size < 3) return null;
+    if (hasFlag(state, "tip:home")) return null;
     return /* @__PURE__ */ u3("section", { class: "sec", children: /* @__PURE__ */ u3("div", { class: "empty", children: [
       /* @__PURE__ */ u3("p", { class: "small", children: "This app cannot send reminders. Put it where your work starts: add it to your phone’s home screen, and make it the page your laptop browser opens on." }),
       /* @__PURE__ */ u3("button", { type: "button", class: "link", onClick: () => actions2.dismiss("tip:home"), style: { marginTop: "6px" }, children: "Got it" })
@@ -4794,18 +4844,19 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
 
   // src/ui/boards.jsx
   var EMPTY = {
-    week: "No focus runs yet this week. The next one is first.",
-    d30: "No focus runs in the last 30 days. The next one is first.",
-    all: "No focus runs yet. Start one from Run: it stops when you get pulled away, and lands here.",
-    since: "No focus runs since you came back. The next one is first."
+    week: "This week’s board is open. The next focus run takes the top spot.",
+    d30: "The 30-day board is open. The next focus run takes the top spot.",
+    all: "Start a focus run from Run: it stops when you get pulled away, and lands here.",
+    since: "This board is open. The next focus run takes the top spot."
   };
+  var LOG_STEP = 30;
   function Boards() {
     const { state, ui, actions: actions2 } = useApp();
     const now = useNow(6e4);
     const today = dayKey(now);
     const runs = focusRuns(state);
     const since = sinceDay(state, now);
-    const [period, setPeriod] = h2(since ? "since" : "week");
+    const [period, setPeriod] = h2("week");
     const [mode, setMode] = h2("runs");
     const [full, setFull] = h2(false);
     const active = period === "since" && !since ? "week" : period;
@@ -4822,8 +4873,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     ];
     const taskList = tasks(state);
     const kinds = T2(() => suggestions("", taskList, 40, now).sort((a3, b2) => b2.count - a3.count || b2.lastEnd - a3.lastEnd), [state.rev]);
-    const recent = T2(() => [...taskList].reverse().slice(0, 12), [state.rev]);
-    const [showRecent, setShowRecent] = h2(false);
+    const log = T2(() => [...taskList, ...runs].sort((a3, b2) => b2.end - a3.end), [state.rev]);
+    const [shown, setShown] = h2(8);
     return /* @__PURE__ */ u3(b, { children: [
       /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "board-h", children: [
         /* @__PURE__ */ u3("div", { class: "sec-head", children: [
@@ -4857,7 +4908,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
                 mode === "runs" && row.run.edited ? /* @__PURE__ */ u3(Stamp, { children: "edited" }) : null
               ] }),
               /* @__PURE__ */ u3("span", { class: "bar", "aria-hidden": "true", children: /* @__PURE__ */ u3("i", { style: { width: `${Math.max(2, ms / top * 100)}%` } }) }),
-              /* @__PURE__ */ u3("span", { class: "sub", children: mode === "runs" ? `${relDay(dayKey(row.run.end), today)}${row.run.note ? ` · on ‘${row.run.note}’` : ""}` : `${relDay(row.day, today)} · ${row.runs} ${row.runs === 1 ? "run" : "runs"}` })
+              /* @__PURE__ */ u3("span", { class: "sub", children: mode === "runs" ? `${relDay(dayOf(row.run), today)}${row.run.note ? ` · on ‘${row.run.note}’` : ""}` : `${relDay(row.day, today)} · ${row.runs} ${row.runs === 1 ? "run" : "runs"}` })
             ] })
           ] });
           return mode === "runs" ? /* @__PURE__ */ u3("li", { children: /* @__PURE__ */ u3("button", { type: "button", class: `board-row ${isNew ? "new" : ""}`, onClick: () => ui.openSheet({ type: "result", id: row.run.id }), children: inner }) }, row.run.id) : /* @__PURE__ */ u3("li", { children: /* @__PURE__ */ u3("div", { class: "board-row", children: inner }) }, row.day);
@@ -4875,33 +4926,48 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
             /* @__PURE__ */ u3("span", { class: "sub", style: { display: "block" }, children: [
               k3.count,
               " logged, most recently ",
-              relDay(dayKey(k3.lastEnd), today),
+              relDay(dayOf(state.log.get(k3.lastId) || { end: k3.lastEnd }), today),
               k3.steps ? `, in ${k3.steps.length} steps` : ""
             ] })
           ] }),
-          /* @__PURE__ */ u3("span", { class: "kind-times", children: [
+          k3.timed > 0 && /* @__PURE__ */ u3("span", { class: "kind-times", children: [
             /* @__PURE__ */ u3("span", { children: [
               /* @__PURE__ */ u3("b", { class: "num", children: clock(k3.medianMs) }),
-              /* @__PURE__ */ u3("i", { children: k3.count >= 3 ? "usual" : k3.count === 1 ? "only time" : "middle" })
+              /* @__PURE__ */ u3("i", { children: k3.timed >= 3 ? "usual" : k3.timed === 1 ? "only time" : "average" })
             ] }),
-            k3.count >= 2 && /* @__PURE__ */ u3("span", { children: [
+            k3.timed >= 2 && !k3.steps && /* @__PURE__ */ u3("span", { children: [
               /* @__PURE__ */ u3("b", { class: "num", children: clock(k3.fastestMs) }),
               /* @__PURE__ */ u3("i", { children: "fastest" })
             ] })
           ] })
-        ] }, k3.lastId)) }),
-        recent.length > 0 && /* @__PURE__ */ u3(b, { children: [
-          /* @__PURE__ */ u3("button", { type: "button", class: "link", onClick: () => setShowRecent(!showRecent), "aria-expanded": showRecent ? "true" : "false", children: showRecent ? "Hide the recent task log" : "Show the recent task log" }),
-          showRecent && /* @__PURE__ */ u3("div", { class: "rows", id: "task-log", children: recent.map((t3) => /* @__PURE__ */ u3("button", { type: "button", class: "row", onClick: () => ui.openSheet({ type: "result", id: t3.id }), children: [
-            /* @__PURE__ */ u3("span", { class: "grow", children: [
-              /* @__PURE__ */ u3("span", { class: "title small", children: t3.desc }),
-              /* @__PURE__ */ u3("span", { class: "sub", style: { display: "block" }, children: relDay(dayKey(t3.end), today) })
-            ] }),
-            /* @__PURE__ */ u3("span", { class: "num", children: clock(t3.ms) })
-          ] }, t3.id)) })
+        ] }, k3.lastId)) })
+      ] }),
+      log.length > 0 && /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "log-h", children: [
+        /* @__PURE__ */ u3("div", { class: "sec-head", children: [
+          /* @__PURE__ */ u3("h2", { id: "log-h", children: "Log" }),
+          /* @__PURE__ */ u3("span", { class: "aside", children: "Every entry, newest first. Tap one to open or correct it." })
+        ] }),
+        /* @__PURE__ */ u3("div", { class: "rows", id: "log", children: log.slice(0, shown).map((r3) => /* @__PURE__ */ u3("button", { type: "button", class: "row", onClick: () => ui.openSheet({ type: "result", id: r3.id }), children: [
+          /* @__PURE__ */ u3("span", { class: "grow", children: [
+            /* @__PURE__ */ u3("span", { class: "title small", children: r3.kind === "task" ? r3.desc : r3.note ? `Focus run, on ‘${r3.note}’` : "Focus run" }),
+            /* @__PURE__ */ u3("span", { class: "sub", style: { display: "block" }, children: [
+              relDay(dayOf(r3), today),
+              ", ",
+              timeOfDay(r3.end),
+              r3.kind === "task" && r3.why === "partway" ? " · stopped partway" : ""
+            ] })
+          ] }),
+          r3.edited ? /* @__PURE__ */ u3(Stamp, { children: "edited" }) : null,
+          /* @__PURE__ */ u3("span", { class: "num", children: clock(r3.ms) })
+        ] }, r3.id)) }),
+        log.length > shown && /* @__PURE__ */ u3("button", { type: "button", class: "link", id: "log-more", onClick: () => setShown(shown + LOG_STEP), children: [
+          "Show ",
+          Math.min(LOG_STEP, log.length - shown),
+          " more of ",
+          log.length
         ] })
       ] }),
-      !state.log.size && /* @__PURE__ */ u3("p", { class: "muted small", children: [
+      !log.length && /* @__PURE__ */ u3("p", { class: "muted small", children: [
         "Nothing here yet.",
         " ",
         /* @__PURE__ */ u3("button", { type: "button", class: "link", onClick: () => actions2.loadDemo(), children: "Load example data" }),
@@ -4909,6 +4975,89 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         "to see how the boards look once they fill in."
       ] })
     ] });
+  }
+
+  // src/ui/device.js
+  var KEY_SEEN = "ghost-lap:v1:seen";
+  var KEY_OPENS = "ghost-lap:v1:opens";
+  var KEY_LEFT = "ghost-lap:v1:left";
+  var KEY_PREFS = "ghost-lap:v1:prefs";
+  var read = (key, fallback) => {
+    try {
+      const raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  var write = (key, value) => {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+    }
+  };
+  function pref(name, fallback) {
+    const all = read(KEY_PREFS, {});
+    return all && name in all ? all[name] : fallback;
+  }
+  function setPref(name, value) {
+    write(KEY_PREFS, { ...read(KEY_PREFS, {}), [name]: value });
+  }
+  var seenBefore = read(KEY_SEEN, 0);
+  function lastSeenBefore() {
+    return seenBefore;
+  }
+  function leftAt(id) {
+    const at = read(KEY_LEFT, {})[id];
+    return typeof at === "number" ? at : 0;
+  }
+  function keepLeftAt(id, at) {
+    const all = read(KEY_LEFT, {});
+    if (all[id] === at) return;
+    const next = Object.fromEntries(Object.entries(all).slice(-5));
+    next[id] = at;
+    write(KEY_LEFT, next);
+  }
+  function stampSeen() {
+    if (document.visibilityState === "visible") write(KEY_SEEN, Date.now());
+  }
+  function noteOpen() {
+    const now = Date.now();
+    const opens = read(KEY_OPENS, []).filter((o3) => now - o3.at < 72 * 36e5);
+    const last = opens[opens.length - 1];
+    if (last && now - last.at < 10 * 6e4) return;
+    opens.push({ at: now, acted: false });
+    write(KEY_OPENS, opens.slice(-12));
+  }
+  function noteAction() {
+    const opens = read(KEY_OPENS, []);
+    if (opens.length && !opens[opens.length - 1].acted) {
+      opens[opens.length - 1].acted = true;
+      write(KEY_OPENS, opens);
+    }
+  }
+  function hovering(now = Date.now()) {
+    const opens = read(KEY_OPENS, []).filter((o3) => now - o3.at < 72 * 36e5);
+    return opens.filter((o3) => !o3.acted && now - o3.at >= 10 * 6e4).length >= 3;
+  }
+  function startDeviceTracking() {
+    seenBefore = read(KEY_SEEN, 0);
+    noteOpen();
+    stampSeen();
+    let hiddenAt = 0;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+        write(KEY_SEEN, hiddenAt);
+      } else {
+        if (hiddenAt && Date.now() - hiddenAt > 5 * 6e4) {
+          seenBefore = hiddenAt;
+          noteOpen();
+        }
+        stampSeen();
+      }
+    });
+    setInterval(stampSeen, 3e4);
   }
 
   // src/ui/habits.jsx
@@ -4964,7 +5113,11 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const { state, ui } = useApp();
     const now = useNow(6e4);
     const today = dayKey(now);
-    const [earlier, setEarlier] = h2(false);
+    const [earlierPref, setEarlierPref] = h2(() => pref("habits-earlier", null));
+    const setEarlier = (v3) => {
+      setEarlierPref(v3);
+      setPref("habits-earlier", v3);
+    };
     const inGap = gapTest(state, now);
     const valueOf = (id, d3) => checkValue(state, id, d3);
     const all = habits(state);
@@ -4972,6 +5125,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const paused = all.filter((h3) => h3.archived);
     const monday = weekStart(today);
     const cols = Array.from({ length: 7 }, (_3, i4) => addDays(monday, i4));
+    const earlier = earlierPref === null ? live2.some((h3) => dayKey(h3.created) < monday) : earlierPref;
     return /* @__PURE__ */ u3(b, { children: [
       /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "habits-h", children: [
         /* @__PURE__ */ u3("div", { class: "sec-head", children: [
@@ -4983,16 +5137,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         ] }),
         live2.length === 0 ? /* @__PURE__ */ u3("div", { class: "empty", children: [
           /* @__PURE__ */ u3("p", { children: "No habits yet. Add one for each thing you want to tick off on the days it happens: a class you attend, the gym. Each gets a row here and a box on Run on the days it is due." }),
-          /* @__PURE__ */ u3("div", { class: "chips", style: { marginTop: "10px" }, children: [
-            /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => ui.openSheet({ type: "habit", preset: { name: "Class", days: [false, true, false, true, false, true, false] } }), children: [
-              /* @__PURE__ */ u3(Icon, { name: "plus", size: 14 }),
-              /* @__PURE__ */ u3("span", { children: "Class" })
-            ] }),
-            /* @__PURE__ */ u3("button", { type: "button", class: "chip", onClick: () => ui.openSheet({ type: "habit", preset: { name: "Gym", days: [false, true, true, true, true, true, false] } }), children: [
-              /* @__PURE__ */ u3(Icon, { name: "plus", size: 14 }),
-              /* @__PURE__ */ u3("span", { children: "Gym" })
-            ] })
-          ] })
+          /* @__PURE__ */ u3("div", { class: "chips", style: { marginTop: "10px" }, children: /* @__PURE__ */ u3(StarterChips, { taken: all.map((h3) => h3.name), other: false }) })
         ] }) : /* @__PURE__ */ u3("div", { class: "grid", role: "table", "aria-label": "Habits this week", children: [
           /* @__PURE__ */ u3("div", { class: "grid-row head", role: "row", children: [
             /* @__PURE__ */ u3("span", { role: "columnheader", class: "sr", children: "Habit" }),
@@ -5008,7 +5153,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
                   /* @__PURE__ */ u3("span", { children: h3.name }),
                   /* @__PURE__ */ u3(Icon, { name: "edit", size: 14 })
                 ] }),
-                /* @__PURE__ */ u3("span", { class: "habit-count num", children: sum.of >= 2 ? `${sum.done} of last ${sum.of}` : "" })
+                /* @__PURE__ */ u3("span", { class: "habit-count num", children: sum.of >= 2 && sum.done > 0 ? `${sum.done} of last ${sum.of}` : "" })
               ] }),
               /* @__PURE__ */ u3("div", { class: "grid-row", role: "row", children: week2.cells.map((c3) => /* @__PURE__ */ u3(Cell, { habit: h3, cell: c3, today }, c3.day)) }),
               wt && /* @__PURE__ */ u3("p", { class: "small muted habit-week", children: wt })
@@ -5033,6 +5178,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
             "not due"
           ] })
         ] }),
+        live2.length > 0 && /* @__PURE__ */ u3(Backfill, { now }),
         live2.length > 0 && /* @__PURE__ */ u3("p", { class: "faint small", children: "Tap a box to tick it. Tap again if it did not apply that day (class cancelled, away, ill): it is then left out of the count. A third tap clears it. After days with nothing entered here at all, only the first two count; the rest are left out." })
       ] }),
       live2.length > 0 && /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "earlier-h", children: [
@@ -5046,10 +5192,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           return /* @__PURE__ */ u3("div", { class: "history", children: [
             /* @__PURE__ */ u3("div", { class: "habit-head", children: [
               /* @__PURE__ */ u3("span", { class: "habit-name static", children: h3.name }),
-              /* @__PURE__ */ u3("span", { class: "habit-count num", children: [
-                sum.of ? `${sum.done} of ${sum.of} due days` : "",
-                sum.bestRun >= 3 ? ` · best run ${sum.bestRun}` : ""
-              ] })
+              /* @__PURE__ */ u3("span", { class: "habit-count num", children: [sum.done > 0 ? `${sum.done} of ${sum.of} due days` : "", sum.bestRun >= 3 ? `best: ${sum.bestRun} in a row` : ""].filter(Boolean).join(" · ") })
             ] }),
             /* @__PURE__ */ u3("div", { class: "heat", role: "table", "aria-label": `${h3.name}, last 8 weeks`, children: weeks.map((w3) => {
               const gapWeek = w3.cells.every((c3) => c3.state === "gap" || c3.state === "off" || c3.state === "paused");
@@ -5067,6 +5210,38 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           /* @__PURE__ */ u3("span", { class: "grow title", children: h3.name }),
           /* @__PURE__ */ u3("span", { class: "sub", children: "Resume or delete" })
         ] }, h3.id)) })
+      ] })
+    ] });
+  }
+  function Backfill({ now }) {
+    const { state, actions: actions2, ui } = useApp();
+    const today = dayKey(now);
+    const key = `hide-backfill:${today}`;
+    const open2 = T2(() => openBoxes(state, now), [state.rev, today]);
+    const monday = weekStart(today);
+    const show = open2.filter((o3) => o3.day < monday).slice(-6);
+    if (!show.length || !activeToday(state, now) || hasFlag(state, key)) return null;
+    return /* @__PURE__ */ u3("div", { id: "backfill", children: [
+      /* @__PURE__ */ u3("p", { class: "muted small", children: "Some days last week have open boxes. Tap any that happened and leave the rest." }),
+      /* @__PURE__ */ u3("div", { class: "chips", children: [
+        show.map(({ habit, day }) => /* @__PURE__ */ u3(
+          "button",
+          {
+            type: "button",
+            class: "chip",
+            onClick: () => {
+              const fb = actions2.setHabitDay(habit, day, 1);
+              if (fb) ui.toast(fb.text);
+            },
+            children: /* @__PURE__ */ u3("span", { children: [
+              habit.name,
+              ", ",
+              relDay(day, today)
+            ] })
+          },
+          habit.id + day
+        )),
+        /* @__PURE__ */ u3("button", { type: "button", class: "chip ghosty", onClick: () => actions2.dismiss(key), children: /* @__PURE__ */ u3("span", { children: "Hide" }) })
       ] })
     ] });
   }
@@ -5272,7 +5447,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       x: Math.min(width - 8, Math.max(8, p3.px)),
       y: yOf(p3.level) - 10,
       value: clock(p3.ms),
-      label: `${p3.isThis ? "This one" : p3.desc} · ${shortDate(dayKey(p3.end))}`
+      label: `${p3.isThis ? "This one" : p3.desc} · ${shortDate(dayOf(p3))}`
     });
     return /* @__PURE__ */ u3("div", { class: "chart", ref, children: [
       /* @__PURE__ */ u3("svg", { width, height, role: "img", "aria-label": `Times of ${points.length} similar tasks`, children: [
@@ -5319,7 +5494,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
             fill: "transparent",
             tabIndex: 0,
             role: "img",
-            "aria-label": `${p3.isThis ? "This one" : p3.desc}: ${clock(p3.ms)}, ${shortDate(dayKey(p3.end))}`,
+            "aria-label": `${p3.isThis ? "This one" : p3.desc}: ${clock(p3.ms)}, ${shortDate(dayOf(p3))}`,
             onPointerEnter: () => show(p3),
             onPointerLeave: () => setTip(null),
             onFocus: () => show(p3),
@@ -5651,9 +5826,16 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     }
     return out;
   }
-  var comparable = (t3) => !t3.edited && t3.why !== "bigger" && t3.why !== "partway";
+  var sec = (ms) => Math.floor(ms / 1e3) * 1e3;
+  function rangeWords(lo, hi) {
+    const a3 = words(lo);
+    const b2 = words(hi);
+    if (a3 === b2) return `about ${a3}`;
+    const plainMin = (w3) => /^\d+ min$/.test(w3);
+    return plainMin(a3) && plainMin(b2) ? `${a3.slice(0, -4)} to ${b2}` : `${a3} to ${b2}`;
+  }
   function taskResult(state, rec) {
-    const today = dayKey(rec.end);
+    const today = dayOf(rec);
     const all = tasks(state);
     const similar = similarTo(rec.desc, all, { excludeId: rec.id, unlike: unlikeSet(state), limit: Infinity }).filter(
       (x3) => x3.task.end <= rec.end && comparable(x3.task)
@@ -5665,9 +5847,10 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const hasTarget = Boolean(t3 && t3.ms && t3.basis !== "first");
     const won = beatTarget(rec);
     const targetWhere = hasTarget && t3.basis === "ghost" && t3.ghostDesc ? `, ‘${t3.ghostDesc}’, ${shortDate(t3.ghostDay)}` : "";
-    const rangeText = range ? `${words(range.lo)} to ${words(range.hi)}` : "";
+    const rangeText = range ? rangeWords(range.lo, range.hi) : "";
+    const fastest = pool.length ? Math.min(...pool.map((p3) => p3.ms)) : 0;
     const stepped = Array.isArray(rec.steps) && rec.steps.length > 0;
-    const fewList = () => pool.slice(0, 2).map((p3) => `‘${p3.desc}’, ${words(p3.ms)} on ${shortDate(dayKey(p3.end))}`).join("; ");
+    const fewList = () => pool.slice(0, 2).map((p3) => `‘${p3.desc}’, ${words(p3.ms)} on ${shortDate(dayOf(p3))}`).join("; ");
     let outcome;
     let compare;
     let usual = "";
@@ -5675,7 +5858,12 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     if (stepped) steps = { counts: stepCounts(rec.steps), usuals: stepUsuals(rec.steps, pool) };
     if (rec.why === "partway") {
       outcome = "plain";
-      compare = "Stopped partway. Logged, and left out of comparisons.";
+      if (stepped && steps.counts.done > 0) {
+        compare = `${steps.counts.done} of ${steps.counts.total} steps done. Stopped before the rest, so it is left out of comparisons.`;
+      } else compare = "Stopped partway. Logged, and left out of comparisons.";
+    } else if (rec.ask === "short") {
+      outcome = "ask";
+      compare = fastest ? `Well under your quickest of this kind so far (${clock(fastest)}).` : "Logged.";
     } else if (stepped) {
       const c3 = steps.counts;
       outcome = "steps";
@@ -5689,7 +5877,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       compare = "Nothing similar logged before.";
     } else if (won) {
       outcome = "beat";
-      const under = t3.ms - rec.ms;
+      const under = sec(t3.ms) - sec(rec.ms);
       compare = under >= 1e3 ? `${clock(under)} under the target (${clock(t3.ms)}${targetWhere}).` : `Right on the target (${clock(t3.ms)}${targetWhere}).`;
     } else if (cmp.n < 3) {
       outcome = "few";
@@ -5707,13 +5895,13 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       }
     }
     let rank = "";
-    if (!stepped && cmp.n >= 3 && rec.why !== "partway" && cmp.rank <= Math.ceil(cmp.of / 2) && !(outcome === "beat" && cmp.rank === 1 && cmp.n >= 5)) {
+    const findSaysIt = Boolean(rec.find) && rec.find.type === "record";
+    if (!stepped && cmp.n >= 3 && !heldBack(rec) && cmp.rank <= Math.ceil(cmp.of / 2) && !(cmp.rank === 1 && findSaysIt)) {
       rank = cmp.rank === 1 ? `Fastest of your ${cmp.of} similar tasks.` : `${ord(cmp.rank)} fastest of your ${cmp.of} similar tasks.`;
     }
     const earliest = pool.length ? pool.reduce((a3, b2) => b2.end < a3.end ? b2 : a3) : null;
-    const basis = cmp.n >= 1 ? `${cmp.n} similar ${cmp.n === 1 ? "task" : "tasks"} since ${shortDate(dayKey(earliest.end)).replace(/^\w+ /, "")}.` : "";
-    const askWhy = !rec.why && cmp.n >= 3 && (outcome === "long" || range && rec.ms > range.hi);
-    return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, askWhy, today };
+    const basis = cmp.n >= 1 ? `${cmp.n} similar ${cmp.n === 1 ? "task" : "tasks"} since ${shortDate(dayOf(earliest)).replace(/^\w+ /, "")}.` : "";
+    return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, fastest, today };
   }
   var periodText = (period, since) => ({ week: "this week", d30: "in the last 30 days", all: "on record", since: since ? `since ${shortDate(since).replace(/^\w+ /, "")}` : "lately" })[period];
   function focusResult(state, rec, now = rec.end) {
@@ -5722,7 +5910,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     let compare;
     if (!t3 || !t3.ms) compare = "Logged.";
     else if (won) {
-      const by = rec.ms - t3.ms;
+      const by = sec(rec.ms) - sec(t3.ms);
       compare = by >= MIN ? `Target ${clock(t3.ms)} passed by ${clock(by)}.` : `Target ${clock(t3.ms)} passed.`;
     } else compare = `Logged. Target was ${clock(t3.ms)}.`;
     const since = sinceDay(state, now);
@@ -5733,6 +5921,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     if (best) {
       const when = periodText(best.period, since);
       placing = best.rank === 1 ? `Longest of ${best.of} ${when}.` : `${ord(best.rank)} longest of ${best.of} ${when}.`;
+      if (best.rank === 1 && best.period === "all" && rec.find && rec.find.type === "record") placing = "";
     }
     return { outcome: won ? "beat" : "plain", compare, placing, place, best };
   }
@@ -5786,14 +5975,14 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const reach = fresh && !quiet ? withinReach(state, now, { eased: isEased }) : null;
     const focusOffer = fresh && !state.active.focus ? actions2.offerFocus(now) : null;
     const stepped = isTask && Array.isArray(rec.steps) && rec.steps.length > 0;
-    const kindOffer = fresh && isTask && !stepped && rec.why !== "partway" ? actions2.offerTask(rec.desc, now) : null;
+    const kindOffer = fresh && isTask && !stepped && !heldBack(rec) ? actions2.offerTask(rec.desc, now) : null;
     const queuedNow = queued(state, now);
     const close = () => ui.closeSheet();
     const startFocus = () => {
       close();
       actions2.startFocus(focusOffer.target);
     };
-    const when = dayKey(rec.end) === today ? `today, ${timeOfDay(rec.end)}` : `${shortDate(dayKey(rec.end))}, ${timeOfDay(rec.end)}`;
+    const when = dayOf(rec) === today ? `today, ${timeOfDay(rec.end)}` : `${shortDate(dayOf(rec))}, ${timeOfDay(rec.end)}`;
     return /* @__PURE__ */ u3(Sheet, { id: "result", eyebrow: isTask ? "Task" : "Focus run", title: isTask ? rec.desc : fresh ? "Stopped" : when, onClose: close, children: [
       /* @__PURE__ */ u3("div", { class: "result", onClick: step2 < STEPS2.length ? skip : void 0, children: [
         /* @__PURE__ */ u3("div", { class: "result-time", children: [
@@ -5802,10 +5991,18 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         ] }),
         !fresh && isTask && /* @__PURE__ */ u3("p", { class: "faint small", children: when }),
         /* @__PURE__ */ u3("p", { class: `result-line ${show(1) ? "in" : ""}`, id: "result-compare", children: res.compare }),
+        isTask && rec.ask === "short" && /* @__PURE__ */ u3("div", { class: `why result-line ${show(2) ? "in" : ""}`, id: "result-ask", children: [
+          /* @__PURE__ */ u3("p", { class: "label", children: "Finished, or stopped partway?" }),
+          /* @__PURE__ */ u3("div", { class: "chips", children: [
+            /* @__PURE__ */ u3("button", { type: "button", class: "chip", id: "ask-finished", onClick: () => actions2.confirmShort(rec.id, true), children: /* @__PURE__ */ u3("span", { children: "Finished" }) }),
+            /* @__PURE__ */ u3("button", { type: "button", class: "chip", id: "ask-partway", onClick: () => actions2.confirmShort(rec.id, false), children: /* @__PURE__ */ u3("span", { children: "Stopped partway" }) })
+          ] }),
+          /* @__PURE__ */ u3("p", { class: "faint small", children: "Until you say, it is left out of your records and targets." })
+        ] }),
         isTask && res.usual && /* @__PURE__ */ u3("p", { class: `result-line ${show(2) ? "in" : ""}`, id: "result-usual", children: res.usual }),
         isTask ? res.rank && /* @__PURE__ */ u3("p", { class: `result-line ${show(2) ? "in" : ""}`, id: "result-rank", children: res.rank }) : res.placing && /* @__PURE__ */ u3("p", { class: `result-line ${show(2) ? "in" : ""}`, id: "result-placing", children: res.placing }),
         rec.find && /* @__PURE__ */ u3("p", { class: `result-line find t${rec.find.tier} ${show(3) ? "in" : ""}`, id: "result-find", children: [
-          rec.find.type === "hours" || rec.find.type === "tasks" ? /* @__PURE__ */ u3(Stamp, { kind: "good", children: "Milestone" }) : rec.find.tier >= 3 ? /* @__PURE__ */ u3(Stamp, { kind: "you", children: "Record" }) : /* @__PURE__ */ u3("i", { class: "pip", "aria-hidden": "true" }),
+          rec.find.type === "hours" || rec.find.type === "tasks" ? /* @__PURE__ */ u3(Stamp, { kind: "good", children: "Milestone" }) : rec.find.type === "week" ? /* @__PURE__ */ u3(Stamp, { kind: "good", children: "Week made" }) : rec.find.tier >= 3 ? /* @__PURE__ */ u3(Stamp, { kind: "you", children: "Record" }) : /* @__PURE__ */ u3("i", { class: "pip", "aria-hidden": "true" }),
           /* @__PURE__ */ u3("span", { children: rec.find.text })
         ] }),
         rec.pattern && /* @__PURE__ */ u3("div", { class: `pattern result-line ${show(3) ? "in" : ""}`, id: "result-pattern", children: [
@@ -5825,13 +6022,13 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       ] }),
       /* @__PURE__ */ u3("div", { class: `result-rest ${show(4) ? "in" : ""}`, children: [
         stepped && res.steps && /* @__PURE__ */ u3("div", { class: "sec", children: /* @__PURE__ */ u3(StepsTable, { rec, usuals: res.steps.usuals }) }),
-        isTask && res.cmp.n >= 1 && rec.why !== "partway" && /* @__PURE__ */ u3("div", { class: "sec", children: [
+        isTask && res.cmp.n >= 1 && !heldBack(rec) && /* @__PURE__ */ u3("div", { class: "sec", children: [
           /* @__PURE__ */ u3(StripChart, { points: res.cmp.points.slice(-61), medianMs: res.cmp.n >= 3 ? res.cmp.medianMs : 0, ghostId: rec.target ? rec.target.ghostId : null }),
           res.cmp.points.length > 61 && /* @__PURE__ */ u3("p", { class: "faint small", children: "The dots show the latest 60." }),
           /* @__PURE__ */ u3("p", { class: "faint small", children: res.basis })
         ] }),
         fresh && sheet.recap && /* @__PURE__ */ u3(Recap, { recap: sheet.recap }),
-        isTask ? (res.askWhy || rec.why) && /* @__PURE__ */ u3(
+        isTask ? rec.ask !== "short" && /* @__PURE__ */ u3(
           WhyRow,
           {
             label: "Anything different about this one?",
@@ -5960,7 +6157,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       isTask && res.similar.length > 0 && /* @__PURE__ */ u3("div", { class: "rows", id: "similar-list", children: res.similar.slice(0, 12).map(({ task }) => /* @__PURE__ */ u3("div", { class: "row", children: [
         /* @__PURE__ */ u3("div", { class: "grow", children: [
           /* @__PURE__ */ u3("div", { class: "title small", children: task.desc }),
-          /* @__PURE__ */ u3("div", { class: "sub", children: shortDate(dayKey(task.end)) })
+          /* @__PURE__ */ u3("div", { class: "sub", children: shortDate(dayOf(task)) })
         ] }),
         /* @__PURE__ */ u3("span", { class: "num", children: clock(task.ms) }),
         /* @__PURE__ */ u3(
@@ -6021,41 +6218,43 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           ]
         }
       ),
-      maxCut >= 1 && /* @__PURE__ */ u3(
-        "form",
-        {
-          class: "start-row",
-          onSubmit: (e3) => {
-            e3.preventDefault();
-            const n2 = Math.floor(Number(mins2));
-            if (!n2 || n2 < 1 || n2 > maxCut) {
-              ui.toast(`Enter a number of minutes from 1 to ${maxCut}.`);
-              return;
-            }
-            actions2.shorten(rec.id, rec.ms - n2 * MIN);
-            setMins("");
-            ui.toast("End time moved earlier. The entry is marked as edited.");
-          },
-          children: [
-            /* @__PURE__ */ u3(
-              "input",
-              {
-                id: "edit-cut",
-                class: "field",
-                type: "number",
-                inputmode: "numeric",
-                min: "1",
-                max: maxCut,
-                placeholder: "Left it running? Minutes to take off",
-                value: mins2,
-                onInput: (e3) => setMins(e3.currentTarget.value),
-                "aria-label": "Minutes to take off the end"
+      maxCut >= 1 && /* @__PURE__ */ u3("div", { children: [
+        /* @__PURE__ */ u3("label", { class: "label", for: "edit-cut", children: "Left it running? Minutes to take off the end" }),
+        /* @__PURE__ */ u3(
+          "form",
+          {
+            class: "start-row",
+            onSubmit: (e3) => {
+              e3.preventDefault();
+              const n2 = Math.floor(Number(mins2));
+              if (!n2 || n2 < 1 || n2 > maxCut) {
+                ui.toast(`Enter a number of minutes from 1 to ${maxCut}.`);
+                return;
               }
-            ),
-            /* @__PURE__ */ u3("button", { type: "submit", class: "btn", disabled: !mins2, children: "Shorten" })
-          ]
-        }
-      ),
+              actions2.shorten(rec.id, rec.ms - n2 * MIN);
+              setMins("");
+              ui.toast("End time moved earlier. The entry is marked as edited.");
+            },
+            children: [
+              /* @__PURE__ */ u3(
+                "input",
+                {
+                  id: "edit-cut",
+                  class: "field",
+                  type: "number",
+                  inputmode: "numeric",
+                  min: "1",
+                  max: maxCut,
+                  placeholder: "Minutes",
+                  value: mins2,
+                  onInput: (e3) => setMins(e3.currentTarget.value)
+                }
+              ),
+              /* @__PURE__ */ u3("button", { type: "submit", class: "btn", disabled: !mins2, children: "Shorten" })
+            ]
+          }
+        )
+      ] }),
       /* @__PURE__ */ u3("p", { class: "faint small", children: "An end time can only be moved earlier. Edited entries stay on the boards with a tag and are not used to set targets." }),
       /* @__PURE__ */ u3(
         ConfirmButton,
@@ -6653,69 +6852,6 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     };
   }
 
-  // src/ui/device.js
-  var KEY_SEEN = "ghost-lap:v1:seen";
-  var KEY_OPENS = "ghost-lap:v1:opens";
-  var read = (key, fallback) => {
-    try {
-      const raw = window.localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : fallback;
-    } catch {
-      return fallback;
-    }
-  };
-  var write = (key, value) => {
-    try {
-      window.localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-    }
-  };
-  var seenBefore = read(KEY_SEEN, 0);
-  function lastSeenBefore() {
-    return seenBefore;
-  }
-  function stampSeen() {
-    if (document.visibilityState === "visible") write(KEY_SEEN, Date.now());
-  }
-  function noteOpen() {
-    const now = Date.now();
-    const opens = read(KEY_OPENS, []).filter((o3) => now - o3.at < 72 * 36e5);
-    const last = opens[opens.length - 1];
-    if (last && now - last.at < 10 * 6e4) return;
-    opens.push({ at: now, acted: false });
-    write(KEY_OPENS, opens.slice(-12));
-  }
-  function noteAction() {
-    const opens = read(KEY_OPENS, []);
-    if (opens.length && !opens[opens.length - 1].acted) {
-      opens[opens.length - 1].acted = true;
-      write(KEY_OPENS, opens);
-    }
-  }
-  function hovering(now = Date.now()) {
-    const opens = read(KEY_OPENS, []).filter((o3) => now - o3.at < 72 * 36e5);
-    return opens.filter((o3) => !o3.acted && now - o3.at >= 10 * 6e4).length >= 3;
-  }
-  function startDeviceTracking() {
-    seenBefore = read(KEY_SEEN, 0);
-    noteOpen();
-    stampSeen();
-    let hiddenAt = 0;
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") {
-        hiddenAt = Date.now();
-        write(KEY_SEEN, hiddenAt);
-      } else {
-        if (hiddenAt && Date.now() - hiddenAt > 5 * 6e4) {
-          seenBefore = hiddenAt;
-          noteOpen();
-        }
-        stampSeen();
-      }
-    });
-    setInterval(stampSeen, 3e4);
-  }
-
   // src/ui/actions.js
   function createActions(store2) {
     const S2 = () => store2.state;
@@ -6740,7 +6876,6 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       const offer = taskTarget(desc, list, now, {
         p: difficulty(list),
         eased: eased(S2(), now),
-        missRun: recentRecord(list).missRun,
         unlike,
         lastGhostId: lastGhost(list)
       });
@@ -6753,20 +6888,26 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       const { pool } = offerTask(a3.desc, now);
       return taskMarks(a3.target, pool);
     }
+    function staleLimit(slot, now) {
+      if (slot === "focus") {
+        const own = focusRuns(S2()).filter((r3) => !r3.edited);
+        const recent = own.filter((r3) => now - r3.end < 30 * DAY);
+        const from = recent.length >= 3 ? recent : own;
+        if (from.length < 3) return 3 * HOUR;
+        return Math.max(45 * MIN, 2 * from.reduce((m2, r3) => Math.max(m2, r3.ms), 0));
+      }
+      const { pool } = offerTask(S2().active.task.desc, now);
+      const p90 = pool.length >= 3 ? quantile(pool.map((t3) => t3.ms), 0.9) : 0;
+      return Math.max(4 * HOUR, 3 * p90);
+    }
     function isStale(slot, now = Date.now()) {
       const a3 = S2().active[slot];
       if (!a3) return false;
+      if (slot === "task" && a3.pausedAt) return false;
       const since = a3.confirmed ? now - a3.confirmed : Infinity;
-      if (slot === "focus") {
-        const best = focusRuns(S2()).reduce((m2, r3) => Math.max(m2, r3.ms), 0);
-        const limit2 = Math.max(3 * HOUR, 2 * best);
-        return focusElapsed(a3, now) > limit2 && since > limit2;
-      }
-      if (a3.pausedAt) return false;
-      const { pool } = offerTask(a3.desc, now);
-      const p90 = pool.length >= 3 ? quantile(pool.map((t3) => t3.ms), 0.9) : 0;
-      const limit = Math.max(4 * HOUR, 3 * p90);
-      return taskElapsed(a3, now) > limit && since > limit;
+      const limit = staleLimit(slot, now);
+      const ms = slot === "focus" ? focusElapsed(a3, now) : taskElapsed(a3, now);
+      return ms > limit && since > limit;
     }
     function keepGoing(slot, now = Date.now()) {
       const a3 = S2().active[slot];
@@ -6775,20 +6916,32 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     function restoreActive(slot, a3, now = Date.now()) {
       if (a3 && !S2().active[slot]) store2.commit(setActive(S2(), slot, a3, now), { urgent: true });
     }
-    function suggestedEnd(slot) {
+    function suggestedEnd(slot, now = Date.now()) {
       const a3 = S2().active[slot];
       if (!a3) return 0;
+      const base2 = a3.confirmed || a3.start;
+      const kept = leftAt(a3.id);
+      if (kept > base2 + MIN) return kept;
       const seen = lastSeenBefore();
-      return seen > a3.start + MIN ? seen : 0;
+      if (seen <= base2 + MIN || seen - base2 > staleLimit(slot, now)) return 0;
+      keepLeftAt(a3.id, seen);
+      return seen;
+    }
+    function closeOrDrop(slot, now) {
+      const end = suggestedEnd(slot, now);
+      return end ? { ids: closeStale(slot, end, now), dropped: false } : { ids: setActive(S2(), slot, null, now), dropped: true };
     }
     function startTask(desc, opts = {}, now = Date.now()) {
       const { target = null, steps = null } = opts;
       const text = String(desc || "").trim().slice(0, 200);
       if (!text) return false;
       const ids = [];
+      let dropped = false;
       if (S2().active.task) {
         if (!isStale("task", now)) return false;
-        ids.push(...closeStale("task", suggestedEnd("task") || S2().active.task.start + MIN, now));
+        const old = closeOrDrop("task", now);
+        ids.push(...old.ids);
+        dropped = old.dropped;
       }
       const names = Array.isArray(steps) ? steps.filter(Boolean) : [];
       const active = { id: newId("t", now), desc: text, start: now, pausedAt: null, pausedMs: 0 };
@@ -6805,13 +6958,16 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       sound("start");
       buzz("start");
       store2.commit(ids, { urgent: true });
-      return true;
+      return dropped ? "dropped" : true;
     }
     function startFocus(target, now = Date.now()) {
       const ids = [];
+      let dropped = false;
       if (S2().active.focus) {
         if (!isStale("focus", now)) return false;
-        ids.push(...closeStale("focus", suggestedEnd("focus") || S2().active.focus.start + MIN, now));
+        const old = closeOrDrop("focus", now);
+        ids.push(...old.ids);
+        dropped = old.dropped;
       }
       const t3 = target || offerFocus(now).target;
       ids.push(...setActive(S2(), "focus", { id: newId("f", now), start: now, target: t3 }, now));
@@ -6819,7 +6975,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       sound("start");
       buzz("start");
       store2.commit(ids, { urgent: true });
-      return true;
+      return dropped ? "dropped" : true;
     }
     const startShortFocus = (now = Date.now()) => startFocus(shortStartTarget(), now);
     function pauseTask(now = Date.now()) {
@@ -6871,20 +7027,22 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       if (!S2().active[slot]) return;
       store2.commit(setActive(S2(), slot, null, now), { urgent: true });
     }
-    function saveFinished(rec, now) {
+    function saveFinished(given, now) {
+      let rec = given;
       const st = S2();
       const today = dayKey(now);
       const before = totals(st);
       const away = daysAway(st, now);
       const isEased = eased(st, now);
       const all = [...tasks(st), ...focusRuns(st)];
-      const firstToday = !all.some((r3) => dayKey(r3.end) === today && r3.ms >= MIN_SAVED_MS);
-      const firstThisWeek = !all.some((r3) => r3.end >= mondayStart(now) && r3.ms >= MIN_SAVED_MS);
+      const firstToday = !all.some((r3) => dayOf(r3) === today && r3.ms >= MIN_SAVED_MS);
+      const firstThisWeek = !all.some((r3) => weekStart(dayOf(r3)) === weekStart(today) && r3.ms >= MIN_SAVED_MS);
       const ready = rec.ms >= MIN_SAVED_MS ? patternReady(st, now, { eased: isEased }) : null;
       const ids = /* @__PURE__ */ new Set();
       const add = (list) => list.forEach((id) => ids.add(id));
-      add(putRec(st, rec, now));
       const similar = rec.kind === "task" ? similarTo(rec.desc, tasks(st), { excludeId: rec.id, unlike: unlikeSet(st), limit: Infinity }) : [];
+      if (rec.kind === "task" && !rec.steps && !rec.why && !rec.edited && veryShort(rec, similar)) rec = { ...rec, ask: "short" };
+      add(putRec(st, rec, now));
       const find = findFor(st, rec, { before, away, firstToday, similar, eased: isEased });
       let saved = rec;
       if (find || ready) {
@@ -6904,11 +7062,32 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           add(setFlag(st, `recap:${r3.monday}`, now));
         }
       }
-      const won = beatTarget(saved);
+      const won = saved.ask ? null : beatTarget(saved);
       const tier = Math.max(find ? find.tier : 0, won ? 1 : 0);
       return { ids: [...ids], rec: saved, tier, recap };
     }
-    const mondayStart = (now) => dayStartTs(weekStart(dayKey(now)));
+    function confirmShort(id, finished, now = Date.now()) {
+      const r3 = getRec(id);
+      if (!r3 || r3.ask !== "short") return 0;
+      const st = S2();
+      const { ask, ...rest } = r3;
+      if (!finished) {
+        store2.commit(putRec(st, { ...rest, why: "partway" }, now));
+        return 0;
+      }
+      let next = rest;
+      const ids = putRec(st, next, now);
+      const similar = similarTo(next.desc, tasks(st), { excludeId: next.id, unlike: unlikeSet(st), limit: Infinity });
+      const find = findFor(st, next, { before: totals(st), away: 0, firstToday: false, similar, eased: eased(st, now) });
+      if (find && (!next.find || find.tier > next.find.tier)) {
+        next = { ...next, find };
+        ids.push(...putRec(st, next, now));
+      }
+      store2.commit(ids, { urgent: true });
+      const tier = Math.max(next.find ? next.find.tier : 0, beatTarget(next) ? 1 : 0);
+      celebrate(tier);
+      return tier;
+    }
     function finishTask({ force = false, endAt = 0, now = Date.now() } = {}) {
       const a3 = S2().active.task;
       if (!a3) return null;
@@ -6919,8 +7098,11 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         store2.commit(setActive(S2(), "task", null, now), { urgent: true });
         return { tooShort: true, ms, undo: a3 };
       }
-      const rec = { id: a3.id, kind: "task", desc: a3.desc, start, end, ms, pausedMs: a3.pausedMs || 0, target: a3.target };
-      if (a3.steps && a3.steps.length) rec.steps = closeSteps(a3, ms, end);
+      const rec = { id: a3.id, kind: "task", desc: a3.desc, start, end, day: dayKey(end), ms, pausedMs: a3.pausedMs || 0, target: a3.target };
+      if (a3.steps && a3.steps.length) {
+        rec.steps = closeSteps(a3, ms, end);
+        if (currentIndex(rec.steps) >= 0) rec.why = "partway";
+      }
       if (endAt || start !== a3.start) rec.edited = 1;
       const out = saveFinished(rec, now);
       out.ids.push(...setActive(S2(), "task", null, now));
@@ -6940,7 +7122,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         return { tooShort: true, ms, undo: a3 };
       }
       const running = S2().active.task;
-      const rec = { id: a3.id, kind: "focus", start, end, ms, note: running ? running.desc : "", why: "", target: a3.target };
+      const rec = { id: a3.id, kind: "focus", start, end, day: dayKey(end), ms, note: running ? running.desc : "", why: "", target: a3.target };
       if (endAt || start !== a3.start) rec.edited = 1;
       const out = saveFinished(rec, now);
       out.ids.push(...setActive(S2(), "focus", null, now));
@@ -6951,6 +7133,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     }
     function saveShort(slot, a3, ms, now = Date.now()) {
       const rec = slot === "task" ? { id: a3.id, kind: "task", desc: a3.desc, start: a3.start, end: a3.start + ms + (a3.pausedMs || 0), ms, pausedMs: a3.pausedMs || 0, target: a3.target } : { id: a3.id, kind: "focus", start: a3.start, end: a3.start + ms, ms, note: "", why: "", target: a3.target };
+      rec.day = dayKey(rec.end);
       if (slot === "task" && a3.steps && a3.steps.length) rec.steps = closeSteps(a3, ms, rec.end);
       const out = saveFinished(rec, now);
       store2.commit(out.ids, { urgent: true });
@@ -6961,6 +7144,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       if (!a3) return [];
       const end = Math.max(a3.start + 1e3, Math.min(endAt, now));
       const rec = slot === "task" ? { id: a3.id, kind: "task", desc: a3.desc, start: a3.start, end, ms: Math.max(0, end - a3.start - (a3.pausedMs || 0)), pausedMs: a3.pausedMs || 0, target: a3.target, edited: 1 } : { id: a3.id, kind: "focus", start: a3.start, end, ms: end - a3.start, note: "", why: "", target: a3.target, edited: 1 };
+      rec.day = dayKey(end);
       if (slot === "task" && a3.steps && a3.steps.length) rec.steps = closeSteps(a3, rec.ms, end);
       return [...putRec(S2(), rec, now), ...setActive(S2(), slot, null, now)];
     }
@@ -6981,7 +7165,9 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       if (!r3) return;
       const ms = Math.max(1e3, Math.min(r3.ms, Math.round(newMs)));
       if (ms === r3.ms) return;
-      const next = { ...r3, ms, end: r3.end - (r3.ms - ms), edited: 1, find: void 0 };
+      const end = r3.end - (r3.ms - ms);
+      const next = { ...r3, ms, end, edited: 1, find: void 0, ask: void 0 };
+      if (r3.day) next.day = addDays(r3.day, -daysBetween(dayKey(end), dayKey(r3.end)));
       if (Array.isArray(r3.steps) && r3.steps.length) {
         let cut = r3.ms - ms;
         const steps = r3.steps.map((x3) => ({ ...x3 }));
@@ -7083,6 +7269,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       stopFocus,
       saveShort,
       resolveStale,
+      confirmShort,
       getRec,
       patchRec,
       shorten,

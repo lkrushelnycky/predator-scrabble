@@ -5,7 +5,7 @@
 // runs exist, the time it usually takes, as two plain numbers.
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { clock, words, timeOfDay, shortDate, dayKey } from '../core/time.js';
+import { clock, words, timeOfDay, shortDate, dayKey, dayOf } from '../core/time.js';
 import { parseSteps, currentIndex, stepCounts, stepUsuals, timeLeft, plannedMs, MAX_STEPS } from '../core/steps.js';
 import { copyText } from '../platform/files.js';
 import { useApp } from './app.jsx';
@@ -216,7 +216,7 @@ export function StepsPanel({ a, ms }) {
 
 /** A finished task's steps as plain text, for pasting into a lab notebook. */
 export function stepsAsText(rec) {
-  const lines = [`${rec.desc} — ${shortDate(dayKey(rec.end))}, ${timeOfDay(rec.start)} to ${timeOfDay(rec.end)}, ${clock(rec.ms)} in total`];
+  const lines = [`${rec.desc} — ${shortDate(dayOf(rec))}, ${timeOfDay(rec.start)} to ${timeOfDay(rec.end)}, ${clock(rec.ms)} in total`];
   rec.steps.forEach((s, i) => {
     const time = s.ms !== null ? `${clock(s.ms)}${s.at ? `, done ${timeOfDay(s.at)}` : ''}` : s.skip ? 'skipped' : 'not reached';
     lines.push(`${i + 1}. ${s.name} — ${time}`);

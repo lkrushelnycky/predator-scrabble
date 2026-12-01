@@ -23,6 +23,17 @@ export function dayKey(ts) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/**
+ * The day a finished record belongs to. Records carry the day they were
+ * saved on (`day`), worked out on the device that saved them, so a run that
+ * ended late on a Monday in New York is still Monday's when the log is read
+ * in London. Older records have none and fall back to their end time read
+ * on this device's clock.
+ */
+export function dayOf(rec) {
+  return typeof rec.day === 'string' && rec.day.length === 10 ? rec.day : dayKey(rec.end);
+}
+
 /** Date at local noon of a day key. Noon keeps arithmetic clear of DST edges. */
 export function dayDate(key) {
   const [y, m, d] = key.split('-').map(Number);

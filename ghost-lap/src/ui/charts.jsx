@@ -2,7 +2,7 @@
 // tooltip shows is also in a list or table next to the chart.
 
 import { useRef, useState } from 'preact/hooks';
-import { clock, words, shortDate, dayKey, weekdayShort, weekdayOf, MIN, HOUR } from '../core/time.js';
+import { clock, words, shortDate, dayKey, dayOf, weekdayShort, weekdayOf, MIN, HOUR } from '../core/time.js';
 import { useWidth } from './bits.jsx';
 
 // Axis steps that read as clean times.
@@ -76,7 +76,7 @@ export function StripChart({ points, medianMs = 0, ghostId = null }) {
       x: Math.min(width - 8, Math.max(8, p.px)),
       y: yOf(p.level) - 10,
       value: clock(p.ms),
-      label: `${p.isThis ? 'This one' : p.desc} · ${shortDate(dayKey(p.end))}`,
+      label: `${p.isThis ? 'This one' : p.desc} · ${shortDate(dayOf(p))}`,
     });
 
   return (
@@ -131,7 +131,7 @@ export function StripChart({ points, medianMs = 0, ghostId = null }) {
             fill="transparent"
             tabIndex={0}
             role="img"
-            aria-label={`${p.isThis ? 'This one' : p.desc}: ${clock(p.ms)}, ${shortDate(dayKey(p.end))}`}
+            aria-label={`${p.isThis ? 'This one' : p.desc}: ${clock(p.ms)}, ${shortDate(dayOf(p))}`}
             onPointerEnter={() => show(p)}
             onPointerLeave={() => setTip(null)}
             onFocus={() => show(p)}

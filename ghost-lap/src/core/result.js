@@ -1,19 +1,22 @@
 // The words on a result card.
 //
 // Every outcome uses the same layout, colours and order; only the words
-// differ. A slow result is stated once as a range and then the card moves
-// on to what is next. Nothing here computes a deficit, a percentage down or
+// differ, and every task card carries the same optional "anything
+// different?" row, so that row is not a mark of a slow result. A slow
+// result is stated once as a range and then the card moves on to what is
+// next. Nothing here computes a deficit, a percentage down or
 // a last-place rank, and none of it uses the words "missed", "slower" or
 // "over". The dot strip under the card shows the true position, so nothing
 // is concealed.
 
-import { dayKey, clock, words, shortDate, relDay, MIN } from './time.js';
+import { dayKey, dayOf, clock, words, shortDate, relDay, MIN } from './time.js';
 import { tasks, focusRuns } from './model.js';
 import { compareTask, placement, bestPlacing } from './stats.js';
 import { similarTo } from './similarity.js';
 import { beatTarget, usualRange, TASK_WIN_SLACK } from './targets.js';
 import { sinceDay } from './game.js';
 import { stepCounts, stepUsuals } from './steps.js';
+import { comparable, heldBack } from './rules.js';
 
 const ord = (n) => (n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`);
 
@@ -27,7 +30,18 @@ export function unlikeSet(state) {
   return out;
 }
 
-const comparable = (t) => !t.edited && t.why !== 'bigger' && t.why !== 'partway';
+// The numbers on one line must add up as printed: a time is shown in whole
+// seconds, so differences are taken between whole seconds.
+const sec = (ms) => Math.floor(ms / 1000) * 1000;
+
+// "35 to 58 min", "50 min to 1 h 10 min", "about 23 min".
+function rangeWords(lo, hi) {
+  const a = words(lo);
+  const b = words(hi);
+  if (a === b) return `about ${a}`;
+  const plainMin = (w) => /^\d+ min$/.test(w);
+  return plainMin(a) && plainMin(b) ? `${a.slice(0, -4)} to ${b}` : `${a} to ${b}`;
+}
 
 /**
  * Everything a task result card says.
@@ -36,20 +50,23 @@ const comparable = (t) => !t.edited && t.why !== 'bigger' && t.why !== 'partway'
  * no "under the target" and no rank.
  * Returns {
  *   outcome   'first' | 'few' | 'beat' | 'range' | 'long' | 'plain' | 'steps'
+ *             | 'ask' (very short: the card asks whether it was finished,
+ *             and says nothing else about it until that is answered)
  *   compare   the one comparison sentence
  *   usual     for a task with steps: a second sentence with the usual range
  *   steps     for a task with steps: { counts, usuals } (see core/steps.js)
  *   rank      "3rd fastest of your 9 similar tasks." or '' (only in the
- *             faster half, and only with 3 or more to compare against)
+ *             faster half, only with 3 or more to compare against, and not
+ *             when the card's find already says it is the fastest)
  *   basis     "9 similar tasks since 20 Oct." or ''
  *   cmp       the compareTask() result, for the dot strip
  *   similar   [{ task, score }] used for the comparison
  *   range     { lo, hi } or null
- *   askWhy    true when the optional "anything different?" row is offered
+ *   fastest   the quickest comparable earlier time, or 0
  * }
  */
 export function taskResult(state, rec) {
-  const today = dayKey(rec.end);
+  const today = dayOf(rec);
   const all = tasks(state);
   // Everything similar is fetched and only then cut down to earlier tasks,
   // so an old card reads the same however many newer tasks there are, and
@@ -64,13 +81,14 @@ export function taskResult(state, rec) {
   const hasTarget = Boolean(t && t.ms && t.basis !== 'first');
   const won = beatTarget(rec);
   const targetWhere = hasTarget && t.basis === 'ghost' && t.ghostDesc ? `, ‘${t.ghostDesc}’, ${shortDate(t.ghostDay)}` : '';
-  const rangeText = range ? `${words(range.lo)} to ${words(range.hi)}` : '';
+  const rangeText = range ? rangeWords(range.lo, range.hi) : '';
+  const fastest = pool.length ? Math.min(...pool.map((p) => p.ms)) : 0;
 
   const stepped = Array.isArray(rec.steps) && rec.steps.length > 0;
   const fewList = () =>
     pool
       .slice(0, 2)
-      .map((p) => `‘${p.desc}’, ${words(p.ms)} on ${shortDate(dayKey(p.end))}`)
+      .map((p) => `‘${p.desc}’, ${words(p.ms)} on ${shortDate(dayOf(p))}`)
       .join('; ');
   let outcome;
   let compare;
@@ -79,7 +97,12 @@ export function taskResult(state, rec) {
   if (stepped) steps = { counts: stepCounts(rec.steps), usuals: stepUsuals(rec.steps, pool) };
   if (rec.why === 'partway') {
     outcome = 'plain';
-    compare = 'Stopped partway. Logged, and left out of comparisons.';
+    if (stepped && steps.counts.done > 0) {
+      compare = `${steps.counts.done} of ${steps.counts.total} steps done. Stopped before the rest, so it is left out of comparisons.`;
+    } else compare = 'Stopped partway. Logged, and left out of comparisons.';
+  } else if (rec.ask === 'short') {
+    outcome = 'ask';
+    compare = fastest ? `Well under your quickest of this kind so far (${clock(fastest)}).` : 'Logged.';
   } else if (stepped) {
     const c = steps.counts;
     outcome = 'steps';
@@ -93,7 +116,7 @@ export function taskResult(state, rec) {
     compare = 'Nothing similar logged before.';
   } else if (won) {
     outcome = 'beat';
-    const under = t.ms - rec.ms;
+    const under = sec(t.ms) - sec(rec.ms);
     compare = under >= 1000 ? `${clock(under)} under the target (${clock(t.ms)}${targetWhere}).` : `Right on the target (${clock(t.ms)}${targetWhere}).`;
   } else if (cmp.n < 3) {
     outcome = 'few';
@@ -112,13 +135,13 @@ export function taskResult(state, rec) {
   }
 
   let rank = '';
-  if (!stepped && cmp.n >= 3 && rec.why !== 'partway' && cmp.rank <= Math.ceil(cmp.of / 2) && !(outcome === 'beat' && cmp.rank === 1 && cmp.n >= 5)) {
+  const findSaysIt = Boolean(rec.find) && rec.find.type === 'record';
+  if (!stepped && cmp.n >= 3 && !heldBack(rec) && cmp.rank <= Math.ceil(cmp.of / 2) && !(cmp.rank === 1 && findSaysIt)) {
     rank = cmp.rank === 1 ? `Fastest of your ${cmp.of} similar tasks.` : `${ord(cmp.rank)} fastest of your ${cmp.of} similar tasks.`;
   }
   const earliest = pool.length ? pool.reduce((a, b) => (b.end < a.end ? b : a)) : null;
-  const basis = cmp.n >= 1 ? `${cmp.n} similar ${cmp.n === 1 ? 'task' : 'tasks'} since ${shortDate(dayKey(earliest.end)).replace(/^\w+ /, '')}.` : '';
-  const askWhy = !rec.why && cmp.n >= 3 && (outcome === 'long' || (range && rec.ms > range.hi));
-  return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, askWhy, today };
+  const basis = cmp.n >= 1 ? `${cmp.n} similar ${cmp.n === 1 ? 'task' : 'tasks'} since ${shortDate(dayOf(earliest)).replace(/^\w+ /, '')}.` : '';
+  return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, fastest, today };
 }
 
 // The "since" board is named by its date. The card does not say that the
@@ -131,8 +154,9 @@ const periodText = (period, since) =>
  * Returns {
  *   outcome   'beat' | 'plain'
  *   compare   the one comparison sentence
- *   placing   "2nd longest of 6 this week." or '' (top three only, and only
- *             on a board with more entries than the rank)
+ *   placing   "2nd longest of 6 this week." or '' (top three only, only on
+ *             a board with more entries than the rank, and not when the
+ *             card's find already says it is the longest on record)
  *   place     the raw placement, for the boards
  * }
  */
@@ -142,7 +166,7 @@ export function focusResult(state, rec, now = rec.end) {
   let compare;
   if (!t || !t.ms) compare = 'Logged.';
   else if (won) {
-    const by = rec.ms - t.ms;
+    const by = sec(rec.ms) - sec(t.ms);
     compare = by >= MIN ? `Target ${clock(t.ms)} passed by ${clock(by)}.` : `Target ${clock(t.ms)} passed.`;
   } else compare = `Logged. Target was ${clock(t.ms)}.`;
   const since = sinceDay(state, now);
@@ -153,6 +177,7 @@ export function focusResult(state, rec, now = rec.end) {
   if (best) {
     const when = periodText(best.period, since);
     placing = best.rank === 1 ? `Longest of ${best.of} ${when}.` : `${ord(best.rank)} longest of ${best.of} ${when}.`;
+    if (best.rank === 1 && best.period === 'all' && rec.find && rec.find.type === 'record') placing = '';
   }
   return { outcome: won ? 'beat' : 'plain', compare, placing, place, best };
 }
@@ -165,6 +190,6 @@ export function nextTargetLine(target, kind) {
 
 /** How a record's day reads in a list: "today 14:05", "Tue 24 Nov". */
 export function whenText(rec, today) {
-  const d = dayKey(rec.end);
+  const d = dayOf(rec);
   return d === today ? 'today' : relDay(d, today);
 }

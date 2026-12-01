@@ -25,7 +25,7 @@ const BANNED = [
   [/\bfailed?\b/i, 'the word "fail"'],
   [/\boverdue\b/i, 'the word "overdue"'],
   [/\bstreak\b/i, 'the word "streak"'],
-  [/\b0 of \d/i, 'a zero count ("0 of N")'],
+  [/\b0 of (last )?\d/i, 'a zero count ("0 of N")'],
   [/\b0 (active )?days?\b/i, 'a zero count of days'],
   [/\b\d+ days? (away|ago|off|missed|without)\b/i, 'a count of days away'],
   [/\bdays away\b/i, 'a count of days away'],
@@ -54,8 +54,10 @@ async function open(browser) {
 const shiftBack = (page, days) =>
   page.evaluate((shift) => {
     const st = window.ghostLap.store.state;
-    for (const [id, r] of st.log) if (!r.del) st.log.set(id, { ...r, start: r.start - shift, end: r.end - shift });
-    for (const [id, c] of st.checks) st.checks.set(id, { ...c, u: c.u - shift, at: (c.at || c.u) - shift });
+    // The stored day of a record or a tick is dropped, so that it is read
+    // from the shifted time.
+    for (const [id, r] of st.log) if (!r.del) st.log.set(id, { ...r, start: r.start - shift, end: r.end - shift, day: undefined });
+    for (const [id, c] of st.checks) st.checks.set(id, { ...c, u: c.u - shift, at: (c.at || c.u) - shift, on: undefined });
     st.rev++;
     window.ghostLap.store.commit([]);
   }, days * DAY);
@@ -209,6 +211,42 @@ async function readTabs(page, read) {
     await read('home after one run', await text(page, 'main'));
     await readTabs(page, read);
     if (errors.length) problems.push(`[new user] console errors: ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+
+  // E. Two weeks of timers every day and not one habit box ticked.
+  {
+    const { ctx, page, errors } = await open(browser);
+    const read = check('timers but no ticks');
+    await page.evaluate(() => {
+      const { store, actions } = window.ghostLap;
+      const now = Date.now();
+      const day = 86_400_000;
+      actions.saveHabit({ name: 'Gym', days: [true, true, true, true, true, true, true] }, now - 14 * day);
+      actions.saveHabit({ name: 'Stats lecture', days: [false, true, false, true, false, true, false] }, now - 14 * day);
+      const st = store.state;
+      for (let d = 14; d >= 1; d--) {
+        const end = now - d * day;
+        st.log.set(`fz${d}`, { id: `fz${d}`, kind: 'focus', start: end - 12 * 60_000, end, ms: 12 * 60_000, note: '', why: '', target: null, u: end });
+      }
+      st.rev++;
+      store.commit([]);
+    });
+    await page.waitForTimeout(200);
+    await read('home', await text(page, 'main'));
+    await page.getByRole('button', { name: 'Habits', exact: true }).click();
+    await page.waitForTimeout(150);
+    await read('Habits tab, nothing ticked', await text(page, 'main'));
+    await page.click('#habits-earlier');
+    await page.waitForTimeout(150);
+    await read('Habits tab, earlier weeks, nothing ticked', await text(page, 'main'));
+    // The first tick after all that: the toast must not score it.
+    await page.locator('.habit .cell.today').first().click();
+    await page.waitForTimeout(300);
+    await read('toast after the first tick', await text(page, '.toasts'));
+    await read('Habits tab after the first tick', await text(page, 'main'));
+    await readTabs(page, read);
+    if (errors.length) problems.push(`[timers but no ticks] console errors: ${errors.join(' | ')}`);
     await ctx.close();
   }
 

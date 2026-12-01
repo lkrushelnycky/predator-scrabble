@@ -487,6 +487,8 @@ test('focus targets stay between the floor and the cap, and a ghost is a real, s
     runs.forEach((rec, i) => {
       const tg = rec.target;
       assert.ok(Number.isInteger(tg.ms));
+      // What the Start button says is what is raced: whole minutes only.
+      assert.equal(tg.ms % MIN, 0, `run ${i}: ${tg.ms} ms is not a whole number of minutes`);
       if (tg.basis === 'start') {
         assert.ok(tg.ms <= 5 * MIN && tg.ms >= 2 * MIN);
         return;
@@ -502,7 +504,7 @@ test('focus targets stay between the floor and the cap, and a ghost is a real, s
       const earlier = runs.slice(0, i);
       const src = earlier.find((r) => r.id === tg.ghostId);
       assert.ok(src, 'the ghost is a real earlier run');
-      assert.equal(src.ms, tg.ms);
+      assert.equal(tg.ms, Math.floor(src.ms / MIN) * MIN, 'the run it names, rounded down to the minute');
       assert.equal(tg.ghostDay, dayKey(src.end));
       assert.ok(tg.ms < Math.max(...earlier.map((r) => r.ms)), 'never the longest run');
     });
@@ -516,7 +518,7 @@ test('the harder option is harder than the target, and absent on held and fixed 
   const offer = focusTarget(runs, now, { p: 0.9 });
   assert.ok(offer.harder, 'at an easy setting the usual time is offered as the harder option');
   assert.ok(offer.harder.ms > offer.target.ms * 1.05);
-  assert.equal(offer.harder.ms, offer.usualMs);
+  assert.equal(offer.harder.ms, Math.floor(offer.usualMs / MIN) * MIN);
   assert.deepEqual({ basis: offer.harder.basis, harder: offer.harder.harder }, { basis: 'scaled', harder: true });
   assert.equal(focusTarget(runs, now, { p: 0.9, missRun: 3 }).harder, null);
   assert.equal(focusTarget(runs, now, { p: 0.9, missRun: 3 }).target.basis, 'capped');
@@ -598,7 +600,7 @@ test('cold start, focus: zero to four earlier runs', () => {
 
 test('cold start, tasks: zero to three earlier tasks of the kind', () => {
   const zero = taskTarget(`${KIND} 1`, [], NOW);
-  assert.deepEqual(zero, { target: { ms: 0, basis: 'first' }, similar: [], pool: [], usualMs: 0, harder: null });
+  assert.deepEqual(zero, { target: { ms: 0, basis: 'first' }, similar: [], pool: [], usualMs: 0, harder: null, count: 0 });
   assert.equal(taskTarget('', [task(KIND, 1, 30)], NOW).target.basis, 'first');
   assert.equal(taskTarget(`${KIND} 1`, [task('Clean the kitchen', 1, 30)], NOW).target.basis, 'first');
   assert.equal(beatTarget({ kind: 'task', ms: 30 * MIN, target: zero.target }), null);
@@ -809,14 +811,18 @@ test('tasks: two misses hold the target to a little over the slower of the last 
   assert.equal(free.target.eased, undefined);
   const two = taskTarget(KIND, list, NOW, { p: 0.92, missRun: 2 });
   assert.equal(two.target.eased, true);
-  assert.deepEqual(two.target, { ms: Math.round(1.15 * 95 * MIN), basis: 'capped', eased: true });
+  // The source line names the entry the time is taken from.
+  const named = { over: true, ghostDesc: KIND, ghostDay: dayKey(list[7].end) };
+  assert.deepEqual(two.target, { ms: Math.round(1.15 * 95 * MIN), basis: 'capped', eased: true, ...named });
   const three = taskTarget(KIND, list, NOW, { p: P_MAX, missRun: 3 });
-  assert.deepEqual(three.target, { ms: Math.round(1.2 * 95 * MIN), basis: 'capped', eased: true });
+  assert.deepEqual(three.target, { ms: Math.round(1.2 * 95 * MIN), basis: 'capped', eased: true, ...named });
   // One freak long task does not set the target by itself: the slower of
   // the two counts for at most twice the quicker.
   const freak = [...list.slice(0, 6), task(KIND, 2, 150), task(KIND, 1, 50)];
-  assert.equal(taskTarget(KIND, freak, NOW, { p: 0.92, missRun: 2 }).target.ms, Math.round(1.15 * 100 * MIN));
-  assert.equal(targetSource(three.target, TODAY), 'Set from your last few times');
+  const cut = taskTarget(KIND, freak, NOW, { p: 0.92, missRun: 2 }).target;
+  assert.deepEqual(cut, { ms: Math.round(1.15 * 100 * MIN), basis: 'capped', eased: true });
+  assert.equal(targetSource(cut, TODAY), 'Set from your last few times', 'a time that was cut down names no entry');
+  assert.equal(targetSource(three.target, TODAY), 'A little over \u2018Stats problem set\u2019, yesterday');
   assert.ok(three.harder && three.harder.ms < three.target.ms);
   // The hold only ever raises a task target.
   for (const p of [P_MIN, P_START, 0.76, 0.92, P_MAX]) {
@@ -1351,5 +1357,59 @@ test('defaults: with no options the target is the one for p = 0.7 and no misses'
     assert.ok(k >= prevT * 0.82, `task target at p=${p} is ${mins(k)} min after ${mins(prevT)}`);
     prevF = f;
     prevT = k;
+  }
+});
+
+// ------------------------------------------------------------------ misses are counted per kind
+
+test('tasks: misses on other kinds of task do not hold this kind', () => {
+  // A steady kind, then three slow tasks of three other kinds that each
+  // missed a target.
+  const emails = [13, 11, 9, 7, 5, 3].map((d, i) => task('Reply to emails', d, 12 + (i % 3)));
+  const missedElsewhere = [
+    task('Laundry', 2, 70, { target: ghost(40 * MIN) }),
+    task('Spanish vocab', 1, 55, { target: ghost(20 * MIN) }),
+    task('Chem lab report', 1, 120, { target: ghost(60 * MIN), end: at(1, 16) }),
+  ];
+  const list = [...emails, ...missedElsewhere].sort((a, b) => a.end - b.end);
+  assert.equal(recentRecord(list).missRun, 3, 'three misses in a row across the whole log');
+  const offer = taskTarget('Reply to emails', list, NOW, { p: difficulty(list) });
+  assert.notEqual(offer.target.basis, 'capped');
+  assert.ok(offer.target.ms <= 14 * MIN, `the email target stays among the email times, got ${mins(offer.target.ms)} min`);
+  assert.equal(offer.target.basis, 'ghost', 'and it is still one of them');
+});
+
+test('tasks: two misses of the same kind do hold it, and the source line names the entry', () => {
+  const sets = [13, 11, 9, 7].map((d, i) => task(KIND, d, 44 + i));
+  const slow = [task(KIND, 2, 80, { target: ghost(46 * MIN) }), task(KIND, 1, 95, { target: ghost(50 * MIN) })];
+  const list = [...sets, ...slow];
+  const offer = taskTarget(KIND, list, NOW, { p: difficulty(list) });
+  assert.deepEqual(offer.target, { ms: Math.round(1.15 * 95 * MIN), basis: 'capped', eased: true, over: true, ghostDesc: KIND, ghostDay: dayKey(slow[1].end) });
+  assert.equal(targetSource(offer.target, TODAY), 'A little over ‘Stats problem set’, yesterday');
+});
+
+test('tasks: count is every earlier task of the kind that is fit to compare, however the target pool was cut', () => {
+  const old = Array.from({ length: 40 }, (_, i) => task(KIND, 100 - i, 40 + (i % 7)));
+  const recent = [task(KIND, 3, 45), task(KIND, 2, 46), task(KIND, 1, 47)];
+  const left = [task(KIND, 5, 5, { why: 'partway' }), task(KIND, 4, 300, { why: 'bigger' }), task(KIND, 4, 9, { edited: 1, end: at(4, 16) }), task(KIND, 3, 4, { ask: 'short', end: at(3, 16) })];
+  const offer = taskTarget(KIND, [...old, ...recent, ...left].sort((a, b) => a.end - b.end), NOW);
+  assert.equal(offer.count, 43);
+  assert.ok(offer.pool.length < offer.count);
+  assert.ok(offer.pool.every((t) => !t.why && !t.edited && !t.ask), 'and none of the four is in the pool');
+});
+
+test('focus: the target is a whole number of minutes, rounded down from the run it names', () => {
+  const runs = [14, 12, 10, 8, 6, 4, 2].map((d, i) => run(d, 21.4 + i * 1.3));
+  for (const p of [P_MIN, P_START, 0.9]) {
+    const offer = focusTarget(runs, NOW, { p });
+    assert.equal(offer.target.ms % MIN, 0, `p ${p}: ${offer.target.ms}`);
+    if (offer.target.basis === 'ghost') {
+      const src = runs.find((r) => r.id === offer.target.ghostId);
+      assert.equal(offer.target.ms, Math.floor(src.ms / MIN) * MIN);
+    }
+    if (offer.harder) {
+      assert.equal(offer.harder.ms % MIN, 0);
+      assert.ok(offer.harder.ms > offer.target.ms);
+    }
   }
 });

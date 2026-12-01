@@ -2,10 +2,11 @@
 // is opened from a list), and the habit editor.
 
 import { useEffect, useState } from 'preact/hooks';
-import { dayKey, clock, words, shortDate, timeOfDay, weekdayShort, MIN } from '../core/time.js';
+import { dayKey, dayOf, clock, words, shortDate, timeOfDay, weekdayShort, MIN } from '../core/time.js';
 import { taskResult, focusResult, nextTargetLine } from '../core/result.js';
 import { withinReach, eased, longStretch, todayLine, queued } from '../core/game.js';
 import { WHY_LABEL } from '../core/insights.js';
+import { heldBack } from '../core/rules.js';
 import { useApp } from './app.jsx';
 import { Sheet, Stamp, ConfirmButton } from './bits.jsx';
 import { StripChart } from './charts.jsx';
@@ -67,7 +68,7 @@ function ResultSheet({ sheet }) {
   const focusOffer = fresh && !state.active.focus ? actions.offerFocus(now) : null;
   const stepped = isTask && Array.isArray(rec.steps) && rec.steps.length > 0;
   // A task with steps is not raced, so it has no next target to print.
-  const kindOffer = fresh && isTask && !stepped && rec.why !== 'partway' ? actions.offerTask(rec.desc, now) : null;
+  const kindOffer = fresh && isTask && !stepped && !heldBack(rec) ? actions.offerTask(rec.desc, now) : null;
   const queuedNow = queued(state, now);
 
   const close = () => ui.closeSheet();
@@ -76,7 +77,7 @@ function ResultSheet({ sheet }) {
     actions.startFocus(focusOffer.target);
   };
 
-  const when = dayKey(rec.end) === today ? `today, ${timeOfDay(rec.end)}` : `${shortDate(dayKey(rec.end))}, ${timeOfDay(rec.end)}`;
+  const when = dayOf(rec) === today ? `today, ${timeOfDay(rec.end)}` : `${shortDate(dayOf(rec))}, ${timeOfDay(rec.end)}`;
 
   return (
     <Sheet id="result" eyebrow={isTask ? 'Task' : 'Focus run'} title={isTask ? rec.desc : fresh ? 'Stopped' : when} onClose={close}>
@@ -90,6 +91,21 @@ function ResultSheet({ sheet }) {
         <p class={`result-line ${show(1) ? 'in' : ''}`} id="result-compare">
           {res.compare}
         </p>
+
+        {isTask && rec.ask === 'short' && (
+          <div class={`why result-line ${show(2) ? 'in' : ''}`} id="result-ask">
+            <p class="label">Finished, or stopped partway?</p>
+            <div class="chips">
+              <button type="button" class="chip" id="ask-finished" onClick={() => actions.confirmShort(rec.id, true)}>
+                <span>Finished</span>
+              </button>
+              <button type="button" class="chip" id="ask-partway" onClick={() => actions.confirmShort(rec.id, false)}>
+                <span>Stopped partway</span>
+              </button>
+            </div>
+            <p class="faint small">Until you say, it is left out of your records and targets.</p>
+          </div>
+        )}
 
         {isTask && res.usual && (
           <p class={`result-line ${show(2) ? 'in' : ''}`} id="result-usual">
@@ -111,7 +127,15 @@ function ResultSheet({ sheet }) {
 
         {rec.find && (
           <p class={`result-line find t${rec.find.tier} ${show(3) ? 'in' : ''}`} id="result-find">
-            {rec.find.type === 'hours' || rec.find.type === 'tasks' ? <Stamp kind="good">Milestone</Stamp> : rec.find.tier >= 3 ? <Stamp kind="you">Record</Stamp> : <i class="pip" aria-hidden="true" />}
+            {rec.find.type === 'hours' || rec.find.type === 'tasks' ? (
+              <Stamp kind="good">Milestone</Stamp>
+            ) : rec.find.type === 'week' ? (
+              <Stamp kind="good">Week made</Stamp>
+            ) : rec.find.tier >= 3 ? (
+              <Stamp kind="you">Record</Stamp>
+            ) : (
+              <i class="pip" aria-hidden="true" />
+            )}
             <span>{rec.find.text}</span>
           </p>
         )}
@@ -131,7 +155,7 @@ function ResultSheet({ sheet }) {
             <StepsTable rec={rec} usuals={res.steps.usuals} />
           </div>
         )}
-        {isTask && res.cmp.n >= 1 && rec.why !== 'partway' && (
+        {isTask && res.cmp.n >= 1 && !heldBack(rec) && (
           <div class="sec">
             {/* The numbers cover every similar task; the dots show the latest 60. */}
             <StripChart points={res.cmp.points.slice(-61)} medianMs={res.cmp.n >= 3 ? res.cmp.medianMs : 0} ghostId={rec.target ? rec.target.ghostId : null} />
@@ -142,8 +166,11 @@ function ResultSheet({ sheet }) {
 
         {fresh && sheet.recap && <Recap recap={sheet.recap} />}
 
+        {/* The same optional row on every task card, quick or slow. While the
+            card is still asking whether the task was finished, that question
+            stands in for it. */}
         {isTask
-          ? (res.askWhy || rec.why) && (
+          ? rec.ask !== 'short' && (
               <WhyRow
                 label="Anything different about this one?"
                 options={TASK_WHY}
@@ -304,7 +331,7 @@ function Details({ rec, res, isTask, onDeleted }) {
             <div class="row" key={task.id}>
               <div class="grow">
                 <div class="title small">{task.desc}</div>
-                <div class="sub">{shortDate(dayKey(task.end))}</div>
+                <div class="sub">{shortDate(dayOf(task))}</div>
               </div>
               <span class="num">{clock(task.ms)}</span>
               <button
@@ -376,36 +403,40 @@ function Details({ rec, res, isTask, onDeleted }) {
       )}
 
       {maxCut >= 1 && (
-        <form
-          class="start-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const n = Math.floor(Number(mins));
-            if (!n || n < 1 || n > maxCut) {
-              ui.toast(`Enter a number of minutes from 1 to ${maxCut}.`);
-              return;
-            }
-            actions.shorten(rec.id, rec.ms - n * MIN);
-            setMins('');
-            ui.toast('End time moved earlier. The entry is marked as edited.');
-          }}
-        >
-          <input
-            id="edit-cut"
-            class="field"
-            type="number"
-            inputmode="numeric"
-            min="1"
-            max={maxCut}
-            placeholder="Left it running? Minutes to take off"
-            value={mins}
-            onInput={(e) => setMins(e.currentTarget.value)}
-            aria-label="Minutes to take off the end"
-          />
-          <button type="submit" class="btn" disabled={!mins}>
-            Shorten
-          </button>
-        </form>
+        <div>
+          <label class="label" for="edit-cut">
+            Left it running? Minutes to take off the end
+          </label>
+          <form
+            class="start-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const n = Math.floor(Number(mins));
+              if (!n || n < 1 || n > maxCut) {
+                ui.toast(`Enter a number of minutes from 1 to ${maxCut}.`);
+                return;
+              }
+              actions.shorten(rec.id, rec.ms - n * MIN);
+              setMins('');
+              ui.toast('End time moved earlier. The entry is marked as edited.');
+            }}
+          >
+            <input
+              id="edit-cut"
+              class="field"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              max={maxCut}
+              placeholder="Minutes"
+              value={mins}
+              onInput={(e) => setMins(e.currentTarget.value)}
+            />
+            <button type="submit" class="btn" disabled={!mins}>
+              Shorten
+            </button>
+          </form>
+        </div>
       )}
       <p class="faint small">An end time can only be moved earlier. Edited entries stay on the boards with a tag and are not used to set targets.</p>
 

@@ -6,8 +6,13 @@
 // gets beaten about seven times in ten. A miss makes the next target easier
 // by more than twice as much as a win makes it harder, and the target that
 // follows a miss is never harder than the one just missed. After two misses
-// in a row the target is held to what recent runs actually reached, so in a
-// bad stretch the targets come down to meet the person within two timers.
+// in a row the target is set from what the last few timers actually took
+// (for a task: a little over the slower of the last two of its kind, which
+// the source line names), so in a bad stretch the targets come down to meet
+// the person within two timers.
+//
+// A focus target is a whole number of minutes, rounded down, so the number
+// on the Start button is exactly the one that is raced.
 //
 // Records store the target they were given (rec.target):
 //   { ms, basis, ghostId, ghostDesc, ghostDay, harder, eased }
@@ -23,16 +28,18 @@
 //   harder true when the person swapped to the harder option themselves
 //   eased  true when it was set while targets were being eased
 //   days   14 when a worked-out target used only the last 14 days
-//   over   true when it is a little over the one earlier time of the kind
-//          (ghostDesc and ghostDay then name that entry)
+//   over   true when it is a little over one earlier time of the kind: the
+//          only one there is, or the slower of the last two while the target
+//          is held (ghostDesc and ghostDay then name that entry)
 //
 // 'ghost', 'scaled' and 'capped' targets move the difficulty. The fixed
 // short ones do not: they are deliberately easy and must not make later
 // targets harder.
 
-import { dayKey, daysBetween, weekdayOf, weekStart, relDay, MIN } from './time.js';
+import { dayKey, dayOf, daysBetween, weekdayOf, weekStart, relDay, MIN } from './time.js';
 import { similarTo } from './similarity.js';
 import { median, quantile } from './stats.js';
+import { heldBack, comparable } from './rules.js';
 
 export const P_START = 0.7;
 export const P_MIN = 0.5;
@@ -48,9 +55,9 @@ export const MIN_SAVED_MS = 2 * MIN;
 const COUNTED = new Set(['ghost', 'scaled', 'capped']);
 
 // Does this record's outcome count towards difficulty? Not when the end
-// time was set by hand, and not when the task was stopped partway: a short
-// time there is not a fast one.
-const counts = (rec) => Boolean(rec.target) && COUNTED.has(rec.target.basis) && !rec.edited && rec.why !== 'partway';
+// time was set by hand, and not when the task was stopped partway (or may
+// have been): a short time there is not a fast one.
+const counts = (rec) => Boolean(rec.target) && COUNTED.has(rec.target.basis) && !rec.edited && !heldBack(rec);
 
 /** Did this record beat its target? null when it had none to beat. */
 export function beatTarget(rec) {
@@ -112,7 +119,7 @@ export function recentRecord(recs, n = 8) {
 
 // Entries with a hand-set end time, marked as a bigger job than usual, or
 // stopped partway stay in the log but are not used to set targets.
-const usable = (rec) => !rec.edited && rec.why !== 'bigger' && rec.why !== 'partway';
+const usable = comparable;
 
 // The target of the most recent counted record, if that record missed it;
 // otherwise 0. The next target must be no harder than this. `recs` is
@@ -126,7 +133,7 @@ function lastMissed(recs) {
   }
   return 0;
 }
-const ageDays = (rec, today) => daysBetween(dayKey(rec.end), today);
+const ageDays = (rec, today) => daysBetween(dayOf(rec), today);
 const band = (ts) => {
   const h = new Date(ts).getHours();
   return h < 12 ? 0 : h < 18 ? 1 : 2;
@@ -141,7 +148,7 @@ function pickPreferred(cands, today, now, sameBand = false) {
     const age = ageDays(r, today);
     let s = 0;
     if (age >= 5 && age <= 9) s += 4;
-    if (weekdayOf(dayKey(r.end)) === wd) s += 2;
+    if (weekdayOf(dayOf(r)) === wd) s += 2;
     if (sameBand && band(r.start) === band(now)) s += 1;
     return s;
   };
@@ -154,7 +161,7 @@ function ghostTarget(rec) {
     basis: 'ghost',
     ghostId: rec.id,
     ghostDesc: rec.desc || '',
-    ghostDay: dayKey(rec.end),
+    ghostDay: dayOf(rec),
   };
 }
 
@@ -180,29 +187,37 @@ function taskPool(similar, today, recentOnly) {
  *   taskList    finished tasks
  *   opts.p      difficulty from difficulty(taskList)
  *   opts.eased  targets are being eased: draw from the last 14 days
- *   opts.missRun  misses in a row on task targets (from recentRecord); at
- *               two or more the target comes from the slow end of the
- *               last 14 days
+ *   opts.missRun  misses in a row on targets for this kind of task. Worked
+ *               out here from the similar tasks unless given. At two or
+ *               more the target comes from the slow end of the last 14
+ *               days. Misses on other kinds of task do not count: one slow
+ *               afternoon must not loosen every target there is.
  *   opts.unlike pairs marked "not similar" (see similarity.js)
  *   opts.lastGhostId  the previous target's entry, to avoid repeating it
- * Returns { target, similar, pool, usualMs, harder }:
+ * Returns { target, similar, pool, usualMs, harder, count }:
  *   target   the target object (ms 0 and basis 'first' when nothing similar
  *            exists)
- *   similar  [{ task, score }] everything similar, best match first
+ *   similar  [{ task, score }] the 30 best matches, best first
  *   pool     the tasks the target was drawn from
  *   usualMs  median of the pool (0 if empty)
  *   harder   an alternative at the usual time, or null when that would not
  *            be harder
+ *   count    how many earlier tasks this one will be compared with on its
+ *            result card (every similar one that is fit to compare)
  */
 export function taskTarget(desc, taskList, now, opts = {}) {
   const today = dayKey(now);
-  const held = (opts.missRun || 0) >= 2;
+  const every = similarTo(desc, taskList, { unlike: opts.unlike, limit: Infinity });
+  const similar = every.slice(0, 30);
+  const count = every.filter((x) => comparable(x.task)).length;
+  const oldestFirst = similar.map((x) => x.task).sort((a, b) => a.end - b.end);
+  const missRun = opts.missRun ?? recentRecord(oldestFirst).missRun;
+  const held = missRun >= 2;
   const eased = Boolean(opts.eased) || held;
-  const similar = similarTo(desc, taskList, { unlike: opts.unlike });
   const pool = taskPool(similar, today, eased);
   const n = pool.length;
   if (!n) {
-    return { target: { ms: 0, basis: 'first' }, similar, pool, usualMs: 0, harder: null };
+    return { target: { ms: 0, basis: 'first' }, similar, pool, usualMs: 0, harder: null, count };
   }
   const times = pool.map((t) => t.ms);
   const usualMs = median(times);
@@ -213,7 +228,7 @@ export function taskTarget(desc, taskList, now, opts = {}) {
   if (n === 1) {
     // One earlier time is both the slowest and the best of its kind. Aim a
     // little over it, so the second go is not a race against a record.
-    target = { ms: Math.round((1.15 * pool[0].ms) / 1000) * 1000, basis: 'scaled', over: true, ghostDesc: pool[0].desc || '', ghostDay: dayKey(pool[0].end) };
+    target = { ms: Math.round((1.15 * pool[0].ms) / 1000) * 1000, basis: 'scaled', over: true, ghostDesc: pool[0].desc || '', ghostDay: dayOf(pool[0]) };
   } else if (n === 2) {
     // Too few to speak of a usual time: aim at the slower of them.
     target = ghostTarget(pool[0].ms >= pool[1].ms ? pool[0] : pool[1]);
@@ -239,9 +254,7 @@ export function taskTarget(desc, taskList, now, opts = {}) {
     }
   }
   if (eased) target.eased = true;
-  const recent = similar
-    .map((x) => x.task)
-    .sort((a, b) => b.end - a.end);
+  const recent = [...oldestFirst].reverse();
   // After two misses in a row, hold the target to what the last tasks of
   // this kind actually took: a little over the slower of the last two, and
   // after a third miss over the slowest of the last three. The pool may
@@ -249,11 +262,18 @@ export function taskTarget(desc, taskList, now, opts = {}) {
   // what the person is doing now. One freak long task does not set the
   // target by itself: the slower time counts for at most twice the quicker.
   if (held) {
-    const last = recent.filter(usable).slice(0, (opts.missRun || 0) >= 3 ? 3 : 2).map((t) => t.ms);
+    const lastRecs = recent.filter(usable).slice(0, missRun >= 3 ? 3 : 2);
+    const last = lastRecs.map((t) => t.ms);
     if (last.length >= 2) {
-      const slow = Math.min(Math.max(...last), 2 * (last.length === 3 ? median(last) : Math.min(...last)));
+      const slowest = lastRecs.reduce((a, b) => (b.ms > a.ms ? b : a));
+      const slow = Math.min(slowest.ms, 2 * (last.length === 3 ? median(last) : Math.min(...last)));
       const cap = Math.round((last.length === 3 ? 1.2 : 1.15) * slow);
-      if (cap > target.ms) target = { ms: cap, basis: 'capped', eased: true };
+      if (cap > target.ms) {
+        target = { ms: cap, basis: 'capped', eased: true };
+        // The source line names the entry the time is taken from, unless it
+        // was a freak long one that had to be cut down.
+        if (slow === slowest.ms) Object.assign(target, { over: true, ghostDesc: slowest.desc || '', ghostDay: dayOf(slowest) });
+      }
     }
   }
   // The target after a miss is never harder than the one just missed: the
@@ -266,7 +286,7 @@ export function taskTarget(desc, taskList, now, opts = {}) {
     if (eased) target.eased = true;
   }
   const harder = n >= 3 && usualMs < target.ms * 0.97 ? { ms: usualMs, basis: 'scaled', harder: true } : null;
-  return { target, similar, pool, usualMs, harder };
+  return { target, similar, pool, usualMs, harder, count };
 }
 
 /** The target stored on a task that is broken into steps: none to race. */
@@ -277,7 +297,8 @@ export function stepsTarget() {
 /**
  * Marks for a running task, shortest first: the target, then the slow end
  * of the usual range for this kind. Past that the screen shows the time and
- * nothing else; a task that is running long is never told so mid-run.
+ * nothing else; a task that is running long is never told so in words (the
+ * bar just stops filling once the target has passed).
  * Each is { ms, kind:'target'|'range', label }.
  */
 export function taskMarks(target, pool) {
@@ -337,7 +358,13 @@ export function focusTarget(runs, now, opts = {}) {
   const clamp = (ms, cap = FOCUS_CAP) => Math.min(cap, Math.max(floor, Math.round(ms)));
   // The target after a miss is never longer than the one just missed.
   const missed = lastMissed([...runs].reverse());
-  const result = (target, harder = null) => ({ target, pool, usualMs, harder });
+  // Whole minutes, rounded down: what the button says is what is raced.
+  const whole = (t) => (t.ms % MIN ? { ...t, ms: Math.max(MIN_SAVED_MS, Math.floor(t.ms / MIN) * MIN) } : t);
+  const result = (given, alt = null) => {
+    const target = whole(given);
+    const harder = alt ? whole(alt) : null;
+    return { target, pool, usualMs, harder: harder && harder.ms > target.ms ? harder : null };
+  };
   const fixed = (ms) => result({ ms: missed ? Math.min(ms, missed) : ms, basis: 'start', eased: true });
 
   // The first run back after days away must not be a miss: a small fixed
@@ -412,7 +439,7 @@ export function shortStartTarget() {
 export function focusMarks(runs, now, target, opts = {}) {
   const today = dayKey(now);
   const ranked = runs;
-  const week = ranked.filter((r) => weekStart(dayKey(r.end)) === weekStart(today)).sort((a, b) => b.ms - a.ms);
+  const week = ranked.filter((r) => weekStart(dayOf(r)) === weekStart(today)).sort((a, b) => b.ms - a.ms);
   const month = ranked.filter((r) => ageDays(r, today) < 30).sort((a, b) => b.ms - a.ms);
   const all = [...ranked].sort((a, b) => b.ms - a.ms);
   const ord = ['1st', '2nd', '3rd'];
@@ -507,6 +534,10 @@ export function targetSource(target, today) {
       return target.ghostDesc ? `From \u2018${target.ghostDesc}\u2019, ${when}` : `From your run ${when === 'today' ? 'earlier today' : when}`;
     }
     case 'capped':
+      if (target.over && target.ghostDay) {
+        const when = relDay(target.ghostDay, today);
+        return target.ghostDesc ? `A little over \u2018${target.ghostDesc}\u2019, ${when}` : `A little over your time ${when}`;
+      }
       return 'Set from your last few times';
     case 'start':
       return 'A short one to get going';

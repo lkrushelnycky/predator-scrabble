@@ -3,14 +3,16 @@
 // the same weight as a day off: the app does not know what happened and
 // does not call it missed.
 
-import { useState } from 'preact/hooks';
-import { habits, checkValue } from '../core/model.js';
-import { dayKey, addDays, weekStart, weekdayShort, weekdayOf, weekdayName, shortDate } from '../core/time.js';
+import { useMemo, useState } from 'preact/hooks';
+import { habits, checkValue, hasFlag } from '../core/model.js';
+import { dayKey, addDays, weekStart, weekdayShort, weekdayOf, weekdayName, shortDate, relDay } from '../core/time.js';
 import { habitSummary, habitGrid, isDue } from '../core/stats.js';
-import { gapTest } from '../core/game.js';
+import { gapTest, openBoxes, activeToday } from '../core/game.js';
 import { useApp } from './app.jsx';
 import { useNow } from './bits.jsx';
 import { Icon } from './icons.jsx';
+import { StarterChips } from './run.jsx';
+import { pref, setPref } from './device.js';
 
 const STATE_WORD = {
   done: 'done',
@@ -68,7 +70,14 @@ export function Habits() {
   const { state, ui } = useApp();
   const now = useNow(60_000);
   const today = dayKey(now);
-  const [earlier, setEarlier] = useState(false);
+  // The earlier weeks are open from the start once a habit has a week of
+  // history, so the grid is on the page without a tap. Opening or closing
+  // them is remembered on this device.
+  const [earlierPref, setEarlierPref] = useState(() => pref('habits-earlier', null));
+  const setEarlier = (v) => {
+    setEarlierPref(v);
+    setPref('habits-earlier', v);
+  };
   const inGap = gapTest(state, now);
   const valueOf = (id, d) => checkValue(state, id, d);
   const all = habits(state);
@@ -76,6 +85,7 @@ export function Habits() {
   const paused = all.filter((h) => h.archived);
   const monday = weekStart(today);
   const cols = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
+  const earlier = earlierPref === null ? live.some((h) => dayKey(h.created) < monday) : earlierPref;
 
   return (
     <>
@@ -93,14 +103,7 @@ export function Habits() {
               No habits yet. Add one for each thing you want to tick off on the days it happens: a class you attend, the gym. Each gets a row here and a box on Run on the days it is due.
             </p>
             <div class="chips" style={{ marginTop: '10px' }}>
-              <button type="button" class="chip" onClick={() => ui.openSheet({ type: 'habit', preset: { name: 'Class', days: [false, true, false, true, false, true, false] } })}>
-                <Icon name="plus" size={14} />
-                <span>Class</span>
-              </button>
-              <button type="button" class="chip" onClick={() => ui.openSheet({ type: 'habit', preset: { name: 'Gym', days: [false, true, true, true, true, true, false] } })}>
-                <Icon name="plus" size={14} />
-                <span>Gym</span>
-              </button>
+              <StarterChips taken={all.map((h) => h.name)} other={false} />
             </div>
           </div>
         ) : (
@@ -126,8 +129,9 @@ export function Habits() {
                       <span>{h.name}</span>
                       <Icon name="edit" size={14} />
                     </button>
+                    {/* Never a zero: with nothing ticked the week line below speaks instead. */}
                     <span class="habit-count num">
-                      {sum.of >= 2 ? `${sum.done} of last ${sum.of}` : ''}
+                      {sum.of >= 2 && sum.done > 0 ? `${sum.done} of last ${sum.of}` : ''}
                     </span>
                   </div>
                   <div class="grid-row" role="row">
@@ -162,6 +166,7 @@ export function Habits() {
             </span>
           </div>
         )}
+        {live.length > 0 && <Backfill now={now} />}
         {live.length > 0 && (
           <p class="faint small">
             Tap a box to tick it. Tap again if it did not apply that day (class cancelled, away, ill): it is then left out of the count. A third tap clears it. After
@@ -186,7 +191,9 @@ export function Habits() {
                 <div class="history" key={h.id}>
                   <div class="habit-head">
                     <span class="habit-name static">{h.name}</span>
-                    <span class="habit-count num">{sum.of ? `${sum.done} of ${sum.of} due days` : ''}{sum.bestRun >= 3 ? ` · best run ${sum.bestRun}` : ''}</span>
+                    <span class="habit-count num">
+                      {[sum.done > 0 ? `${sum.done} of ${sum.of} due days` : '', sum.bestRun >= 3 ? `best: ${sum.bestRun} in a row` : ''].filter(Boolean).join(' · ')}
+                    </span>
                   </div>
                   <div class="heat" role="table" aria-label={`${h.name}, last 8 weeks`}>
                     {weeks.map((w) => {
@@ -225,5 +232,46 @@ export function Habits() {
         </section>
       )}
     </>
+  );
+}
+
+/**
+ * Earlier open boxes from the last week, as chips: "tap any that happened,
+ * leave the rest". It lives here, with the grid, and only shows once
+ * something has been done today; the home screen never lists past boxes.
+ */
+function Backfill({ now }) {
+  const { state, actions, ui } = useApp();
+  const today = dayKey(now);
+  const key = `hide-backfill:${today}`;
+  const open = useMemo(() => openBoxes(state, now), [state.rev, today]);
+  // The boxes of this week are already in the grid above.
+  const monday = weekStart(today);
+  const show = open.filter((o) => o.day < monday).slice(-6);
+  if (!show.length || !activeToday(state, now) || hasFlag(state, key)) return null;
+  return (
+    <div id="backfill">
+      <p class="muted small">Some days last week have open boxes. Tap any that happened and leave the rest.</p>
+      <div class="chips">
+        {show.map(({ habit, day }) => (
+          <button
+            key={habit.id + day}
+            type="button"
+            class="chip"
+            onClick={() => {
+              const fb = actions.setHabitDay(habit, day, 1);
+              if (fb) ui.toast(fb.text);
+            }}
+          >
+            <span>
+              {habit.name}, {relDay(day, today)}
+            </span>
+          </button>
+        ))}
+        <button type="button" class="chip ghosty" onClick={() => actions.dismiss(key)}>
+          <span>Hide</span>
+        </button>
+      </div>
+    </div>
   );
 }

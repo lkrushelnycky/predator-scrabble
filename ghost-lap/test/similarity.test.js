@@ -1178,11 +1178,29 @@ describe('suggestions()', () => {
     assert.equal(g.steps, null);
   });
 
+  test('the usual and fastest times leave out entries that are not fit to compare', () => {
+    const { list, add } = log();
+    add('calc pset', 9, 50 * MIN);
+    add('calc pset', 7, 40 * MIN);
+    add('calc pset', 5, 60 * MIN);
+    add('calc pset', 4, 5 * MIN).why = 'partway';
+    add('calc pset', 3, 300 * MIN).why = 'bigger';
+    add('calc pset', 2, 4 * MIN).edited = 1;
+    add('calc pset', 1, 3 * MIN).ask = 'short';
+    const [g] = suggestions('', list, 6, NOW);
+    assert.deepEqual([g.count, g.timed, g.medianMs, g.fastestMs], [7, 3, 50 * MIN, 40 * MIN]);
+    // A kind with nothing fit to compare has no times at all.
+    const only = log();
+    only.add('thesis intro', 1, 9 * MIN).why = 'partway';
+    const [h] = suggestions('', only.list, 6, NOW);
+    assert.deepEqual([h.count, h.timed, h.medianMs, h.fastestMs], [1, 0, 0, 0]);
+  });
+
   test('returns the documented fields and not the internal rank', () => {
     const { list, add } = log();
     add('calc hw', 1);
     const [only] = suggestions('', list, 6, NOW);
-    for (const k of ['desc', 'count', 'lastEnd', 'lastId', 'medianMs', 'fastestMs', 'steps']) assert.ok(k in only, k);
+    for (const k of ['desc', 'count', 'timed', 'lastEnd', 'lastId', 'medianMs', 'fastestMs', 'steps']) assert.ok(k in only, k);
     assert.ok(!('rank' in only));
     assert.ok(!('norm' in only) && !('toks' in only) && !('times' in only));
   });

@@ -4,12 +4,12 @@
 // opening the app and a running timer.
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { tasks, activeHabits, checkValue, taskElapsed, focusElapsed, hasFlag } from '../core/model.js';
-import { dayKey, clock, words, shortDate, relDay, weekdayShort, weekdayOf, timeOfDay, MIN } from '../core/time.js';
+import { tasks, focusRuns, habits, activeHabits, checkValue, taskElapsed, focusElapsed, hasFlag } from '../core/model.js';
+import { dayKey, dayOf, clock, words, shortDate, relDay, weekdayShort, weekdayOf, timeOfDay, MIN } from '../core/time.js';
 import { suggestions } from '../core/similarity.js';
 import { targetSource, markStatus, marksBetween } from '../core/targets.js';
 import { isDue } from '../core/stats.js';
-import { statusLine, week, weekLine, totalLine, eased, queued, openBoxes, activeToday, MIN_SAVED_MS } from '../core/game.js';
+import { statusLine, week, weekLine, totalLine, eased, queued, MIN_SAVED_MS } from '../core/game.js';
 import { patternReady } from '../core/insights.js';
 import { useApp } from './app.jsx';
 import { Clock, useNow } from './bits.jsx';
@@ -26,7 +26,9 @@ export function Run() {
   const staleFocus = a.focus && actions.isStale('focus', now);
   const taskRunning = a.task && !staleTask;
   const focusRunning = a.focus && !staleFocus;
-  const empty = !state.log.size && !state.habits.size;
+  // Deleted entries stay in the state as markers; only live ones count.
+  const entries = tasks(state).length + focusRuns(state).length;
+  const empty = !entries && !habits(state).length;
 
   return (
     <div class="cols">
@@ -43,10 +45,10 @@ export function Run() {
       </div>
       <div class="col">
         <TodayHabits now={now} />
-        <Backfill now={now} />
+        {!empty && <HabitStarters />}
         <WeekFooter now={now} />
         {empty && <FirstRun />}
-        <HomeTip />
+        {entries >= 3 && <HomeTip />}
       </div>
     </div>
   );
@@ -57,7 +59,9 @@ export function Run() {
 function Status({ now }) {
   const { state, actions } = useApp();
   const isEased = eased(state, now);
-  const offer = state.active.focus ? null : actions.offerFocus(now);
+  // The target named here is the one on the Start button, which is also
+  // shown while a focus run that was left on waits to be resolved.
+  const offer = state.active.focus && !actions.isStale('focus', now) ? null : actions.offerFocus(now);
   const ready = patternReady(state, now, { eased: isEased });
   const liveToday = liveActive(state, now);
   const text = statusLine(state, now, {
@@ -75,6 +79,10 @@ function Status({ now }) {
 
 const liveActive = (state, now) =>
   taskElapsed(state.active.task, now) >= MIN_SAVED_MS || focusElapsed(state.active.focus, now) >= MIN_SAVED_MS;
+
+// Said when a new timer is started over one that was left running and there
+// was no end time to go by.
+const DROPPED = 'The timer that was left running had no end time to go by, so it was not logged.';
 
 // ------------------------------------------------------------------ starting a task
 
@@ -110,9 +118,13 @@ function TaskStart({ now }) {
     setEditing(false);
   };
   // Start from a chip: one tap, with the steps that task had last time.
+  const started = (res) => {
+    if (res) reset();
+    if (res === 'dropped') ui.toast(DROPPED);
+  };
   const startKnown = (d, steps) => {
     const names = steps || (actions.offerTask(d, now).steps || {}).names || null;
-    if (actions.startTask(d, { steps: names })) reset();
+    started(actions.startTask(d, { steps: names }));
   };
   const useHarder = harder && offer && offer.harder;
   const target = offer ? (useHarder ? offer.harder : offer.target) : null;
@@ -126,7 +138,7 @@ function TaskStart({ now }) {
         class="start-form"
         onSubmit={(e) => {
           e.preventDefault();
-          if (text && actions.startTask(text, { target, steps: stepNames })) reset();
+          if (text) started(actions.startTask(text, { target, steps: stepNames }));
         }}
       >
         <label class="eyebrow" id="task-h" for="task-desc">
@@ -160,7 +172,7 @@ function TaskStart({ now }) {
             <strong>
               {stepNames.length} {stepNames.length === 1 ? 'step' : 'steps'}
             </strong>
-            {stepsMode === 'auto' && suggested ? ` from ‘${suggested.from.desc}’, ${relDay(dayKey(suggested.from.end), today)}` : ''}
+            {stepsMode === 'auto' && suggested ? ` from ‘${suggested.from.desc}’, ${relDay(dayOf(suggested.from), today)}` : ''}
             {': '}
             {stepNames.slice(0, 3).join(', ')}
             {stepNames.length > 3 ? ', …' : ''}. Timed step by step, with no target to race.
@@ -185,13 +197,13 @@ function TaskStart({ now }) {
               <strong class="num">Target {clock(target.ms)}</strong>
               {' · '}
               {targetSource(target, today)}
-              {offer.pool.length > 1 ? ` · ${offer.pool.length} similar` : ''}
+              {offer.count > 1 ? ` · ${offer.count} similar` : ''}
             </span>
           )}
           <span class="links">
             {offer.harder && (
               <button type="button" class="link" onClick={() => setHarder(!harder)}>
-                {harder ? 'Back to the first target' : `Harder: ${clock(offer.harder.ms)}`}
+                {harder ? 'Back to the first target' : `Your usual time instead: ${clock(offer.harder.ms)}`}
               </button>
             )}
             {offer.target.ghostDesc && (
@@ -243,7 +255,7 @@ function TaskStart({ now }) {
               <button key={c.desc} type="button" class="chip" onClick={() => startKnown(c.desc, c.steps)}>
                 <Icon name="play" size={12} />
                 <span>{c.desc}</span>
-                <span class="t">{c.steps ? `${c.steps.length} steps` : words(c.medianMs)}</span>
+                <span class="t">{c.steps ? `${c.steps.length} steps` : c.medianMs ? words(c.medianMs) : ''}</span>
               </button>
             ))}
         </div>
@@ -255,7 +267,7 @@ function TaskStart({ now }) {
 // ------------------------------------------------------------------ starting focus
 
 function FocusStart({ now }) {
-  const { state, actions } = useApp();
+  const { state, actions, ui } = useApp();
   const [harder, setHarder] = useState(false);
   const offer = useMemo(() => actions.offerFocus(now), [state.rev, Math.floor(now / MIN)]);
   const useHarder = harder && offer.harder;
@@ -267,7 +279,14 @@ function FocusStart({ now }) {
       <div class="eyebrow" id="focus-h">
         Focus run{on ? ` · on ‘${on.length > 36 ? `${on.slice(0, 34)}…` : on}’` : ''}
       </div>
-      <button type="button" class="btn primary go block" id="focus-start" onClick={() => actions.startFocus(target)}>
+      <button
+        type="button"
+        class="btn primary go block"
+        id="focus-start"
+        onClick={() => {
+          if (actions.startFocus(target) === 'dropped') ui.toast(DROPPED);
+        }}
+      >
         <Icon name="play" size={18} />
         <span>
           Start focus <span class="go-sub">{'·'} target {words(target.ms)}</span>
@@ -280,11 +299,18 @@ function FocusStart({ now }) {
         <span class="links">
           {offer.harder && (
             <button type="button" class="link" onClick={() => setHarder(!harder)}>
-              {harder ? 'Back to the first target' : `Harder: ${words(offer.harder.ms)}`}
+              {harder ? 'Back to the first target' : `Your usual time instead: ${words(offer.harder.ms)}`}
             </button>
           )}
           {offer.target.ms > 8 * MIN && (
-            <button type="button" class="link" id="focus-short" onClick={() => actions.startShortFocus()}>
+            <button
+              type="button"
+              class="link"
+              id="focus-short"
+              onClick={() => {
+                if (actions.startShortFocus() === 'dropped') ui.toast(DROPPED);
+              }}
+            >
               Just 5 min
             </button>
           )}
@@ -526,6 +552,12 @@ function StaleRow({ slot }) {
   const today = dayKey(Date.now());
   const when = (ts) => (dayKey(ts) === today ? timeOfDay(ts) : `${shortDate(dayKey(ts))}, ${timeOfDay(ts)}`);
   const what = slot === 'task' ? `‘${a.desc}’` : 'A focus run';
+  // "Just now": it really did run until this moment. It is saved in full and
+  // gets its card like any other.
+  const endNow = () => {
+    const out = slot === 'task' ? actions.finishTask() : actions.stopFocus();
+    if (out && !out.tooShort) ui.openSheet({ type: 'result', fresh: true, ...out });
+  };
   const pad = (n) => String(n).padStart(2, '0');
   const local = (ts) => {
     const d = new Date(ts);
@@ -538,10 +570,13 @@ function StaleRow({ slot }) {
       </p>
       <div class="chips">
         {suggested > 0 && (
-          <button type="button" class="chip" onClick={() => actions.resolveStale(slot, suggested)}>
-            <span>{when(suggested)}, when this was last open</span>
+          <button type="button" class="chip" id={`stale-${slot}-seen`} onClick={() => actions.resolveStale(slot, suggested)}>
+            <span>{when(suggested)}, when this was last on screen</span>
           </button>
         )}
+        <button type="button" class="chip" id={`stale-${slot}-now`} onClick={endNow}>
+          <span>Just now</span>
+        </button>
         <button type="button" class="chip" onClick={() => setPicking(!picking)}>
           <span>Pick a time</span>
         </button>
@@ -622,41 +657,6 @@ function TodayHabits({ now }) {
   );
 }
 
-/** Earlier open boxes, offered only once something has been done today. */
-function Backfill({ now }) {
-  const { state, actions, ui } = useApp();
-  const today = dayKey(now);
-  const key = `hide-backfill:${today}`;
-  const open = useMemo(() => openBoxes(state, now), [state.rev, today]);
-  if (!open.length || !activeToday(state, now) || hasFlag(state, key)) return null;
-  const show = open.slice(-6);
-  return (
-    <section class="sec" aria-label="Earlier days">
-      <p class="muted small">Some earlier days have open boxes. Tap any that happened and leave the rest.</p>
-      <div class="chips">
-        {show.map(({ habit, day }) => (
-          <button
-            key={habit.id + day}
-            type="button"
-            class="chip"
-            onClick={() => {
-              const fb = actions.setHabitDay(habit, day, 1);
-              if (fb) ui.toast(fb.text);
-            }}
-          >
-            <span>
-              {habit.name}, {relDay(day, today)}
-            </span>
-          </button>
-        ))}
-        <button type="button" class="chip ghosty" onClick={() => actions.dismiss(key)}>
-          <span>Hide</span>
-        </button>
-      </div>
-    </section>
-  );
-}
-
 function WeekFooter({ now }) {
   const { state } = useApp();
   const wk = week(state, now, { liveToday: liveActive(state, now) });
@@ -684,6 +684,56 @@ function WeekFooter({ now }) {
   );
 }
 
+// The two habits the request for this app named, one tap each.
+export const HABIT_PRESETS = [
+  { name: 'Class', days: [false, true, false, true, false, true, false] },
+  { name: 'Gym', days: [false, true, true, true, true, true, false] },
+];
+
+/** Chips that open the habit editor: the presets not yet in use, then a blank one. */
+export function StarterChips({ taken = [], other = true }) {
+  const { ui } = useApp();
+  const used = new Set(taken.map((n) => n.trim().toLowerCase()));
+  return (
+    <>
+      {HABIT_PRESETS.filter((p) => !used.has(p.name.toLowerCase())).map((p) => (
+        <button key={p.name} type="button" class="chip" onClick={() => ui.openSheet({ type: 'habit', preset: p })}>
+          <Icon name="plus" size={14} />
+          <span>{p.name}</span>
+        </button>
+      ))}
+      {other && (
+        <button type="button" class="chip" onClick={() => ui.openSheet({ type: 'habit' })}>
+          <Icon name="plus" size={14} />
+          <span>Something else</span>
+        </button>
+      )}
+    </>
+  );
+}
+
+/**
+ * After the first habit is added, the other starters stay one tap away
+ * until both are in use, there are three habits, or the row is hidden.
+ */
+function HabitStarters() {
+  const { state, actions } = useApp();
+  const all = habits(state);
+  const names = all.map((h) => h.name);
+  const left = HABIT_PRESETS.filter((p) => !names.some((n) => n.trim().toLowerCase() === p.name.toLowerCase()));
+  if (!all.length || all.length >= 3 || !left.length || hasFlag(state, 'tip:starters')) return null;
+  return (
+    <section class="sec" aria-label="More habits">
+      <div class="chips" id="habit-starters">
+        <StarterChips taken={names} />
+        <button type="button" class="chip ghosty" onClick={() => actions.dismiss('tip:starters')}>
+          <span>Hide</span>
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function FirstRun() {
   const { actions, ui } = useApp();
   return (
@@ -693,18 +743,7 @@ function FirstRun() {
           <strong>Habits to tick off.</strong> Add the things you want a box for each day they happen, such as a class or the gym.
         </p>
         <div class="chips" style={{ marginTop: '10px' }}>
-          <button type="button" class="chip" onClick={() => ui.openSheet({ type: 'habit', preset: { name: 'Class', days: [false, true, false, true, false, true, false] } })}>
-            <Icon name="plus" size={14} />
-            <span>Class</span>
-          </button>
-          <button type="button" class="chip" onClick={() => ui.openSheet({ type: 'habit', preset: { name: 'Gym', days: [false, true, true, true, true, true, false] } })}>
-            <Icon name="plus" size={14} />
-            <span>Gym</span>
-          </button>
-          <button type="button" class="chip" onClick={() => ui.openSheet({ type: 'habit' })}>
-            <Icon name="plus" size={14} />
-            <span>Something else</span>
-          </button>
+          <StarterChips />
         </div>
         <p class="small muted" style={{ marginTop: '12px' }}>
           Want to see the boards and charts filled in first?{' '}
@@ -724,10 +763,10 @@ function FirstRun() {
   );
 }
 
-/** Shown once: the app cannot notify, so it has to live where work starts. */
+/** Shown until dismissed, from the third entry on: the app cannot notify, so it has to live where work starts. */
 function HomeTip() {
   const { state, actions } = useApp();
-  if (hasFlag(state, 'tip:home') || state.log.size < 3) return null;
+  if (hasFlag(state, 'tip:home')) return null;
   return (
     <section class="sec">
       <div class="empty">

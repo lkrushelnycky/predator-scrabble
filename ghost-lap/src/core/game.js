@@ -20,10 +20,11 @@
 // Everything here is computed from the log. The only stored pieces are a
 // few timestamps in state.flags.
 
-import { dayKey, addDays, daysBetween, weekStart, weekdayOf, weekdayName, shortDate, MIN, HOUR, DAY, words, clock } from './time.js';
+import { dayKey, dayOf, addDays, daysBetween, weekStart, weekdayOf, weekdayName, shortDate, MIN, HOUR, DAY, words, clock } from './time.js';
 import { tasks, focusRuns, checks, activeHabits, checkValue, hasFlag } from './model.js';
 import { median, isDue, cellState, backAfterMiss, habitSummary } from './stats.js';
 import { recentRecord, MIN_SAVED_MS } from './targets.js';
+import { heldBack, comparable } from './rules.js';
 
 // ------------------------------------------------------------------ activity
 
@@ -44,12 +45,17 @@ function cached(state, key, build) {
 export function activeDays(state) {
   return cached(state, 'activeDays', () => {
     const set = new Set();
-    for (const t of tasks(state)) if (t.ms >= MIN_SAVED_MS) set.add(dayKey(t.end));
-    for (const r of focusRuns(state)) if (r.ms >= MIN_SAVED_MS) set.add(dayKey(r.end));
-    for (const c of checks(state)) if (c.v === 1) set.add(dayKey(c.at || c.u));
+    for (const t of tasks(state)) if (t.ms >= MIN_SAVED_MS) set.add(dayOf(t));
+    for (const r of focusRuns(state)) if (r.ms >= MIN_SAVED_MS) set.add(dayOf(r));
+    for (const c of checks(state)) if (c.v === 1) set.add(checkDay(c));
     return [...set].sort();
   });
 }
+
+// The day a tick was made on (not the day it is for). Stored with the tick
+// by the device that made it; older ticks fall back to their time read on
+// this device's clock.
+const checkDay = (c) => (typeof c.on === 'string' && c.on.length === 10 ? c.on : dayKey(c.at || c.u));
 
 // An absence is measured against the person's own rhythm. Someone who works
 // every Tuesday and Thursday has four empty days every week, and that is
@@ -93,8 +99,8 @@ export function anyToday(state, now) {
   const today = dayKey(now);
   return (
     activeToday(state, now) ||
-    tasks(state).some((t) => dayKey(t.end) === today) ||
-    focusRuns(state).some((r) => dayKey(r.end) === today)
+    tasks(state).some((t) => dayOf(t) === today) ||
+    focusRuns(state).some((r) => dayOf(r) === today)
   );
 }
 
@@ -121,7 +127,7 @@ export function comeback(state, now) {
       if (!isAway(gap, days, i - 1)) continue;
       const since = days[i];
       const activeSince = days.length - i;
-      const done = focusRuns(state).filter((r) => dayKey(r.end) >= since).length;
+      const done = focusRuns(state).filter((r) => dayOf(r) >= since).length;
       if (daysBetween(since, today) > 10 || activeSince > 3 || done >= 4) return null;
       return { away: gap, done, since };
     }
@@ -196,8 +202,8 @@ export function signals(state, now) {
     const aR = countIn(days, rFrom, rTo);
     const aB = countIn(days, bFrom, bTo);
     const all = [...tasks(state), ...focusRuns(state)];
-    const msIn = (from, to) => all.reduce((sum, r) => (dayKey(r.end) >= from && dayKey(r.end) <= to ? sum + r.ms : sum), 0);
-    const runsIn = (from, to) => focusRuns(state).filter((r) => !r.edited && dayKey(r.end) >= from && dayKey(r.end) <= to).map((r) => r.ms);
+    const msIn = (from, to) => all.reduce((sum, r) => (dayOf(r) >= from && dayOf(r) <= to ? sum + r.ms : sum), 0);
+    const runsIn = (from, to) => focusRuns(state).filter((r) => !r.edited && dayOf(r) >= from && dayOf(r) <= to).map((r) => r.ms);
     const out = { activeDays: false, minutes: false, habits: false, targets: false, focusLength: false };
     if (aB >= 8) {
       out.activeDays = aR <= 0.5 * (aB / 4) && aB / 4 - aR >= 2;
@@ -335,7 +341,7 @@ export function milestonesCrossed(before, after) {
 const upMin = (ms) => Math.max(MIN_SAVED_MS, Math.ceil(ms / MIN) * MIN);
 const downMin = (ms) => Math.floor(ms / MIN) * MIN;
 
-/** "37 h 42 min of focus in total. 18 min to 38 hours." or null before the first run. */
+/** "37 h 42 min of focus in total. 2 h 18 min to 40 hours." or null before the first run. */
 export function totalLine(state) {
   const t = totals(state);
   if (!t.runs) return t.tasks ? `${t.tasks} ${t.tasks === 1 ? 'task' : 'tasks'} finished in total.` : null;
@@ -381,7 +387,7 @@ function sinceWhen(day, today) {
  * Returns { type, tier, text }.
  */
 export function bestSince(state, rec, similar = []) {
-  const today = dayKey(rec.end);
+  const today = dayOf(rec);
   if (rec.edited) return null;
   if (rec.kind === 'focus') {
     // Edited runs stay on the boards, so they count here too: the find and
@@ -395,16 +401,16 @@ export function bestSince(state, rec, similar = []) {
       if (earlier.length >= 2) return { type: 'record', tier: 2, text: `Longest of your ${earlier.length + 1} focus runs so far.` };
       return null;
     }
-    const n = daysBetween(dayKey(earlier[at].end), today);
+    const n = daysBetween(dayOf(earlier[at]), today);
     if (n >= 3 && at >= 3) {
-      return { type: 'since', tier: n >= 30 ? 3 : n >= 7 ? 2 : 1, text: `Longest focus run since ${sinceWhen(dayKey(earlier[at].end), today)}.` };
+      return { type: 'since', tier: n >= 30 ? 3 : n >= 7 ? 2 : 1, text: `Longest focus run since ${sinceWhen(dayOf(earlier[at]), today)}.` };
     }
     return null;
   }
-  if (rec.why === 'partway') return null;
+  if (heldBack(rec)) return null;
   const earlier = similar
     .map((x) => x.task)
-    .filter((t) => t.id !== rec.id && !t.edited && t.why !== 'partway' && t.end <= rec.end)
+    .filter((t) => t.id !== rec.id && !t.edited && !heldBack(t) && t.end <= rec.end)
     .sort((a, b) => b.end - a.end);
   const at = earlier.findIndex((t) => t.ms <= rec.ms);
   if (at === -1) {
@@ -414,6 +420,18 @@ export function bestSince(state, rec, similar = []) {
   }
   if (at >= 3) return { type: 'since', tier: 2, text: `Fastest of your last ${at + 1} similar tasks.` };
   return null;
+}
+
+/**
+ * Is this task so much quicker than every earlier one of its kind that it
+ * may have been stopped early? True at under half the quickest of three or
+ * more comparable earlier tasks. Such a result is not ranked until the
+ * person says whether it was finished.
+ *   similar  [{ task, score }]
+ */
+export function veryShort(rec, similar = []) {
+  const earlier = similar.map((x) => x.task).filter((t) => t.id !== rec.id && t.end <= rec.end && comparable(t));
+  return earlier.length >= 3 && rec.ms < 0.5 * Math.min(...earlier.map((t) => t.ms));
 }
 
 /**
@@ -428,8 +446,19 @@ export function findFor(state, rec, ctx) {
   if (rec.ms < MIN_SAVED_MS) return null;
   const c = [];
   const add = (type, tier, text) => c.push({ type, tier, text });
-  const today = dayKey(rec.end);
+  const today = dayOf(rec);
   const after = totals(state);
+  const timers = [...tasks(state), ...focusRuns(state)];
+
+  // The week was made by this timer: it is the first thing entered today,
+  // and today is the third active day. This is the one goal the home screen
+  // names every week, so the card says when it is reached.
+  const wk = week(state, rec.end);
+  const elseToday =
+    timers.some((r) => r.id !== rec.id && r.ms >= MIN_SAVED_MS && dayOf(r) === today) || checks(state).some((x) => x.v === 1 && checkDay(x) === today);
+  if (wk.made && wk.active === WEEK_TARGET && !elseToday && wk.cells.some((x) => x.day === today && x.active)) {
+    add('week', 2, wk.weeksMade > 1 ? `Three active days this week. Weeks made so far: ${wk.weeksMade}.` : 'Three active days this week.');
+  }
 
   for (const m of milestonesCrossed(ctx.before, after)) {
     if (m.kind === 'hours') add('hours', m.big ? 3 : 2, `${m.at / HOUR} ${m.at === HOUR ? 'hour' : 'hours'} of focus in total.`);
@@ -437,7 +466,7 @@ export function findFor(state, rec, ctx) {
   }
   const prior = activeDays(state).filter((d) => d < today);
   const lastDay = prior[prior.length - 1];
-  const timerOn = (day) => [...tasks(state), ...focusRuns(state)].some((r) => r.id !== rec.id && r.ms >= MIN_SAVED_MS && dayKey(r.end) === day);
+  const timerOn = (day) => timers.some((r) => r.id !== rec.id && r.ms >= MIN_SAVED_MS && dayOf(r) === day);
   if (ctx.away >= 3 && ctx.firstToday) {
     add('back', 2, lastDay ? `First timer since ${sinceWhen(lastDay, today)}.` : 'First timer back.');
   } else if (ctx.eased && ctx.firstToday && timerOn(addDays(today, -1)) && !timerOn(addDays(today, -2))) {
@@ -451,11 +480,11 @@ export function findFor(state, rec, ctx) {
   if (rec.kind === 'focus' && !rec.edited) {
     const runs = focusRuns(state);
     const wd = weekdayOf(today);
-    const sameWd = runs.filter((r) => r.id !== rec.id && r.end <= rec.end && weekdayOf(dayKey(r.end)) === wd);
+    const sameWd = runs.filter((r) => r.id !== rec.id && r.end <= rec.end && weekdayOf(dayOf(r)) === wd);
     if (!ctx.eased && sameWd.length >= 3 && sameWd.every((r) => r.ms < rec.ms)) add('weekday', 2, `Your longest run on a ${weekdayName(wd)}.`);
     // Most focus in one day since some earlier day.
     const sums = new Map();
-    for (const r of runs) if (r.end <= rec.end) sums.set(dayKey(r.end), (sums.get(dayKey(r.end)) || 0) + r.ms);
+    for (const r of runs) if (r.end <= rec.end) sums.set(dayOf(r), (sums.get(dayOf(r)) || 0) + r.ms);
     const mine = sums.get(today) || 0;
     const days = [...sums.keys()].filter((d) => d < today).sort().reverse();
     const beaten = days.findIndex((d) => sums.get(d) >= mine);
@@ -481,19 +510,19 @@ export function findFor(state, rec, ctx) {
 
   // No repeat of the same kind of find within the last three timers, except
   // the rare ones.
-  const others = [...tasks(state), ...focusRuns(state)].filter((r) => r.id !== rec.id && r.end <= rec.end);
+  const others = timers.filter((r) => r.id !== rec.id && r.end <= rec.end);
   const recentTypes = others
     .sort((a, b) => b.end - a.end)
     .slice(0, 3)
     .map((r) => r.find && r.find.type);
   const fresh = c.filter((f) => f.tier >= 3 || !recentTypes.includes(f.type));
   if (!fresh.length) return null;
-  // Highest tier wins; among equals the first listed wins (milestones, the
-  // return, then records).
+  // Highest tier wins; among equals the first listed wins (the week, then
+  // milestones, the return, then records).
   let pick = fresh[0];
   for (const f of fresh) if (f.tier > pick.tier) pick = f;
   // The full celebration happens at most once a day.
-  if (pick.tier >= 3 && others.some((r) => dayKey(r.end) === today && r.find && r.find.tier >= 3)) pick = { ...pick, tier: 2 };
+  if (pick.tier >= 3 && others.some((r) => dayOf(r) === today && r.find && r.find.tier >= 3)) pick = { ...pick, tier: 2 };
   return pick;
 }
 
@@ -504,7 +533,7 @@ export function findFor(state, rec, ctx) {
  *      today's due habits
  *   0  an ordinary check
  * The text ends with the rolling count ("6 of last 8.") once there are two
- * boxes to count and the ticked one is among them.
+ * boxes to count, the ticked one is among them, and the tick raised it.
  */
 export function checkFeedback(state, habit, day, now) {
   const today = dayKey(now);
@@ -513,7 +542,11 @@ export function checkFeedback(state, habit, day, now) {
   const sum = habitSummary(habit, valueOf, today, { inGap });
   // A box ticked further back than the count reaches: plain, with no count.
   if (!sum.done) return { tier: 0, text: `${habit.name} checked.` };
-  const count = sum.of >= 2 ? ` ${sum.done} of last ${sum.of}.` : '';
+  // The count is given only when this tick raised it. The window is a fixed
+  // number of boxes, so a new tick can push an older one out and leave the
+  // number where it was; printing it then would read as "no progress".
+  const was = habitSummary(habit, (id, d) => (id === habit.id && d === day ? 0 : valueOf(id, d)), today, { inGap });
+  const count = sum.of >= 2 && sum.done > was.done ? ` ${sum.done} of last ${sum.of}.` : '';
   if (day <= today && isDue(habit, day) && backAfterMiss(habit, valueOf, day, today, inGap)) {
     let last = null;
     for (let i = 1; i <= 120 && !last; i++) {
@@ -623,14 +656,14 @@ export function lastWeekRecap(state, now) {
   const to = addDays(monday, -1);
   const active = countIn(activeDays(state), from, to);
   if (active < 2) return null;
-  const inRange = (ts) => dayKey(ts) >= from && dayKey(ts) <= to;
-  const runs = focusRuns(state).filter((r) => inRange(r.end));
+  const inRange = (r) => dayOf(r) >= from && dayOf(r) <= to;
+  const runs = focusRuns(state).filter(inRange);
   return {
     monday,
     activeDays: active,
     focusMs: runs.reduce((s, r) => s + r.ms, 0),
     bestRunMs: runs.reduce((m, r) => Math.max(m, r.ms), 0),
-    tasks: tasks(state).filter((t) => inRange(t.end)).length,
+    tasks: tasks(state).filter(inRange).length,
     checks: checks(state).filter((c) => c.v === 1 && c.day >= from && c.day <= to).length,
   };
 }
@@ -640,7 +673,7 @@ export function lastWeekRecap(state, now) {
 function focusByDay(state) {
   return cached(state, 'focusByDay', () => {
     const m = new Map();
-    for (const r of focusRuns(state)) m.set(dayKey(r.end), (m.get(dayKey(r.end)) || 0) + r.ms);
+    for (const r of focusRuns(state)) m.set(dayOf(r), (m.get(dayOf(r)) || 0) + r.ms);
     return m;
   });
 }
@@ -699,7 +732,7 @@ export function withinReach(state, now, opts = {}) {
     cands.push({ minutes: need / MIN, order: 2, text: `${words(need)} more focus today passes yesterday’s ${words(downMin(yesterday))}.` });
   }
   const runs = focusRuns(state)
-    .filter((r) => weekStart(dayKey(r.end)) === weekStart(today))
+    .filter((r) => weekStart(dayOf(r)) === weekStart(today))
     .sort((a, b) => b.ms - a.ms);
   if (runs.length >= 3) {
     const need = upMin(runs[2].ms + 1000);
@@ -715,8 +748,8 @@ export function withinReach(state, now, opts = {}) {
 export function todayLine(state, now) {
   const today = dayKey(now);
   const focusMs = focusByDay(state).get(today) || 0;
-  const nRuns = focusRuns(state).filter((r) => dayKey(r.end) === today).length;
-  const nTasks = tasks(state).filter((x) => dayKey(x.end) === today).length;
+  const nRuns = focusRuns(state).filter((r) => dayOf(r) === today).length;
+  const nTasks = tasks(state).filter((x) => dayOf(x) === today).length;
   const due = activeHabits(state).filter((h) => isDue(h, today) || checkValue(state, h.id, today) === 1);
   const done = due.filter((h) => checkValue(state, h.id, today) === 1).length;
   const parts = [];

@@ -481,9 +481,8 @@ async function firstRun(browser, env) {
   });
 
   if (env === ENV.phoneLight) {
-    await known(
+    await check(
       `${tag}: after Class is added from the starter, Gym is still one tap away on Run`,
-      'the starter (Class / Gym / Something else) is shown only while there are no habits at all, so using one chip removes the other two; the second habit has to be typed in from the Habits tab',
       async () => {
         assert.ok((await page.locator('main .chip', { hasText: 'Gym' }).count()) >= 1, `Run now reads: "${(await txt(page)).slice(-150)}"`);
       },
@@ -625,9 +624,8 @@ async function taskFlow(browser, env) {
   });
   await shot(page, `task-result-second-${env.file}`);
 
-  await known(
+  await check(
     `${tag}: the numbers on the comparison line add up`,
-    'the time, the target and the difference are each cut to whole seconds on their own, so the card reads e.g. "3:48 under the target (13:49)" beside a time of 10:00 (a focus card: 31:00, "Target 27:55 passed by 3:04")',
     async () => {
       const line = await txt(page, '#result-compare');
       const m = line.match(/^(\d+:\d\d) under the target \((\d+:\d\d)\)/);
@@ -942,15 +940,14 @@ async function staleTimers(browser, env, full) {
       assert.ok(await page.isVisible('#focus-start'));
     });
     await shot(page, `stale-row-${env.file}`);
-    await check(`${tag}: the row does not block starting another task; the old one is closed and tagged as edited`, async () => {
+    await check(`${tag}: the row does not block starting another task; with no end time to go by, the old one is dropped and the app says so`, async () => {
       await page.fill('#task-desc', 'New thing');
       await page.click('#task-start');
       await page.waitForSelector('#task-finish');
       const s = await snap(page);
       assert.equal(s.active.task.desc, 'New thing');
-      assert.equal(s.log.length, 1);
-      assert.equal(s.log[0].desc, 'Essay outline');
-      assert.equal(s.log[0].edited, 1);
+      assert.equal(s.log.length, 0, 'a guessed length is not logged');
+      assert.match((await toasts(page)).join(' | '), /had no end time to go by, so it was not logged/);
       assert.equal(await count(page, '#stale-task'), 0);
     });
     await ctx.close();
@@ -966,8 +963,8 @@ async function staleTimers(browser, env, full) {
       await page.waitForSelector('#focus-stop');
       const s = await snap(page);
       assert.ok(near(await timerSecs(page, 'Focus time'), 0, 3));
-      assert.equal(s.log.length, 1);
-      assert.equal(s.log[0].edited, 1);
+      assert.equal(s.log.length, 0, 'a guessed length is not logged');
+      assert.match((await toasts(page)).join(' | '), /had no end time to go by, so it was not logged/);
     });
     await ctx.close();
   }
@@ -1035,13 +1032,13 @@ async function staleTimers(browser, env, full) {
 
   {
     const { ctx, page } = await fresh('task');
-    await check(`${tag}: after the app was closed for 9 hours the row offers the time it was last open, and that option logs it`, async () => {
+    await check(`${tag}: after the app was closed for 9 hours the row offers the time it was last on screen, and that option logs it`, async () => {
       await page.clock.fastForward('13:00');
       await page.waitForTimeout(300);
       await leaveFor(page, '09:00:00');
       await page.waitForSelector('#stale-task');
-      const chip = page.locator('#stale-task .chip', { hasText: 'when this was last open' });
-      assert.match(await chip.innerText(), /^14:13, when this was last open$/);
+      const chip = page.locator('#stale-task .chip', { hasText: 'when this was last on screen' });
+      assert.match(await chip.innerText(), /^14:13, when this was last on screen$/);
       await chip.click();
       await page.waitForSelector('#stale-task', { state: 'detached' });
       const s = await snap(page);
@@ -1054,9 +1051,8 @@ async function staleTimers(browser, env, full) {
 
   {
     const { ctx, page } = await fresh('focus');
-    await known(
+    await check(
       `${tag}: a stale focus run seen on two visits is not logged as a nine-hour run when the next run starts`,
-      'the suggested end is always "when this was last open", so on a second visit it is the first visit (when the row was already asking); starting a new run then closes the old one there and a 9 h run tops the all-time board',
       async () => {
         await page.clock.fastForward('13:00');
         await page.waitForTimeout(300);
@@ -1069,10 +1065,12 @@ async function staleTimers(browser, env, full) {
         await page.waitForSelector('#focus-stop');
         const s = await snap(page);
         assert.equal(s.log.length, 1);
+        assert.match(row, /14:13, when this was last on screen/, 'the second visit still offers the time the run was first left');
         await tab(page, 'Boards');
         await page.locator('.seg button', { hasText: 'All time' }).click();
-        await shot(page, `bug-stale-second-visit-board-${env.file}`);
-        assert.ok(s.log[0].ms < 3 * HOUR, `the old run was logged as ${(s.log[0].ms / HOUR).toFixed(1)} h and the all-time board reads "${await txt(page, '#board')}"; the row had read "${row}"`);
+        await shot(page, `stale-second-visit-board-${env.file}`);
+        assert.ok(Math.abs(s.log[0].ms - 13 * MIN) < 5000, `the old run was logged as ${(s.log[0].ms / MIN).toFixed(1)} min and the all-time board reads "${await txt(page, '#board')}"; the row had read "${row}"`);
+        assert.equal(s.log[0].edited, 1);
       },
     );
     await ctx.close();
@@ -1091,11 +1089,11 @@ async function boardsFlow(browser, env) {
   await check(`${tag}: with no data each window and both board modes say what will fill them`, async () => {
     assert.equal(await seg('This week').getAttribute('aria-pressed'), 'true', 'opens on This week');
     assert.equal(await seg('Single runs').getAttribute('aria-pressed'), 'true');
-    assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /^No focus runs yet this week\. The next one is first\.$/);
+    assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /^This week’s board is open\. The next focus run takes the top spot\.$/);
     await seg('30 days').click();
-    assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /^No focus runs in the last 30 days\./);
+    assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /^The 30-day board is open\./);
     await seg('All time').click();
-    assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /^No focus runs yet\. Start one from Run/);
+    assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /^Start a focus run from Run/);
     await seg('Whole days').click();
     assert.equal(await count(page, 'section[aria-labelledby="board-h"] .empty'), 1);
     assert.match(await txt(page, 'section[aria-labelledby="kinds-h"] .empty'), /^No tasks yet\./);
@@ -1182,11 +1180,20 @@ async function boardsFlow(browser, env) {
   });
   await closeSheet(page);
 
-  await check(`${tag}: the recent task log opens and closes`, async () => {
-    await page.locator('main button', { hasText: 'Show the recent task log' }).click();
-    assert.equal(await count(page, '#task-log button.row'), 12);
-    await page.locator('main button', { hasText: 'Hide the recent task log' }).click();
-    assert.equal(await count(page, '#task-log'), 0);
+  await check(`${tag}: the log lists every entry, tasks and focus runs, newest first, and any of them opens its card`, async () => {
+    const all = (await snap(page)).log.sort((a, b) => b.end - a.end);
+    assert.equal(await count(page, '#log button.row'), 8, 'eight rows to begin with');
+    assert.match(await txt(page, '#log-more'), new RegExp(`^Show 30 more of ${all.length}$`));
+    for (let i = 0; i < 20 && (await count(page, '#log-more')); i++) await page.click('#log-more');
+    assert.equal(await count(page, '#log button.row'), all.length, 'every entry is listed');
+    const oldest = all[all.length - 1];
+    await page.locator('#log button.row').last().click();
+    await page.waitForSelector('#result');
+    await page.click('#result-more');
+    assert.ok(await page.isVisible('#edit-delete'), 'and can be corrected or deleted from its card');
+    const text = await txt(page, '#result');
+    await closeSheet(page);
+    if (oldest.kind === 'task') assert.ok(text.toLowerCase().includes(oldest.desc.toLowerCase()), `the card is for "${oldest.desc}": ${text.slice(0, 80)}`);
   });
 
   await check(`${tag}: deleting an entry from its card takes it off the board, and Undo puts it back`, async () => {
@@ -1204,9 +1211,8 @@ async function boardsFlow(browser, env) {
     assert.deepEqual(await rowSecs(), before);
   });
 
-  await known(
+  await check(
     `${tag}: Tasks by kind shows no "fastest" time for a task done in steps`,
-    'README: a task broken into steps gets "no fastest-time records", but the PCR setup row (7 steps) shows one; a run finished without its remaining steps becomes that "fastest"',
     async () => {
       const row = await txt(page, page.locator('section[aria-labelledby="kinds-h"] button.row', { hasText: 'PCR setup' }).first());
       assert.match(row, /in \d+ steps/, 'set-up: the example data has a stepped task');
@@ -1599,9 +1605,8 @@ async function progressDefects(browser, env) {
     assert.match(await txt(page, '#patterns'), /Based on .*, as of Wed 18 Nov\./);
   });
 
-  await known(
+  await check(
     `${tag}: after the example data is removed, Run is back to its first-run state`,
-    'emptiness is tested with state.log.size / state.habits.size, which count deleted entries too: after removing the example data (or deleting your only entry) Run hides the habit starter, shows the "cannot send reminders" tip meant for someone with three entries, and Boards stops offering example data',
     async () => {
       await page.click('#demo-remove');
       await page.click('#demo-remove');
@@ -1682,8 +1687,8 @@ async function layout(browser, env) {
   await page.waitForSelector('#task-desc');
 
   await tab(page, 'Boards');
-  await page.locator('main button', { hasText: 'Show the recent task log' }).click();
-  await screen('Boards with the task log open', 'boards');
+  if (await count(page, '#log-more')) await page.click('#log-more');
+  await screen('Boards with more of the log open', 'boards');
   await tab(page, 'Habits');
   await page.click('#habits-earlier');
   await screen('Habits with earlier weeks open', 'habits');
@@ -1784,8 +1789,8 @@ async function longText(browser, env) {
     await fits();
   });
   await tab(page, 'Boards');
-  await page.locator('main button', { hasText: 'Show the recent task log' }).click();
-  await check(`${tag}: on Boards (board row, kind row, task log) the screen holds`, fits);
+  if (await count(page, '#log-more')) await page.click('#log-more');
+  await check(`${tag}: on Boards (board row, kind row, log) the screen holds`, fits);
   await shot(page, `long-boards-${env.file}`);
   await tab(page, 'Run');
 
@@ -1904,9 +1909,8 @@ async function overlays(browser, env) {
   await page.waitForSelector('#edit-cut');
 
   if (env.vp.width < 860) {
-    await known(
+    await check(
       `${tag}: the hint in the "minutes to take off" box can be read in full`,
-      'the placeholder "Left it running? Minutes to take off" is the only visible label for that box and is cut mid-word at 390px (and more so at 320px)',
       async () => {
         const r = await page.evaluate(() => {
           const el = document.querySelector('#edit-cut');
@@ -2160,7 +2164,7 @@ async function otherDays(browser, env) {
       await loadDemo(page);
       await tab(page, 'Boards');
       assert.equal(await page.locator('.seg button', { hasText: 'This week' }).getAttribute('aria-pressed'), 'true');
-      assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /No focus runs yet this week\. The next one is first\./);
+      assert.match(await txt(page, 'section[aria-labelledby="board-h"] .empty'), /This week’s board is open\. The next focus run takes the top spot\./);
       assert.deepEqual(errors, []);
     });
     await ctx.close();
@@ -2201,6 +2205,199 @@ async function otherDays(browser, env) {
   }
 }
 
+// 12. Results that could flatter: a focus run left on, a task dropped early,
+// and the timer that makes the week.
+async function honesty(browser, env) {
+  const tag = `honest results (${env.name})`;
+  const T0 = new Date(NOW).getTime();
+  const DAYMS = 24 * HOUR;
+  // Finished entries put straight into the log, through the page's own hook.
+  const put = async (page, recs) => {
+    await page.evaluate((list) => {
+      const { store } = window.ghostLap;
+      for (const r of list) store.state.log.set(r.id, { ...r, u: r.end });
+      store.state.rev++;
+      store.commit([]);
+    }, recs);
+    await page.waitForTimeout(250);
+  };
+  const focusRec = (i, daysAgo, minutes) => ({ id: `hf${i}`, kind: 'focus', start: T0 - daysAgo * DAYMS - minutes * MIN, end: T0 - daysAgo * DAYMS, ms: minutes * MIN, note: '', why: '', target: null });
+  const taskRec = (i, daysAgo, minutes, desc) => ({ id: `ht${i}`, kind: 'task', desc, start: T0 - daysAgo * DAYMS - minutes * MIN, end: T0 - daysAgo * DAYMS, ms: minutes * MIN, pausedMs: 0, target: null });
+  const shortRuns = [15, 13, 12, 10, 9, 8].map((d, i) => focusRec(i, d, 5 + (i % 3)));
+  const allErrors = [];
+
+  // A focus run far past anything recent, with the page off screen for most of it.
+  {
+    const { ctx, page, errors } = await open(browser, env);
+    allErrors.push(errors);
+    await put(page, shortRuns);
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await page.clock.fastForward('06:00');
+    await page.waitForTimeout(300);
+    await leaveFor(page, '01:36:00');
+    await check(`${tag}: a focus run of 102 minutes, against recent runs of 5 to 7, is asked about before it is saved or ranked`, async () => {
+      await page.waitForSelector('#stale-focus');
+      assert.equal(await count(page, '#focus-stop'), 0, 'it is not shown as an ordinary running timer');
+      assert.equal(await count(page, '#result'), 0);
+      assert.equal((await snap(page)).log.length, 6, 'nothing is logged yet');
+      assert.match(await txt(page, '#stale-focus-seen'), /^14:06, when this was last on screen$/);
+      assert.equal(await count(page, '#stale-focus-now'), 1);
+    });
+    await shot(page, `honest-left-on-${env.file}`);
+    await check(`${tag}: "when this was last on screen" logs the six minutes, tagged as edited, with no record`, async () => {
+      await page.click('#stale-focus-seen');
+      await page.waitForSelector('#stale-focus', { state: 'detached' });
+      const s = await snap(page);
+      const rec = s.log.find((r) => !r.id.startsWith('hf'));
+      assert.ok(rec && Math.abs(rec.ms - 6 * MIN) < 5000, `logged ${rec && Math.round(rec.ms / 1000)} s`);
+      assert.equal(rec.edited, 1);
+      assert.ok(!rec.find, 'no find');
+      assert.equal(await count(page, '#result'), 0, 'and no celebration');
+    });
+    await ctx.close();
+  }
+  {
+    const { ctx, page, errors } = await open(browser, env);
+    allErrors.push(errors);
+    await put(page, shortRuns);
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await age(page, 'focus', 102);
+    await check(`${tag}: "Just now" saves the whole run and gives it its card`, async () => {
+      await page.waitForSelector('#stale-focus');
+      await page.click('#stale-focus-now');
+      await card(page);
+      assert.ok(near(await cardSecs(page), 102 * 60, 6));
+      const rec = (await snap(page)).log.find((r) => !r.id.startsWith('hf'));
+      assert.ok(!rec.edited, 'the person said it ran until now: it is not tagged as edited');
+      assert.match(await txt(page, '#result-find'), /longest focus run on record/i);
+    });
+    await ctx.close();
+  }
+
+  // A task dropped after nine minutes, where ten earlier ones took 48 to 57.
+  const sets = Array.from({ length: 10 }, (_, i) => taskRec(i, 16 - i, 48 + i, `Stats problem set ${i + 1}`));
+  const abandon = async () => {
+    const { ctx, page, errors } = await open(browser, env);
+    allErrors.push(errors);
+    await put(page, sets);
+    await page.fill('#task-desc', 'Stats problem set 11');
+    await page.click('#task-start');
+    await page.waitForSelector('#task-finish');
+    await age(page, 'task', 9);
+    await page.click('#task-finish');
+    await card(page);
+    return { ctx, page };
+  };
+  {
+    const { ctx, page } = await abandon();
+    await check(`${tag}: a task finished in a fifth of its quickest earlier time is asked about, not celebrated`, async () => {
+      assert.match(await txt(page, '#result-compare'), /^Well under your quickest of this kind so far \(48:00\)\.$/);
+      assert.match(await txt(page, '#result-ask'), /Finished, or stopped partway\?/);
+      assert.equal(await count(page, '#result-rank'), 0, 'no rank line');
+      assert.doesNotMatch(await txt(page, '#result'), /under the target|fastest of|your fastest/i);
+      const rec = (await snap(page)).log.find((r) => r.desc === 'Stats problem set 11');
+      assert.equal(rec.ask, 'short');
+      assert.ok(!rec.find || rec.find.type !== 'record', 'no speed record');
+    });
+    await shot(page, `honest-short-task-${env.file}`);
+    await check(`${tag}: "Stopped partway" keeps it out of the kind's fastest time`, async () => {
+      await page.click('#ask-partway');
+      await page.waitForSelector('#result-ask', { state: 'detached' });
+      assert.match(await txt(page, '#result-compare'), /^Stopped partway\. Logged, and left out of comparisons\.$/);
+      const rec = (await snap(page)).log.find((r) => r.desc === 'Stats problem set 11');
+      assert.deepEqual([rec.why, rec.ask], ['partway', undefined]);
+      await closeSheet(page);
+      await tab(page, 'Boards');
+      const row = await txt(page, page.locator('section[aria-labelledby="kinds-h"] .row').first());
+      assert.match(row, /11 logged/);
+      assert.match(row, /48:00 fastest/, row);
+      assert.doesNotMatch(row, /9:0\d fastest/, row);
+    });
+    await ctx.close();
+  }
+  {
+    const { ctx, page } = await abandon();
+    await check(`${tag}: "Finished" gives the record it had earned, and the card then reads like any other`, async () => {
+      await page.click('#ask-finished');
+      await page.waitForSelector('#result-ask', { state: 'detached' });
+      assert.match(await txt(page, '#result-find'), /Fastest of your 11 tasks of this kind\./);
+      assert.match(await txt(page, '#result-compare'), /under the target/);
+      const rec = (await snap(page)).log.find((r) => r.desc === 'Stats problem set 11');
+      assert.equal(rec.ask, undefined);
+      assert.equal(rec.find.type, 'record');
+    });
+    await ctx.close();
+  }
+
+  // Every task card carries the same optional row, quick or slow.
+  {
+    const { ctx, page, errors } = await open(browser, env);
+    allErrors.push(errors);
+    await put(page, sets);
+    const cardFor = async (desc, minutes) => {
+      await page.fill('#task-desc', desc);
+      await page.click('#task-start');
+      await page.waitForSelector('#task-finish');
+      await age(page, 'task', minutes);
+      await page.click('#task-finish');
+      await card(page);
+      const row = await txt(page, '#result .why');
+      await page.click('#result-done');
+      await page.waitForSelector('.scrim', { state: 'detached' });
+      return row;
+    };
+    await check(`${tag}: the "anything different?" row is on a quick card, an ordinary one and a slow one alike`, async () => {
+      const quick = await cardFor('Stats problem set 11', 40);
+      const usual = await cardFor('Stats problem set 12', 52);
+      const slow = await cardFor('Stats problem set 13', 110);
+      for (const row of [quick, usual, slow]) assert.match(row, /^Anything different about this one\? Optional\. .*Stopped partway/);
+      assert.equal(quick, usual);
+      assert.equal(usual, slow);
+    });
+    await ctx.close();
+  }
+
+  // The timer that makes the week says so on its card.
+  {
+    const { ctx, page, errors } = await open(browser, env);
+    allErrors.push(errors);
+    // Monday and Tuesday of this week (today is Wednesday), and three days the week before.
+    await put(page, [focusRec(20, 9, 20), focusRec(21, 8, 20), focusRec(22, 7, 20), focusRec(23, 2, 20), focusRec(24, 1, 20)]);
+    await check(`${tag}: the card of the timer that makes the week says the week is made`, async () => {
+      assert.match(await txt(page, '#status-line'), /^A 2 min timer today makes the week\.$/);
+      await page.click('#focus-start');
+      await page.waitForSelector('#focus-stop');
+      await age(page, 'focus', 3);
+      await page.click('#focus-stop');
+      await card(page);
+      assert.match(await txt(page, '#result-find'), /^Week made Three active days this week\. Weeks made so far: 2\.$/i);
+    });
+    await shot(page, `honest-week-made-${env.file}`);
+    await ctx.close();
+  }
+
+  // Home does not list past empty boxes; the Habits tab offers them.
+  {
+    const { ctx, page, errors } = await open(browser, env);
+    allErrors.push(errors);
+    await loadDemo(page);
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await age(page, 'focus', 6);
+    await page.click('#focus-stop');
+    await card(page);
+    await page.click('#result-done');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    await check(`${tag}: after a timer today, Run still lists no earlier empty boxes`, async () => {
+      assert.doesNotMatch(await txt(page, 'main'), /open boxes/i);
+    });
+    await ctx.close();
+  }
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(allErrors.flat(), []));
+}
+
 // ---------------------------------------------------------------- run
 
 (async () => {
@@ -2238,6 +2435,7 @@ async function otherDays(browser, env) {
   for (const env of [ENV.phoneLight, ENV.phoneDark, ENV.laptopDark]) run(`toasts (${env.name})`, () => overlays(browser, env));
   run('keyboard (laptop light)', () => keyboard(browser, ENV.laptopLight));
   run('other days (phone light)', () => otherDays(browser, ENV.phoneLight));
+  run('honest results (phone light)', () => honesty(browser, ENV.phoneLight));
 
   // FLOWS_JOBS=1 runs the scenarios one after another.
   const width = Math.max(1, Math.min(8, Number(process.env.FLOWS_JOBS) || 4));
