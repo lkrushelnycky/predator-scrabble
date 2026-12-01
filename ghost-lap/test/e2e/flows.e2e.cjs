@@ -581,7 +581,7 @@ async function taskFlow(browser, env) {
     assert.ok(near(await cardSecs(page), 12 * 60, 6), `card shows ${await cardSecs(page)}s`);
     assert.equal(await txt(page, '#result-compare'), 'Nothing similar logged before.');
     assert.match(await txt(page, '#result-find'), /First task finished\./);
-    assert.match(await txt(page, '#result-next'), /Next target for this kind: \d+ min\./);
+    assert.match(await txt(page, '#result-next'), /Next target for this kind: \d+:\d\d\./);
     for (const id of ['#result-start-focus', '#result-new-task', '#result-done', '#queue-next', '#result-more']) assert.equal(await count(page, id), 1, id);
     const s = await snap(page);
     assert.equal(s.log.length, 1);

@@ -5927,7 +5927,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   }
   function nextTargetLine(target, kind) {
     if (!target || !target.ms) return "";
-    return kind === "task" ? `Next target for this kind: ${words(target.ms)}.` : `Next target: ${words(target.ms)}.`;
+    return kind === "task" ? `Next target for this kind: ${clock(target.ms)}.` : `Next target: ${words(target.ms)}.`;
   }
 
   // src/ui/sheets.jsx

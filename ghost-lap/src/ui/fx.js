@@ -2,9 +2,10 @@
 // rare the event is, so the big celebration stays worth something.
 //
 //   0  every stop and every habit check: a tick
-//   1  target beaten, all of today's habits done: two notes
-//   2  a board placing, a find: three notes and a small burst
-//   3  a level, an all-time top 3, the first timer back: full confetti
+//   1  target beaten, a small find, all of today's habits done: two notes
+//   2  a find that reaches back a week or more, a milestone, the week made,
+//      the first timer back: three notes and a small burst
+//   3  rare: a record, the best in a month, a ten-hour mark: full confetti
 //
 // Sound only plays after the person has tapped something (browsers require
 // it), and everything here can be switched off in Progress.

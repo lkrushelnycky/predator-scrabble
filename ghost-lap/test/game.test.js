@@ -2175,7 +2175,7 @@ test('focusResult: for any log, a placing is true and is never the last place', 
 });
 
 test('nextTargetLine: the next target in words, or nothing', () => {
-  assert.equal(nextTargetLine({ ms: 45 * MIN, basis: 'ghost' }, 'task'), 'Next target for this kind: 45 min.');
+  assert.equal(nextTargetLine({ ms: 45 * MIN, basis: 'ghost' }, 'task'), 'Next target for this kind: 45:00.');
   assert.equal(nextTargetLine({ ms: 12 * MIN, basis: 'capped' }, 'focus'), 'Next target: 12 min.');
   assert.equal(nextTargetLine({ ms: 0, basis: 'first' }, 'task'), '');
   assert.equal(nextTargetLine(null, 'focus'), '');

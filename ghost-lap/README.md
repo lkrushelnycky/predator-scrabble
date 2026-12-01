@@ -1,6 +1,6 @@
 # Ghost Lap
 
-A personal tracker with three parts:
+A personal tracker with four parts:
 
 - **Task timer.** Type what you are starting, press Start, press Finish when
   it is done. The result is compared with earlier tasks that are worded
@@ -72,11 +72,15 @@ src/ui/           screens (Preact)
 build.mjs         bundles everything into one HTML file
 ```
 
-Nothing derived is stored. Targets, records, the week and every count are
-recomputed from the log each time, so two devices work from the same data.
-Which day a timer belongs to is read from the device's own clock (a day
-runs from 04:00 to 04:00), so two devices in different time zones can file
-a late-night run under different days.
+Totals, boards, the week and every count are recomputed from the log each
+time, so two devices work from the same data. A few things are kept with a
+record because they describe the moment it was saved and must read the same
+later: the target it was given, the find and the pattern shown on its card,
+and the day it belongs to. That day is set by the device that saved the
+timer (a day runs from 04:00 to 04:00 on its clock), so a late-night run
+stays on the same day when the log is read in another time zone, and totals
+and weeks made do not shift after a trip. Entries saved by older versions
+have no stored day and are read on the clock of the device showing them.
 
 ## Design rules
 
@@ -91,23 +95,33 @@ are in the same place and one tap starts a timer. Only numbers and that one
 line change. Nothing on it counts missed days, shows a drop, or lists past
 empty boxes.
 
-**Targets come down to meet you.** A target is a real past entry, never
-your best, picked so you beat it about seven times in ten. A miss eases the
+**Targets come down to meet you.** A target is a real past entry wherever
+one fits, never your best, picked so you beat it about seven times in ten.
+Where no entry sits near the right time, the target is a number worked out
+from your recent times, and the line under it says so. A miss eases the
 next one by more than twice what a win tightens it, and the target after a
-miss is never harder than the one just missed. After two misses in a row,
-the target is held to what your last few runs actually reached. After three
-or more days away the first focus target is five minutes or less. "Away" is
-measured against your own rhythm: the regular gap in a Tuesday-and-Thursday
-week is a schedule, not an absence. Focus
-targets do not go under five minutes, except for someone whose runs are
-shorter than that: there they come down as far as two minutes. The line
+miss is never harder than the one just missed. After two misses in a row on
+the same kind of task, the target is set a little over the slower of your
+last two of that kind, and names it; misses on other kinds of task do not
+count, so one slow afternoon does not loosen every target. After two misses
+in a row on focus runs, the target comes down to what your last few runs
+reached. After three or more days away the first focus target is five
+minutes or less. "Away" is measured against your own rhythm: the regular
+gap in a Tuesday-and-Thursday week is a schedule, not an absence.
+
+Focus targets are whole minutes, so the Start button shows exactly what is
+raced. They do not go under five minutes, with three exceptions that only
+make them easier: for someone whose runs are shorter than that they come
+down as far as two minutes; the first run back after a week or more away is
+three minutes, or two after three weeks; and after the app has been opened
+several times with nothing started, the target is two minutes. The line
 under the button always says where the number came from; it names a source,
 never a cause.
 
 **Nothing is taken away.** There are no points, levels or streaks that
 reset. Totals only go up and are the same after an absence as before it.
 Habit consistency is a rolling count ("6 of last 8"), where one day is
-always worth one box. After days with nothing entered at all, only the
+always worth one box, and which is not shown at all while it would be zero. After days with nothing entered at all, only the
 first two count as empty boxes and the rest are left out, so a long absence
 never costs more than a short one and never less. Changing a habit's due
 days or pausing it applies from that day on and leaves earlier boxes as
@@ -121,7 +135,7 @@ and colour as any other result, and the card moves on to the next target.
 
 **The reward that varies is a true fact.** When a timer stops, the card may
 show one find: "Longest focus run since 12 Nov", a milestone, the first
-timer since Friday. About half of timers have none, so one that appears
+timer since Friday, or that this timer made the week. About half of timers have none, so one that appears
 means something. Every few timers a pattern from the log is revealed (when
 runs last longest, what follows a short one, what ends them). No dice, no
 prizes.
@@ -136,13 +150,26 @@ as text for a lab notebook.
 
 **Boards open on this week.** The top spot is open every Monday. Thirty
 days and all time are one tap away and are never the default, and all-time
-marks appear during a run only once you are within reach of them.
+marks appear during a run only once you are within reach of them. After a
+week or more away there is also a window that starts on the day you came
+back, named by its date; it is one tap away as well.
 
-**The data stays honest.** A timer left running shows a row asking when it
-really ended. End times can only be moved earlier, and edited entries are
-tagged and left out of targets. A task can be marked as a bigger job than
-usual or stopped partway, which keeps it out of comparisons and targets.
-Two tasks matched by mistake can be separated with "Not the same kind".
+**The data stays honest.** A timer that has run far longer than is
+plausible for you is not saved as it stands: a row asks when it really
+ended, and offers the time the app was last on screen. For a focus run
+"far longer" is twice your longest run of the last 30 days, and at least 45
+minutes; this stopwatch ends when you get distracted, which is exactly when
+nobody presses Stop. A task that comes in at under half your quickest of
+its kind is saved, but its card asks whether it was finished or stopped
+partway, and until that is answered it sets no record and is left out of
+comparisons and targets. A task with steps that is finished before its
+last steps is marked as stopped partway. End times can only be moved
+earlier, and edited entries are tagged and left out of targets. Any task
+can be marked as a bigger job than usual or stopped partway (the same
+optional row is on every task card), which keeps it out of comparisons and
+targets. Two tasks matched by mistake can be separated with "Not the same
+kind". Every entry is in the log on Boards, where it can be opened,
+corrected or deleted.
 
 ## Data model
 

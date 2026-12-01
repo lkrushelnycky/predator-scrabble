@@ -1,8 +1,9 @@
 // Progress: totals that only go up, focus per day, patterns found in the
 // log, what ends focus runs, and the settings and backup controls.
 //
-// Nothing here is drawn as a drop. A number that is down is shown as its
-// value alone; only an improvement is called out.
+// Nothing here is put into words as a drop. The focus-per-day chart shows
+// each day at its true height; a number that is down is given as its value
+// alone, and only an improvement is called out.
 
 import { useRef, useState } from 'preact/hooks';
 import { tasks, focusRuns } from '../core/model.js';

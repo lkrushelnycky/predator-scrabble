@@ -87,8 +87,9 @@ export function compareTask(task, similar) {
 //
 // Boards come in windows: this week (from Monday, so there is an open top
 // spot every week), the last 30 days, and all time. After a gap of a week
-// or more there is also "since you came back". This week is the default;
-// all time is one tap away and is never the first thing shown.
+// or more there is also a window from the day of the return, named by its
+// date. This week is always the default; the others are one tap away and
+// are never the first thing shown.
 
 export const PERIODS = ['week', 'd30', 'all'];
 

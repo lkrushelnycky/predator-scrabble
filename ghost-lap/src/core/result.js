@@ -185,7 +185,8 @@ export function focusResult(state, rec, now = rec.end) {
 /** "Next target for this kind: 45 min." needs the caller's target; this formats it. */
 export function nextTargetLine(target, kind) {
   if (!target || !target.ms) return '';
-  return kind === 'task' ? `Next target for this kind: ${words(target.ms)}.` : `Next target: ${words(target.ms)}.`;
+  // A task target is raced to the second, so it is given to the second.
+  return kind === 'task' ? `Next target for this kind: ${clock(target.ms)}.` : `Next target: ${words(target.ms)}.`;
 }
 
 /** How a record's day reads in a list: "today 14:05", "Tue 24 Nov". */
