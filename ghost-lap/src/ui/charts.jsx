@@ -1,7 +1,7 @@
 // Charts. Marks carry colour; all text uses the text tokens. Every value a
 // tooltip shows is also in a list or table next to the chart.
 
-import { useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { clock, words, shortDate, dayKey, dayOf, weekdayShort, weekdayOf, MIN, HOUR } from '../core/time.js';
 import { useWidth } from './bits.jsx';
 
@@ -23,10 +23,24 @@ function axisLabel(ms) {
   return `${Math.round(ms / MIN)} min`;
 }
 
-function Tip({ tip }) {
+/**
+ * The tooltip for a mark at (tip.x, tip.y), centred over the mark and kept
+ * inside the chart, which is `width` wide. The tooltip's own width depends
+ * on its text. So it is measured in the page and placed before the browser
+ * paints. A transform that centres it would let the tooltip of the first or
+ * last mark leave the chart and widen the page.
+ */
+function Tip({ tip, width }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !tip) return;
+    const w = Math.ceil(el.getBoundingClientRect().width);
+    el.style.left = `${Math.max(0, Math.min(width - w, tip.x - w / 2))}px`;
+  }, [tip, width]);
   if (!tip) return null;
   return (
-    <div class="tip" style={{ left: `${tip.x}px`, top: `${tip.y}px` }} role="status">
+    <div class="tip" ref={ref} style={{ top: `${tip.y}px` }} role="status">
       <strong>{tip.value}</strong>
       <span>{tip.label}</span>
     </div>
@@ -73,7 +87,7 @@ export function StripChart({ points, medianMs = 0, ghostId = null }) {
 
   const show = (p) =>
     setTip({
-      x: Math.min(width - 8, Math.max(8, p.px)),
+      x: p.px,
       y: yOf(p.level) - 10,
       value: clock(p.ms),
       label: `${p.isThis ? 'This one' : p.desc} · ${shortDate(dayOf(p))}`,
@@ -139,7 +153,7 @@ export function StripChart({ points, medianMs = 0, ghostId = null }) {
           />
         ))}
       </svg>
-      <Tip tip={tip} />
+      <Tip tip={tip} width={width} />
       <div class="legend">
         <span>
           <i class="sw you" />
@@ -201,7 +215,7 @@ export function DayColumns({ days, today }) {
           const isToday = d.day === today;
           const showTip = () =>
             setTip({
-              x: Math.min(width - 8, Math.max(8, cx)),
+              x: cx,
               y: Math.max(8, yTop - 8),
               value: d.focusMs ? words(d.focusMs) : 'No focus runs',
               label: `${shortDate(d.day)}${d.runCount ? ` · ${d.runCount} ${d.runCount === 1 ? 'run' : 'runs'}` : ''}`,
@@ -237,7 +251,7 @@ export function DayColumns({ days, today }) {
           );
         })}
       </svg>
-      <Tip tip={tip} />
+      <Tip tip={tip} width={width} />
     </div>
   );
 }

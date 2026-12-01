@@ -142,7 +142,7 @@ export function Progress() {
           <div class="sec-head">
             <h2 id="patterns-h">Patterns in your log</h2>
           </div>
-          {ready && <p class="status small">A pattern is ready. It shows after your next finished timer.</p>}
+          {ready && <p class="status minor">A pattern is ready. It shows after your next finished timer.</p>}
           {seen.length === 0 ? (
             <div class="empty">
               Patterns appear here as the log grows: when your focus runs last longest, what happens after a short one, what tends to end them. Each needs at least five entries on both sides of a comparison, so the first usually takes two or three weeks.
@@ -150,7 +150,7 @@ export function Progress() {
           ) : (
             <div class="rows" id="patterns">
               {seen.map((p) => (
-                <div class="row top" key={p.id}>
+                <div class="row align-top" key={p.id}>
                   <div class="grow">
                     <div class="eyebrow">{p.kind}</div>
                     <div>{p.text}</div>

@@ -140,7 +140,7 @@ export function App({ store, actions, bind }) {
   return (
     <Ctx.Provider value={value}>
       <div class="app">
-        <header class="top">
+        <header class="topbar">
           <div class="top-in">
             <button type="button" class="brand" onClick={() => ui.go('run')} aria-label="Ghost Lap, go to Run">
               <GhostMark />

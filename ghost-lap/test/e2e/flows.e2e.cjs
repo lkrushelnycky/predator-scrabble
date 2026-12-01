@@ -378,6 +378,27 @@ function HITS() {
   return out;
 }
 
+// The tooltip on screen: how far inside its chart each side is (negative is
+// outside), and whether the page or the sheet is now wider than its box.
+function TIPBOX() {
+  const tip = document.querySelector('.tip');
+  if (!tip) return null;
+  const t = tip.getBoundingClientRect();
+  const c = tip.closest('.chart').getBoundingClientRect();
+  const de = document.documentElement;
+  const sheet = document.querySelector('.sheet');
+  return {
+    text: tip.innerText.replace(/\s+/g, ' ').trim(),
+    left: t.left,
+    right: t.right,
+    roomLeft: t.left - c.left,
+    roomRight: c.right - t.right,
+    vw: de.clientWidth,
+    pageWidth: de.scrollWidth,
+    sheetWider: sheet ? sheet.scrollWidth - sheet.clientWidth : 0,
+  };
+}
+
 // Every control a Tab press should be able to reach.
 function CONTROLS() {
   return [...document.querySelectorAll('.app button, .app input, .app textarea, .app select, .app a[href], .app [tabindex]')]
@@ -1534,24 +1555,21 @@ async function progressDefects(browser, env) {
   await loadDemo(page);
 
   if (phone) {
-    await known(
-      `${tag}: the tooltip for today's column stays on screen`,
-      'chart tooltips are centred on the mark with no edge check, so the one for the right-most column (today) is cut off by the screen edge; the same happens to the right-most dot on a result card',
-      async () => {
-        await tab(page, 'Progress');
-        const bar = page.locator('.chart rect[tabindex]').nth(13);
-        await bar.scrollIntoViewIfNeeded();
-        await bar.hover();
-        await page.waitForSelector('.tip');
-        await shot(page, `bug-tooltip-cut-off-${env.file}`);
-        const t = await page.evaluate(() => {
-          const r = document.querySelector('.tip').getBoundingClientRect();
-          return { right: Math.round(r.right), vw: document.documentElement.clientWidth };
-        });
-        await page.mouse.move(5, 5);
-        assert.ok(t.right <= t.vw, `the tooltip ends at ${t.right}px on a ${t.vw}px screen`);
-      },
-    );
+    // Every mark of both charts, at every size, is checked in tooltips().
+    await check(`${tag}: the tooltip for today's column stays on screen`, async () => {
+      await tab(page, 'Progress');
+      const bar = page.locator('.chart rect[tabindex]').nth(13);
+      await bar.scrollIntoViewIfNeeded();
+      await bar.hover();
+      await page.waitForSelector('.tip');
+      await shot(page, `tooltip-today-${env.file}`);
+      const t = await page.evaluate(() => {
+        const r = document.querySelector('.tip').getBoundingClientRect();
+        return { right: Math.round(r.right), vw: document.documentElement.clientWidth };
+      });
+      await page.mouse.move(5, 5);
+      assert.ok(t.right <= t.vw, `the tooltip ends at ${t.right}px on a ${t.vw}px screen`);
+    });
   }
 
   // Finish one timer so the pattern that is ready is revealed and listed on Progress.
@@ -1579,16 +1597,15 @@ async function progressDefects(browser, env) {
     }
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(3500); // let the toast and confetti clear
-    await shot(page, `${phone ? 'bug-pattern-row-over-tab-bar' : 'progress-with-pattern'}-${env.file}`);
+    await shot(page, `progress-with-pattern-${env.file}`);
     const pos = await page.evaluate(() => getComputedStyle(document.querySelector('#patterns .row')).position);
     assert.equal(blocked.length, 0, `${blocked.length} scroll positions blocked, e.g. ${blocked[0]} (the row is position: ${pos})`);
   };
   if (phone) {
-    await known(
-      `${tag}: with a pattern listed, the tab bar and the header can be tapped at every scroll position`,
-      'the pattern rows have class "row top", which also matches the header rule ".top" (position: sticky; z-index: 20; background), so a pattern row paints over the fixed tab bar and takes its taps; on a 390x844 phone that is the state Progress opens in',
-      tabsReachable,
-    );
+    // A pattern row once carried the header's class name and with it the
+    // header's sticky position and z-index, so it lay over the tab bar.
+    // Here a missing pattern is a failure: the example data always has one ready.
+    await check(`${tag}: with a pattern listed, the tab bar and the header can be tapped at every scroll position`, tabsReachable);
   } else {
     // At this size the page is too short for a pattern row to reach the header.
     await check(`${tag}: with a pattern listed, the header tabs can be clicked at every scroll position`, async () => {
@@ -1620,6 +1637,136 @@ async function progressDefects(browser, env) {
       assert.equal(await page.locator('.empty .chip', { hasText: 'Class' }).count(), 1, `Run reads: "${main.slice(-230)}"`);
     },
   );
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 8c. Nothing in the page lies over the tab bar or the header.
+async function tabBarOnTop(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `tab bar and header (${env.name})`;
+  await loadDemo(page);
+
+  // A pattern is revealed every three to seven finished timers, so a dozen
+  // six-minute focus runs are enough for two.
+  const revealed = await page.evaluate(() => {
+    const { actions, store } = window.ghostLap;
+    const kinds = [];
+    for (let i = 0; i < 12 && kinds.length < 2; i++) {
+      actions.startFocus();
+      const a = store.state.active;
+      store.state.active = { ...a, focus: { ...a.focus, start: a.focus.start - 6 * 60_000 }, focusU: Date.now() };
+      store.state.rev++;
+      store.commit(['active']);
+      const out = actions.stopFocus();
+      if (out && out.rec && out.rec.pattern) kinds.push(out.rec.pattern.kind);
+    }
+    return kinds;
+  });
+  await page.waitForTimeout(300);
+
+  await check(`${tag}: set-up: two patterns have been revealed and both are listed on Progress`, async () => {
+    assert.equal(revealed.length, 2, `revealed: ${revealed.join(', ') || 'none'}`);
+    await tab(page, 'Progress');
+    assert.equal(await count(page, '#patterns .row'), 2);
+    await shot(page, `progress-two-patterns-${env.file}`);
+  });
+
+  await check(`${tag}: on each tab, at the top, middle and bottom of the page, a tap on every tab button lands on it and the brand is not covered`, async () => {
+    const blocked = [];
+    let scrolled = 0;
+    for (const name of ['Run', 'Boards', 'Habits', 'Progress']) {
+      // By address, not by tapping the tab: a covered tab is what this looks for.
+      await page.evaluate((id) => {
+        window.location.hash = id;
+      }, name.toLowerCase());
+      await page.waitForTimeout(200);
+      assert.equal(await txt(page, '.tab[aria-current="page"]'), name);
+      if (name === 'Habits') await page.click('#habits-earlier'); // makes the page long enough to scroll
+      const max = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+      if (max > 0) scrolled++;
+      for (const [where, y] of [['top', 0], ['middle', Math.round(max / 2)], ['bottom', max]]) {
+        await page.evaluate((y) => window.scrollTo(0, y), y);
+        const hits = await page.evaluate(HITS);
+        assert.deepEqual(Object.keys(hits), ['Run', 'Boards', 'Habits', 'Progress', 'brand']);
+        const bad = Object.entries(hits).filter(([, v]) => v !== 'ok');
+        if (bad.length) blocked.push(`${name}, ${where} (${y}px): ${bad.map(([k, v]) => `${k} is under ${v}`).join(', ')}`);
+      }
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    assert.equal(scrolled, 4, 'set-up: every tab has a page long enough to scroll');
+    assert.deepEqual(blocked, []);
+  });
+
+  await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+}
+
+// 8d. A chart's tooltip stays inside the chart, whichever mark it is for.
+async function tooltips(browser, env) {
+  const { ctx, page, errors } = await open(browser, env);
+  const tag = `chart tooltips (${env.name})`;
+  await loadDemo(page);
+
+  // Shows the tooltip of every mark in turn, by keyboard focus (and by
+  // pointer where asked), and lists the ones that are not where they should be.
+  const sweep = async (marks, { hover = false, shotAt = -1, file = '' } = {}) => {
+    const n = await marks.count();
+    const bad = [];
+    const seen = new Set();
+    for (let i = 0; i < n; i++) {
+      for (const how of hover ? ['focus', 'hover'] : ['focus']) {
+        const mark = marks.nth(i);
+        if (how === 'focus') await mark.focus();
+        else await mark.hover();
+        await page.waitForSelector('.tip');
+        const box = await mark.boundingBox();
+        const cx = box.x + box.width / 2;
+        const t = await page.evaluate(TIPBOX);
+        seen.add(t.text);
+        if (i === shotAt && how === 'focus') await shot(page, `${file}-${env.file}`);
+        const why = [];
+        if (t.roomLeft < -0.5) why.push(`starts ${(-t.roomLeft).toFixed(1)}px left of the chart`);
+        if (t.roomRight < -0.5) why.push(`ends ${(-t.roomRight).toFixed(1)}px right of the chart`);
+        if (t.left < 0 || t.right > t.vw + 0.5) why.push(`spans ${Math.round(t.left)}..${Math.round(t.right)}px of ${t.vw}px`);
+        if (t.pageWidth > t.vw + 1) why.push(`the page is ${t.pageWidth}px wide`);
+        if (t.sheetWider > 1) why.push(`the sheet scrolls ${t.sheetWider}px sideways`);
+        if (cx < t.left - 0.5 || cx > t.right + 0.5) why.push(`is not over its mark at ${Math.round(cx)}px (${Math.round(t.left)}..${Math.round(t.right)}px)`);
+        if (why.length) bad.push(`mark ${i + 1} of ${n} by ${how}, "${t.text}": ${why.join(', ')}`);
+        if (how === 'focus') await mark.evaluate((el) => el.blur());
+        else await page.mouse.move(2, 2);
+        await page.waitForSelector('.tip', { state: 'detached' });
+      }
+    }
+    return { n, bad, texts: seen.size };
+  };
+
+  await check(`${tag}: Focus per day: the tooltip of each of the 14 columns stays inside the chart and over its column, and never widens the page`, async () => {
+    await tab(page, 'Progress');
+    const marks = page.locator('section[aria-labelledby="days-h"] .chart rect[tabindex]');
+    await marks.first().scrollIntoViewIfNeeded();
+    const r = await sweep(marks, { hover: true, shotAt: 13, file: 'tooltip-day-last' });
+    assert.equal(r.n, 14);
+    assert.ok(r.texts >= 2, 'set-up: the columns have different tooltips');
+    assert.deepEqual(r.bad, []);
+  });
+
+  await check(`${tag}: result card: the tooltip of every dot stays inside the chart and over its dot, and never widens the card`, async () => {
+    await tab(page, 'Boards');
+    await page.locator('section[aria-labelledby="kinds-h"] button.row').first().click();
+    await card(page);
+    const marks = page.locator('#result .chart circle[tabindex]');
+    await marks.first().scrollIntoViewIfNeeded();
+    const n = await marks.count();
+    assert.ok(n >= 5, `set-up: ${n} dots on the chart`);
+    const r = await sweep(marks, { shotAt: n - 1, file: 'tooltip-dot-last' });
+    await marks.first().focus();
+    await page.waitForSelector('.tip');
+    await shot(page, `tooltip-dot-first-${env.file}`);
+    assert.deepEqual(r.bad, []);
+  });
+  await closeSheet(page);
 
   await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
   await ctx.close();
@@ -1699,9 +1846,8 @@ async function layout(browser, env) {
   await tab(page, 'Progress');
   await page.locator('main button', { hasText: 'Show as a table' }).click();
   await page.locator('section[aria-labelledby="how-h"] button').click();
-  // The pattern rows on this page are the subject of a BUG probe in
-  // progressDefects(); overlap is checked there, not here.
-  await check(`${tag}: Progress with the table and the explainer open: no horizontal scroll, nothing past the edge, text readable`, async () => assertClean(page, ['scroll', 'offscreen', 'contrast']));
+  // A pattern row is listed here (the focus run above revealed one).
+  await check(`${tag}: Progress with the table and the explainer open: no horizontal scroll, nothing past the edge or overlapping, text readable`, async () => assertClean(page));
   await check(`${tag}: Progress: scrolled to the bottom, the last control clears the tab bar`, async () => assertBottomClear(page));
   await shot(page, `layout-progress-${env.file}`);
 
@@ -1726,17 +1872,36 @@ async function layout(browser, env) {
   await ctx.close();
 }
 
-// 9b. A 150-character description with no spaces.
-async function longText(browser, env) {
+// 9b. One long unbroken word in every place that prints what a person typed:
+// 150 characters with no space, and a pasted link.
+const LONG_WORD = 'Supercalifragilisticexpialidocious'.repeat(5).slice(0, 150);
+const LONG_LINK = 'https://docs.example.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit?usp=sharing&ouid=104857600123456789012&rtpof=true&sd=true#gid=1386834576';
+
+async function longText(browser, env, LONG = LONG_WORD, what = '150 characters, no spaces') {
   const { ctx, page, errors } = await open(browser, env);
-  const tag = `150 characters, no spaces (${env.name})`;
-  const LONG = 'Supercalifragilisticexpialidocious'.repeat(5).slice(0, 150);
+  const tag = `${what} (${env.name})`;
+  const file = `${LONG === LONG_WORD ? '' : 'link-'}${env.file}`;
   const fits = async () => assertClean(page, ['scroll', 'offscreen', 'overlap']);
-  const BUG = 'no overflow-wrap on this text, so one long word (a pasted link, say) runs off the right edge and widens the page';
+  // Every toast on screen keeps its text inside its box, and its box inside the screen.
+  const toastsFit = async (expect) => {
+    const seen = await page.evaluate(() => {
+      const vw = document.documentElement.clientWidth;
+      return [...document.querySelectorAll('.toast')].map((el) => {
+        const box = el.getBoundingClientRect();
+        const inner = el.querySelector('span');
+        const text = Math.round(inner.getBoundingClientRect().left + inner.scrollWidth);
+        return { words: inner.innerText, ok: text <= box.right + 1 && box.left >= 0 && box.right <= vw, how: `the text runs to ${text}px; the toast spans ${Math.round(box.left)}..${Math.round(box.right)}px on a ${vw}px screen` };
+      });
+    });
+    assert.ok(seen.some((t) => expect.test(t.words)), `set-up: no toast matching ${expect} among ${JSON.stringify(seen.map((t) => t.words.slice(0, 40)))}`);
+    assert.deepEqual(seen.filter((t) => !t.ok).map((t) => t.how), []);
+  };
+  // The name as the page prints it inside a longer sentence.
+  const quoted = new RegExp(LONG.slice(0, 24).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 
   await page.fill('#task-desc', LONG);
   await check(`${tag}: typed into the task box, the screen holds`, async () => {
-    assert.equal((await page.inputValue('#task-desc')).length, 150);
+    assert.equal((await page.inputValue('#task-desc')).length, LONG.length);
     await fits();
   });
   await page.click('#task-start');
@@ -1747,7 +1912,7 @@ async function longText(browser, env) {
     await page.waitForSelector('#task-rename');
     await fits();
   });
-  await shot(page, `long-running-${env.file}`);
+  await shot(page, `long-running-${file}`);
   if (await count(page, '#task-rename')) await page.keyboard.press('Enter');
 
   await page.click('#focus-start');
@@ -1755,7 +1920,8 @@ async function longText(browser, env) {
   await check(`${tag}: in the focus heading ("on ‘…’") the name is shortened`, async () => {
     await page.click('#focus-stop'); // under 2 minutes: back to the start button
     await page.waitForSelector('#focus-start');
-    assert.match(await txt(page, '#focus-h'), /on ‘Supercalifragilisticexpialidocious…’$/i);
+    const heading = (await txt(page, '#focus-h')).toLowerCase(); // printed in capitals
+    assert.ok(heading.endsWith(`on ‘${LONG.slice(0, 34)}…’`.toLowerCase()), heading);
     await fits();
     await page.click('#focus-start');
     await page.waitForSelector('#focus-stop');
@@ -1770,43 +1936,162 @@ async function longText(browser, env) {
   await age(page, 'task', 10);
   await page.click('#task-finish');
   await card(page);
-  await shot(page, `bug-long-card-title-${env.file}`);
-  await known(
-    `${tag}: as a result card's title, the card holds`,
-    'the card title (h2 in .sheet-head) has no overflow-wrap and its flex parent no min-width: 0, so one long word makes the sheet scroll sideways, about 1600px wide, with the close button pushed off to the right',
-    async () => {
-      await fits();
-      const x = await page.evaluate(() => Math.round(document.querySelector('#result button[aria-label="Close"]').getBoundingClientRect().right));
-      assert.ok(x <= env.vp.width, `the close button ends at ${x}px`);
-    },
-  );
+  await shot(page, `long-card-title-${file}`);
+  await check(`${tag}: as a result card's title, the card holds and its close button stays on screen`, async () => {
+    await fits();
+    const x = await page.evaluate(() => {
+      const r = document.querySelector('#result button[aria-label="Close"]').getBoundingClientRect();
+      return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) };
+    });
+    assert.ok(x.right <= env.vp.width && x.left >= 0, `the close button spans ${x.left}..${x.right}px`);
+    assert.equal(x.width, 44, 'the close button keeps its size');
+  });
+  await check(`${tag}: queued from the card, the line that quotes it and its toast hold`, async () => {
+    await page.fill('#queue-next', LONG);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.toast >> text=Queued');
+    await page.waitForTimeout(300);
+    assert.match(await txt(page, '.queue .label'), quoted);
+    await page.locator('#queue-next').scrollIntoViewIfNeeded();
+    await shot(page, `long-queue-label-${file}`);
+    await fits();
+    await toastsFit(/^Queued/);
+  });
   await closeSheet(page);
 
   await page.waitForTimeout(4200); // toasts gone
   await check(`${tag}: as a start chip the name is cut with an ellipsis`, async () => {
     const chip = page.locator('.chips.scroll .chip').first();
     assert.ok((await chip.boundingBox()).width <= 240);
+    // The queued task and the finished one each have a chip.
+    assert.equal(await count(page, '.chips.scroll .chip.queued'), 1);
+    for (const box of await page.locator('.chips.scroll .chip').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width))) assert.ok(box <= 240, `a chip is ${box}px wide`);
     await fits();
   });
   await tab(page, 'Boards');
   if (await count(page, '#log-more')) await page.click('#log-more');
   await check(`${tag}: on Boards (board row, kind row, log) the screen holds`, fits);
-  await shot(page, `long-boards-${env.file}`);
+  await shot(page, `long-boards-${file}`);
   await tab(page, 'Run');
 
   await page.fill('#task-desc', LONG);
   await page.waitForSelector('#task-target strong');
-  await shot(page, `bug-long-target-line-${env.file}`);
-  await known(`${tag}: the target line under the task box stays inside the screen`, BUG, fits);
+  await shot(page, `long-target-line-${file}`);
+  await check(`${tag}: the target line under the task box stays inside the screen`, async () => {
+    assert.match(await txt(page, '#task-target'), quoted);
+    await fits();
+  });
   await page.click('#task-start');
   await page.waitForSelector('#task-finish');
-  await shot(page, `bug-long-mark-line-${env.file}`);
-  await known(`${tag}: the running timer's target line stays inside the screen`, BUG, fits);
+  await shot(page, `long-mark-line-${file}`);
+  await check(`${tag}: the running timer's target line stays inside the screen`, async () => {
+    assert.match(await txt(page, '#task-mark'), quoted);
+    await fits();
+  });
+
+  // Finished a second time, the card compares it with the first and draws both.
+  await age(page, 'task', 14);
+  await page.click('#task-finish');
+  await card(page);
+  await check(`${tag}: a second result card (the comparison that names the first, the chart and its tooltips) holds`, async () => {
+    assert.match(await txt(page, '#result-compare'), quoted);
+    await fits();
+    const dots = page.locator('#result .chart circle[tabindex]');
+    assert.equal(await dots.count(), 2);
+    for (let i = 0; i < 2; i++) {
+      await dots.nth(i).focus();
+      await page.waitForSelector('.tip');
+      const t = await page.evaluate(TIPBOX);
+      if (i === 0) await shot(page, `long-tooltip-${file}`);
+      assert.ok(t.roomLeft >= -0.5 && t.roomRight >= -0.5, `the tooltip "${t.text.slice(0, 30)}" spans ${Math.round(t.left)}..${Math.round(t.right)}px, outside its chart`);
+      const spill = await page.evaluate(() => {
+        const tip = document.querySelector('.tip');
+        return [tip, ...tip.children].map((el) => el.scrollWidth - el.clientWidth);
+      });
+      assert.ok(spill.every((px) => px <= 1), `the tooltip's text runs ${Math.max(...spill)}px out of it`);
+      await fits();
+    }
+    await page.locator('#result').focus();
+  });
+  await check(`${tag}: the card's details (the similar task, the rename box) hold`, async () => {
+    await page.click('#result-more');
+    await page.waitForSelector('#similar-list .row');
+    await page.locator('#similar-list').scrollIntoViewIfNeeded();
+    await fits();
+    await page.locator('#edit-desc').scrollIntoViewIfNeeded();
+    await fits();
+  });
+  await closeSheet(page);
+
+  await page.fill('#task-desc', LONG);
+  await page.click('#task-start');
+  await page.waitForSelector('#task-finish');
   await age(page, 'task', 9 * 60);
   await page.waitForSelector('#stale-task');
-  await shot(page, `bug-long-stale-row-${env.file}`);
-  await known(`${tag}: the "when did it end?" row stays inside the screen`, BUG, fits);
+  await shot(page, `long-stale-row-${file}`);
+  await check(`${tag}: the "when did it end?" row stays inside the screen`, async () => {
+    assert.match(await txt(page, '#stale-task'), quoted);
+    await fits();
+  });
   await page.locator('#stale-task .chip', { hasText: 'Discard' }).click();
+
+  // A task in steps. A step's name is kept to 120 characters. A note is not shortened.
+  const stepName = LONG.slice(0, 120);
+  const stepped = `${LONG} in steps`;
+  await page.fill('#task-desc', stepped);
+  await page.waitForSelector('#steps-open');
+  await page.click('#steps-open');
+  await page.fill('#steps-text', [stepName, 'Short step', `${stepName.slice(0, 110)} again`].join('\n'));
+  await check(`${tag}: the steps box, and the line under the task box that lists the steps, hold`, async () => {
+    await fits();
+    await page.click('#steps-text-use');
+    await page.waitForSelector('#task-steps');
+    assert.match(await txt(page, '#task-steps'), /^3 steps: /);
+    await fits();
+  });
+  await page.click('#task-start');
+  await page.waitForSelector('#steps-panel');
+  await check(`${tag}: a running task's steps (the current one, the list, a note, the add-a-step box) hold`, async () => {
+    await fits();
+    await page.click('#step-note');
+    await page.fill('#step-note-text', LONG);
+    await fits();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.step-note');
+    await fits();
+    await page.click('#step-add');
+    await page.fill('#step-add-name', stepName);
+    await fits();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelectorAll('.step-list .step').length === 4);
+    await fits();
+  });
+  await shot(page, `long-steps-${file}`);
+  for (let i = 0; i < 3; i++) {
+    await age(page, 'task', 3);
+    await page.waitForTimeout(450); // a second tap on Next step within 700 ms is ignored
+    await page.click('#step-next');
+  }
+  await age(page, 'task', 3);
+  await page.click('#task-finish');
+  await card(page);
+  await check(`${tag}: the steps table on the result card, with the note, holds`, async () => {
+    assert.equal(await count(page, '#steps-table tbody tr'), 4);
+    assert.match(await txt(page, '#steps-table'), /Note: /);
+    await fits();
+    await page.locator('#steps-copy').scrollIntoViewIfNeeded();
+    await shot(page, `long-steps-table-${file}`);
+    await fits();
+  });
+  await closeSheet(page);
+  await page.fill('#task-desc', stepped);
+  await page.waitForSelector('#task-steps');
+  await check(`${tag}: offered again, the line "4 steps from ‘…’" holds`, async () => {
+    assert.match(await txt(page, '#task-steps'), /^4 steps from ‘/);
+    await fits();
+  });
+  await page.fill('#task-desc', '');
+  await page.waitForTimeout(3900); // toasts gone
 
   await tab(page, 'Habits');
   await page.click('#habit-add');
@@ -1815,15 +2100,8 @@ async function longText(browser, env) {
   await page.keyboard.press('Enter');
   await page.waitForSelector('.habit');
   await page.waitForSelector('.toast');
-  await shot(page, `bug-long-toast-${env.file}`);
-  await known(`${tag}: a toast that quotes a long name keeps the text inside its box`, 'the toast has a max-width but no overflow-wrap, so a long word runs out of it and is cut off at the screen edge', async () => {
-    const t = await page.evaluate(() => {
-      const el = [...document.querySelectorAll('.toast')].pop();
-      const inner = el.querySelector('span');
-      return { box: Math.round(el.getBoundingClientRect().right), text: Math.round(inner.getBoundingClientRect().left + inner.scrollWidth), vw: document.documentElement.clientWidth };
-    });
-    assert.ok(t.text <= t.box + 1 && t.box <= t.vw, `the text runs to ${t.text}px; the toast ends at ${t.box}px on a ${t.vw}px screen`);
-  });
+  await shot(page, `long-toast-${file}`);
+  await check(`${tag}: a toast that quotes a long name keeps the text inside its box`, async () => toastsFit(/ added\. /));
   await page.waitForTimeout(4200); // toast gone
   await check(`${tag}: a habit name is cut at 60 characters and its row on Habits holds`, async () => {
     assert.equal(kept, 60);
@@ -1831,10 +2109,70 @@ async function longText(browser, env) {
   });
   await page.click('#habits-earlier');
   await page.locator('.history').scrollIntoViewIfNeeded();
-  await shot(page, `bug-long-earlier-weeks-${env.file}`);
-  await known(`${tag}: the habit's name under Earlier weeks stays inside the screen`, BUG, fits);
+  await shot(page, `long-earlier-weeks-${file}`);
+  await check(`${tag}: the habit's name under Earlier weeks stays inside the screen`, fits);
   await tab(page, 'Run');
   await check(`${tag}: the habit's box under Today holds`, fits);
+
+  await check(`${tag}: the toasts for ticking the habit, marking it as not applying, pausing and resuming it keep their text inside`, async () => {
+    await page.click('.box');
+    await page.waitForSelector('.toast');
+    await toastsFit(/ checked\./);
+    await tab(page, 'Habits');
+    await page.locator('.habit .cell.today').first().click();
+    await page.waitForSelector('.toast >> text=marked as not applying');
+    await toastsFit(/marked as not applying/);
+    await page.locator('.habit .habit-name').first().click();
+    await page.waitForSelector('#habit');
+    await fits(); // its sheet, with the name in the box
+    await page.locator('#habit button', { hasText: 'Pause this habit' }).click();
+    await page.waitForSelector('.toast >> text=paused.');
+    await toastsFit(/ paused\. /);
+    await fits(); // the habit is now a row under Paused
+    await page.locator('section[aria-labelledby="paused-h"] button.row').click();
+    await page.locator('#habit button', { hasText: 'Resume this habit' }).click();
+    await page.waitForSelector('.toast >> text=is back on your list');
+    await toastsFit(/is back on your list/);
+    await fits();
+  });
+
+  // An older habit with open boxes. Run offers them as chips after the first
+  // entry of today, and only if an earlier day has an entry too.
+  await page.evaluate((name) => {
+    const { actions } = window.ghostLap;
+    const DAY = 86_400_000;
+    actions.saveShort('focus', { id: 'f-earlier', start: Date.now() - 3 * DAY, target: null }, 30 * 60_000);
+    actions.saveHabit({ name, days: [true, true, true, true, true, true, true], created: Date.now() - 5 * DAY });
+  }, [...LONG.slice(0, 60)].reverse().join(''));
+  await tab(page, 'Run');
+  await check(`${tag}: the chips for a habit's earlier open days are cut with an ellipsis and hold`, async () => {
+    const chips = page.locator('section[aria-label="Earlier days"] .chip');
+    assert.ok((await chips.count()) >= 3, `set-up: ${await chips.count()} chips`);
+    await chips.first().scrollIntoViewIfNeeded();
+    await shot(page, `long-earlier-days-${file}`);
+    await fits();
+  });
+
+  // A pattern can quote a habit's name. One is put on the latest focus run,
+  // worded as core/insights.js words it.
+  await page.evaluate((name) => {
+    const { actions, store } = window.ghostLap;
+    const run = [...store.state.log.values()].filter((r) => !r.del && r.kind === 'focus').sort((a, b) => a.end - b.end).pop();
+    actions.patchRec(run.id, { pattern: { id: 'habit:long', kind: 'Habit days', text: `On days with '${name}' checked you logged a median 42 min of focus. On other days: 20 min.`, basis: '9 days with it and 11 without' } });
+  }, LONG.slice(0, 60));
+  await check(`${tag}: a pattern that quotes the habit's name holds on Progress and on a result card`, async () => {
+    await tab(page, 'Progress');
+    assert.match(await txt(page, '#patterns'), quoted);
+    await page.locator('#patterns').scrollIntoViewIfNeeded();
+    await shot(page, `long-pattern-${file}`);
+    await fits();
+    await tab(page, 'Boards');
+    await page.locator('#board button.board-row').first().click();
+    await card(page);
+    assert.match(await txt(page, '#result-pattern'), quoted);
+    await fits();
+  });
+  await closeSheet(page);
 
   await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
   await ctx.close();
@@ -1852,41 +2190,36 @@ async function overlays(browser, env) {
   await page.waitForTimeout(500); // the toast slides in
   await shot(page, `toast-save-anyway-${env.file}`);
 
-  const toastContrast = async () => {
-    const bad = await page.evaluate(() => {
-      const parse = (s) => s.match(/[\d.]+/g).map(Number);
-      const lum = ([r, g, b]) => {
-        const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
-      };
-      const toast = document.querySelector('.toast');
-      const bg = lum(parse(getComputedStyle(toast).backgroundColor));
-      return [toast.querySelector('span'), toast.querySelector('button')].map((el) => {
-        const fg = lum(parse(getComputedStyle(el).color));
-        return { what: el.innerText, ratio: (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05) };
-      });
-    });
-    return bad;
-  };
+  // Contrast of the text colour of each of `texts` against the fill of
+  // `fill`, all read from the computed styles.
+  const contrast = (fill, texts) =>
+    page.evaluate(
+      ([fill, texts]) => {
+        const parse = (s) => s.match(/[\d.]+/g).map(Number);
+        const lum = ([r, g, b]) => {
+          const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+          return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+        };
+        const bg = lum(parse(getComputedStyle(document.querySelector(fill)).backgroundColor));
+        return texts.map((sel) => {
+          const el = document.querySelector(sel);
+          const fg = lum(parse(getComputedStyle(el).color));
+          return { what: el.innerText, ratio: (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05) };
+        });
+      },
+      [fill, texts],
+    );
+  const toastContrast = () => contrast('.toast', ['.toast span', '.toast button']);
   await check(`${tag}: the toast's message is readable`, async () => {
     const [msg] = await toastContrast();
     assert.ok(msg.ratio >= 4.5, `${msg.ratio.toFixed(2)}:1`);
   });
-  if (env.scheme === 'dark') {
-    await known(
-      `${tag}: the toast's action ("Save anyway", "Undo") is readable`,
-      'in the dark scheme the toast is near-white (var(--ink)) and its button is amber (var(--accent)): about 1.6:1. These buttons are the only way to save a short timer or undo a delete',
-      async () => {
-        const [, action] = await toastContrast();
-        assert.ok(action.ratio >= 4.5, `"${action.what}" is ${action.ratio.toFixed(2)}:1 against the toast`);
-      },
-    );
-  } else {
-    await check(`${tag}: the toast's action ("Save anyway") is readable`, async () => {
-      const [, action] = await toastContrast();
-      assert.ok(action.ratio >= 4.5, `${action.ratio.toFixed(2)}:1`);
-    });
-  }
+  // In the dark scheme the toast is near-white, so its button cannot be the
+  // amber that works on the light scheme's dark toast.
+  await check(`${tag}: the toast's action ("Save anyway", "Undo") is readable`, async () => {
+    const [, action] = await toastContrast();
+    assert.ok(action.ratio >= 4.5, `"${action.what}" is ${action.ratio.toFixed(2)}:1 against the toast`);
+  });
 
   await check(`${tag}: a toast sits above the tab bar, not on it`, async () => {
     const r = await page.evaluate(() => {
@@ -1927,32 +2260,75 @@ async function overlays(browser, env) {
       },
     );
 
-    await known(
-      `${tag}: a toast raised from a result card does not cover the card's controls`,
-      'toasts are placed just above where the tab bar would be even when a sheet is open, so "End time moved earlier…" lands on the boxes and buttons at the bottom of the card for four seconds',
-      async () => {
-        await page.evaluate(() => {
-          const sheet = document.querySelector('.sheet');
-          sheet.scrollTop = sheet.scrollHeight;
-        });
-        await page.fill('#edit-cut', '2');
-        await page.locator('.details button', { hasText: 'Shorten' }).click();
-        await page.waitForSelector('.toast >> text=End time moved earlier');
-        await page.waitForTimeout(300);
-        await shot(page, `bug-toast-over-card-controls-${env.file}`);
-        const covered = await page.evaluate(() => {
-          const t = [...document.querySelectorAll('.toast')].pop().getBoundingClientRect();
-          return [...document.querySelectorAll('#result input, #result button')]
-            .filter((el) => {
-              const r = el.getBoundingClientRect();
-              return r.height > 0 && Math.min(r.right, t.right) - Math.max(r.left, t.left) > 4 && Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top) > 4;
-            })
-            .map((el) => el.id || el.innerText.trim());
-        });
-        assert.deepEqual(covered, [], `the toast lies over: ${covered.join(', ')}`);
-      },
-    );
   }
+
+  // While a sheet is open its own controls fill the bottom of the screen, so
+  // a toast goes to the top instead. Where the newest toast is, what it lies
+  // over, and whether it is still in front and still announced:
+  const toastPlace = () =>
+    page.evaluate(() => {
+      const toast = [...document.querySelectorAll('.toast')].pop();
+      const t = toast.getBoundingClientRect();
+      const over = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && Math.min(r.right, t.right) - Math.max(r.left, t.left) > 4 && Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top) > 4;
+      };
+      const at = document.elementFromPoint(t.left + t.width / 2, t.top + t.height / 2);
+      const tabs = document.querySelector('.tabs');
+      return {
+        top: Math.round(t.top),
+        bottom: Math.round(t.bottom),
+        left: Math.round(t.left),
+        right: Math.round(t.right),
+        vw: document.documentElement.clientWidth,
+        vh: window.innerHeight,
+        tabsTop: getComputedStyle(tabs).position === 'fixed' ? Math.round(tabs.getBoundingClientRect().top) : window.innerHeight,
+        covered: [...document.querySelectorAll('#result input, #result button')].filter(over).map((el) => el.id || el.getAttribute('aria-label') || el.innerText.trim()),
+        inFront: Boolean(at && toast.contains(at)),
+        live: (toast.closest('[aria-live]') || toast).getAttribute('aria-live'),
+      };
+    });
+
+  await page.waitForSelector('.toast', { state: 'detached' }); // the "Under 2 minutes" toast from above
+  await page.evaluate(() => {
+    const sheet = document.querySelector('.sheet');
+    sheet.scrollTop = sheet.scrollHeight;
+  });
+  await page.fill('#edit-cut', '2');
+  await page.locator('.details button', { hasText: 'Shorten' }).click();
+  await page.waitForSelector('.toast >> text=End time moved earlier');
+  await page.waitForTimeout(300); // the toast slides in
+  await shot(page, `toast-over-card-${env.file}`);
+  const onCard = await toastPlace();
+
+  await check(`${tag}: a toast raised from a result card appears at the top of the screen, in front of the card, and is still announced`, async () => {
+    assert.ok(onCard.top >= 0 && onCard.top <= 24 && onCard.bottom < onCard.vh / 2, `the toast spans ${onCard.top}..${onCard.bottom}px of ${onCard.vh}px`);
+    assert.ok(onCard.left >= 0 && onCard.right <= onCard.vw, `the toast spans ${onCard.left}..${onCard.right}px of ${onCard.vw}px across`);
+    assert.ok(onCard.inFront, 'something lies over the toast');
+    assert.equal(onCard.live, 'polite');
+  });
+  await check(`${tag}: a toast raised from a result card does not cover the card's controls, its close button included`, async () => {
+    assert.equal(await count(page, '#result button[aria-label="Close"]'), 1);
+    assert.deepEqual(onCard.covered, [], `the toast lies over: ${onCard.covered.join(', ')}`);
+  });
+  await check(`${tag}: when the card closes, a toast still showing goes back to the bottom, above the tab bar`, async () => {
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.scrim', { state: 'detached' });
+    await page.waitForTimeout(300);
+    assert.equal(await count(page, '.toast'), 1, 'set-up: the toast is still showing');
+    const r = await toastPlace();
+    assert.ok(r.top > r.vh / 2 && r.bottom <= r.tabsTop, `the toast spans ${r.top}..${r.bottom}px; the tab bar starts at ${r.tabsTop}px of ${r.vh}px`);
+  });
+  await closeSheet(page);
+
+  // The chip of a queued task has a tinted fill of its own.
+  await check(`${tag}: the "queued" label on a queued task's chip is readable`, async () => {
+    await page.evaluate(() => window.ghostLap.actions.queueNext('Econ reading ch 9'));
+    await page.waitForSelector('.chip.queued .t');
+    const [label] = await contrast('.chip.queued', ['.chip.queued .t']);
+    assert.equal(label.what, 'queued');
+    assert.ok(label.ratio >= 4.5, `${label.ratio.toFixed(2)}:1 against the chip`);
+  });
 
   await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
   await ctx.close();
@@ -2087,16 +2463,57 @@ async function keyboard(browser, env) {
     await page.locator('#result').focus();
   });
 
-  await known(
-    `${tag}: Shift+Tab on a card that has just opened stays inside the card`,
-    'the card itself holds focus when it opens, and the trap only wraps when focus is on its first control, so Shift+Tab walks out to the page behind the dimmed layer (aria-modal="true")',
-    async () => {
+  // Where focus is, as seen from the open sheet: its first or last Tab stop,
+  // somewhere else inside it, or outside it.
+  const inSheet = () =>
+    page.evaluate(() => {
+      const sheet = document.querySelector('.sheet');
+      const a = document.activeElement;
+      const stops = [...sheet.querySelectorAll('button, input, select, textarea, a[href], [tabindex]')].filter((e) => !e.disabled && e.tabIndex >= 0 && e.getClientRects().length > 0);
+      if (!sheet.contains(a)) return 'outside';
+      return a === sheet ? 'sheet' : a === stops[0] ? 'first' : a === stops[stops.length - 1] ? 'last' : 'inside';
+    });
+
+  // The card holds focus itself when it opens, with no control focused yet.
+  await check(`${tag}: Shift+Tab on a card that has just opened goes to its last control, and on round inside the card`, async () => {
+    assert.equal(await inSheet(), 'sheet', 'set-up: focus is on the card itself');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await inSheet(), 'last', `focus went to ${await focused(page)}`);
+    const seen = new Set();
+    for (let i = 0; i < 40; i++) {
       await page.keyboard.press('Shift+Tab');
-      const where = await focused(page);
-      const inside = await page.evaluate(() => document.querySelector('.sheet').contains(document.activeElement));
-      assert.ok(inside, `focus went to ${where}, behind the card`);
-    },
-  );
+      const where = await inSheet();
+      assert.notEqual(where, 'outside', `press ${i + 2}: focus went to ${await focused(page)}, behind the card`);
+      seen.add(where);
+      if (where === 'last') break;
+    }
+    assert.deepEqual([...seen].sort(), ['first', 'inside', 'last'], 'Shift+Tab went all the way round');
+    await page.keyboard.press('Tab');
+    assert.equal(await inSheet(), 'first', 'Tab from the last control goes to the first');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await inSheet(), 'last', 'Shift+Tab from the first control goes to the last');
+  });
+
+  await check(`${tag}: with a card open, focus that is nowhere comes into the card on Tab and on Shift+Tab`, async () => {
+    for (const [key, want] of [['Tab', 'first'], ['Shift+Tab', 'last']]) {
+      await page.evaluate(() => document.activeElement.blur());
+      assert.equal(await focused(page), 'BODY', 'set-up: nothing has focus');
+      await page.keyboard.press(key);
+      assert.equal(await inSheet(), want, `after ${key} focus is on ${await focused(page)}`);
+    }
+  });
+
+  await check(`${tag}: with a card open, a control behind it cannot keep focus, and Tab from there stays in the card`, async () => {
+    for (const sel of ['.tab', '#task-desc', '.brand']) {
+      await page.evaluate((sel) => document.querySelector(sel).focus(), sel);
+      assert.notEqual(await inSheet(), 'outside', `${sel} took focus behind the card`);
+      await page.keyboard.press('Tab');
+      assert.notEqual(await inSheet(), 'outside', `Tab after focusing ${sel} went to ${await focused(page)}`);
+      await page.keyboard.press('Shift+Tab');
+      assert.notEqual(await inSheet(), 'outside', `Shift+Tab after focusing ${sel} went to ${await focused(page)}`);
+    }
+    await page.locator('#result').focus();
+  });
 
   await check(`${tag}: "New task" on a result card closes it and puts the cursor in the task box`, async () => {
     await page.click('#result-new-task');
@@ -2480,8 +2897,11 @@ async function honesty(browser, env) {
     run(`progress (${env.name})`, () => progressFlow(browser, env));
   }
   for (const env of [ENV.phoneLight, ENV.laptopLight]) run(`progress, example data (${env.name})`, () => progressDefects(browser, env));
+  for (const env of [ENV.phoneLight, ENV.phoneDark]) run(`tab bar and header (${env.name})`, () => tabBarOnTop(browser, env));
+  for (const env of [ENV.smallLight, ENV.phoneLight, ENV.phoneDark, ENV.laptopLight]) run(`chart tooltips (${env.name})`, () => tooltips(browser, env));
   for (const env of [ENV.smallLight, ENV.phoneLight, ENV.phoneDark, ENV.laptopLight, ENV.laptopDark]) run(`layout (${env.name})`, () => layout(browser, env));
   for (const env of [ENV.smallLight, ENV.phoneLight]) run(`150 characters (${env.name})`, () => longText(browser, env));
+  for (const env of [ENV.smallLight, ENV.phoneLight]) run(`a pasted link (${env.name})`, () => longText(browser, env, LONG_LINK, 'a pasted link'));
   for (const env of [ENV.phoneLight, ENV.phoneDark, ENV.laptopDark]) run(`toasts (${env.name})`, () => overlays(browser, env));
   run('keyboard (laptop light)', () => keyboard(browser, ENV.laptopLight));
   run('other days (phone light)', () => otherDays(browser, ENV.phoneLight));

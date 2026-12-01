@@ -131,7 +131,7 @@ export function StepsPanel({ a, ms }) {
       <ol class="step-list" start={from + 1}>
         {steps.slice(from, to).map((s, k) => {
           const i = from + k;
-          const state2 = s.ms !== null ? 'done' : s.skip ? 'skip' : i === cur ? 'cur' : 'next';
+          const state2 = s.ms !== null ? 'done' : s.skip ? 'skip' : i === cur ? 'cur' : 'is-next';
           return (
             <li key={i} class={`step ${state2}`} aria-current={i === cur ? 'step' : undefined}>
               <span class="step-i num">{s.ms !== null ? <Icon name="check" size={14} /> : i + 1}</span>

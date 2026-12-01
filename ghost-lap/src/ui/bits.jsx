@@ -89,9 +89,15 @@ export function Seg({ options, value, onChange, label }) {
   );
 }
 
+// What Tab stops on inside a sheet.
+const TAB_STOPS =
+  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 /**
  * A sheet: slides up from the bottom on a phone, sits centred on a wide
- * screen. Closes on Escape, on the X, and on a tap outside it.
+ * screen. Closes on Escape, on the X, and on a tap outside it. While it is
+ * open, keyboard focus stays inside it. When it closes, focus returns to
+ * where it was.
  */
 export function Sheet({ title, eyebrow, onClose, children, id }) {
   const ref = useRef(null);
@@ -106,25 +112,42 @@ export function Sheet({ title, eyebrow, onClose, children, id }) {
       if (e.key === 'Escape') {
         e.stopPropagation();
         onClose();
-      } else if (e.key === 'Tab' && el) {
-        const items = el.querySelectorAll('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-        if (!items.length) return;
+      } else if (e.key === 'Tab' && el && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        // Tab goes round inside the sheet. The browser's own order would
+        // reach the page behind in three cases, and each is turned back:
+        //   Tab from the last control
+        //   Shift+Tab from the first control, or from the sheet itself (it
+        //   holds focus when it opens)
+        //   either key when focus is outside the sheet
+        const items = [...el.querySelectorAll(TAB_STOPS)].filter((x) => x.getClientRects().length > 0);
+        const active = document.activeElement;
+        const outside = !el.contains(active);
         const first = items[0];
         const last = items[items.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
+        let to = null;
+        if (!items.length) to = el;
+        else if (e.shiftKey && (active === first || active === el || outside)) to = last;
+        else if (!e.shiftKey && (active === last || outside)) to = first;
+        if (to) {
           e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
+          to.focus();
         }
       }
     };
+    // Focus put on the page behind by anything other than Tab (a script, the
+    // browser) comes straight back. Toasts sit in front of the sheet and are
+    // left alone.
+    const onFocusIn = (e) => {
+      const t = e.target;
+      if (el && t instanceof Element && !el.contains(t) && !t.closest('.toasts')) el.focus({ preventScroll: true });
+    };
     document.addEventListener('keydown', onKey);
+    document.addEventListener('focusin', onFocusIn);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.removeEventListener('keydown', onKey);
+      document.removeEventListener('focusin', onFocusIn);
       document.body.style.overflow = prevOverflow;
       if (prev && prev.focus) prev.focus({ preventScroll: true });
     };

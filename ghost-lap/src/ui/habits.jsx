@@ -34,7 +34,7 @@ function Cell({ habit, cell, today, small = false }) {
   return (
     <button
       type="button"
-      class={`cell ${state} ${due ? 'due' : ''} ${day === today ? 'today' : ''} ${small ? 'small' : ''}`}
+      class={`cell ${state} ${due ? 'due' : ''} ${day === today ? 'today' : ''} ${small ? 'mini' : ''}`}
       disabled={state === 'future'}
       aria-label={label}
       title={label}
