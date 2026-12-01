@@ -212,7 +212,7 @@ function FocusStart({ now }) {
   return (
     <section class="sec start" aria-labelledby="focus-h">
       <div class="eyebrow" id="focus-h">
-        Focus run{on ? ` · on ‘${on}’` : ''}
+        Focus run{on ? ` · on ‘${on.length > 36 ? `${on.slice(0, 34)}…` : on}’` : ''}
       </div>
       <button type="button" class="btn primary go block" id="focus-start" onClick={() => actions.startFocus(target)}>
         <Icon name="play" size={18} />

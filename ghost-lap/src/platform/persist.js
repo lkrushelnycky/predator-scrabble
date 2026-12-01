@@ -52,6 +52,7 @@ export function createStore({ onChange, onStatus }) {
   let flushTimer = null;
   let status = { mode: 'device', state: 'starting', detail: '' };
   let localOk = true;
+  let resubscribes = 0;
 
   function setStatus(patch) {
     const next = { ...status, ...patch };
@@ -128,18 +129,30 @@ export function createStore({ onChange, onStatus }) {
     }
     setStatus({ mode: 'account', state: 'starting', detail: '' });
 
+    subscribe();
+  }
+
+  // Listen to the account copy. Each delivery is merged into the state;
+  // anything this device has that the store lacks is queued to be sent.
+  function subscribe() {
+    if (!collection) return;
+    const col = collection;
     // If the store has not answered in 10 s, say so; keep listening.
     let waiting = setTimeout(() => {
       waiting = null;
       setStatus({ mode: 'account', state: 'unreachable', detail: 'Changes are kept on this device and sent when the connection returns.' });
     }, 10_000);
+    const lastSeen = new Map();
 
-    unsubscribe = collection.limit(1000).onSnapshot(
+    unsubscribe = col.limit(1000).onSnapshot(
       (snap) => {
         let changed = false;
         const seen = new Set();
         for (const doc of snap.docs) {
           seen.add(doc.id);
+          // A document that has not changed is delivered as the same object.
+          if (lastSeen.get(doc.id) === doc) continue;
+          lastSeen.set(doc.id, doc);
           const res = mergeDoc(state, doc.id, doc.data());
           if (res.changed) changed = true;
           if (res.ahead) dirty.add(doc.id);
@@ -149,11 +162,12 @@ export function createStore({ onChange, onStatus }) {
             clearTimeout(waiting);
             waiting = null;
           }
+          resubscribes = 0;
           // Documents this device has that the store has never seen.
           for (const id of docIds(state)) {
             if (!seen.has(id) && mergeDoc(state, id, null).ahead) dirty.add(id);
           }
-          refreshStatus();
+          refreshStatus(true);
         }
         if (changed) {
           saveLocalSoon();
@@ -163,13 +177,21 @@ export function createStore({ onChange, onStatus }) {
       },
       (err) => {
         if (waiting) clearTimeout(waiting);
-        collection = null;
         unsubscribe = null;
-        const revoked = err && err.code === 'revoked';
+        const code = (err && err.code) || 'unavailable';
+        const gone = code === 'revoked' || code === 'not_granted' || code === 'capability_disabled' || code === 'capability_removed';
+        if (!gone && resubscribes < 5) {
+          // The listener died for a passing reason: start a fresh one later.
+          resubscribes++;
+          setStatus({ mode: 'account', state: 'unreachable', detail: 'Changes are kept on this device and sent when the connection returns.' });
+          setTimeout(subscribe, 30_000 * resubscribes);
+          return;
+        }
+        collection = null;
         setStatus({
           mode: 'device',
           state: 'problem',
-          detail: revoked
+          detail: gone
             ? 'This page lost access to your account storage. Changes are kept on this device.'
             : 'Account storage stopped responding. Changes are kept on this device; reload to reconnect.',
         });
@@ -177,9 +199,12 @@ export function createStore({ onChange, onStatus }) {
     );
   }
 
-  function refreshStatus() {
+  // `answered` is true when the store has just answered (a full snapshot or
+  // a successful write), which clears an "unreachable" notice.
+  function refreshStatus(answered = false) {
     if (!collection) return;
-    if (status.state === 'problem' && status.mode === 'account') return;
+    if (status.mode === 'account' && status.state === 'problem') return;
+    if (status.mode === 'account' && status.state === 'unreachable' && !answered) return;
     setStatus({ mode: 'account', state: dirty.size || writing.size ? 'saving' : 'saved', detail: '' });
   }
 
@@ -210,7 +235,8 @@ export function createStore({ onChange, onStatus }) {
         .then(
           () => {
             retries.delete(id);
-            if (status.state === 'problem') setStatus({ state: 'saving', detail: '' });
+            if (status.mode === 'account' && status.state !== 'saved') setStatus({ state: 'saving', detail: '' });
+            refreshStatus(true);
           },
           (err) => {
             const code = (err && err.code) || 'unavailable';
@@ -223,12 +249,15 @@ export function createStore({ onChange, onStatus }) {
             } else if (code === 'revoked' || code === 'not_granted' || code === 'capability_disabled' || code === 'capability_removed') {
               collection = null;
               setStatus({ mode: 'device', state: 'problem', detail: 'This page lost access to your account storage. Changes are kept on this device.' });
-            } else if (tries <= 6) {
-              // Transient: try again, backing off, with jitter.
-              dirty.add(id);
-              setTimeout(() => flushSoon(0), Math.min(60_000, 1500 * 2 ** (tries - 1)) * (0.75 + Math.random() / 2));
             } else {
-              setStatus({ mode: 'account', state: 'unreachable', detail: 'Changes are kept on this device and sent when the connection returns.' });
+              // Passing trouble (offline, busy): keep the change queued and
+              // try again, backing off to once a minute, for as long as it
+              // takes. It is safe on this device in the meantime.
+              dirty.add(id);
+              if (tries >= 3) {
+                setStatus({ mode: 'account', state: 'unreachable', detail: 'Changes are kept on this device and sent when the connection returns.' });
+              }
+              setTimeout(() => flushSoon(0), Math.min(60_000, 1500 * 2 ** (tries - 1)) * (0.75 + Math.random() / 2));
             }
           },
         )
@@ -288,6 +317,10 @@ export function createStore({ onChange, onStatus }) {
   window.addEventListener('pagehide', flushNow);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushNow();
+    else if (collection && dirty.size) flushSoon(0);
+  });
+  window.addEventListener('online', () => {
+    if (collection && dirty.size) flushSoon(0);
   });
   connect();
 

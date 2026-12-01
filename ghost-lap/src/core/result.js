@@ -64,7 +64,7 @@ export function taskResult(state, rec) {
     compare = 'Stopped partway. Logged, and left out of comparisons.';
   } else if (cmp.n === 0) {
     outcome = 'first';
-    compare = 'Nothing similar logged before. This is now the time to beat.';
+    compare = 'Nothing similar logged before.';
   } else if (won) {
     outcome = 'beat';
     const under = t.ms - rec.ms;

@@ -153,7 +153,7 @@ function ResultSheet({ sheet }) {
             )}
             <div class="sheet-actions">
               {focusOffer && (
-                <button type="button" class="btn primary" id="result-start-focus" onClick={startFocus} data-autofocus>
+                <button type="button" class="btn primary" id="result-start-focus" onClick={startFocus}>
                   <Icon name="play" size={16} />
                   {isTask ? 'Start focus' : 'Start another'} {'·'} {words(focusOffer.target.ms)}
                 </button>

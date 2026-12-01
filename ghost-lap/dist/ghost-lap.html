@@ -543,7 +543,7 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 }
 
 .btn.go .go-sub { font-weight: 700; opacity: 0.8; letter-spacing: 0.04em; }
-.btn.go.block { min-height: 60px; }
+.btn.go.block { min-height: 60px; white-space: normal; text-align: center; line-height: 1.1; padding-block: 10px; }
 
 /* The running timer: the one loud object on the page. It is drawn as a
    lane, ruled above and below, not as a card. */
@@ -3546,7 +3546,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     return /* @__PURE__ */ u3("section", { class: "sec start", "aria-labelledby": "focus-h", children: [
       /* @__PURE__ */ u3("div", { class: "eyebrow", id: "focus-h", children: [
         "Focus run",
-        on ? ` · on ‘${on}’` : ""
+        on ? ` · on ‘${on.length > 36 ? `${on.slice(0, 34)}…` : on}’` : ""
       ] }),
       /* @__PURE__ */ u3("button", { type: "button", class: "btn primary go block", id: "focus-start", onClick: () => actions2.startFocus(target), children: [
         /* @__PURE__ */ u3(Icon, { name: "play", size: 18 }),
@@ -4805,7 +4805,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       compare = "Stopped partway. Logged, and left out of comparisons.";
     } else if (cmp.n === 0) {
       outcome = "first";
-      compare = "Nothing similar logged before. This is now the time to beat.";
+      compare = "Nothing similar logged before.";
     } else if (won) {
       outcome = "beat";
       const under = t3.ms - rec.ms;
@@ -4962,7 +4962,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
             !reach && !kindOffer && !isTask && focusOffer && /* @__PURE__ */ u3("p", { class: "result-line in", children: nextTargetLine(focusOffer.target, "focus") })
           ] }),
           /* @__PURE__ */ u3("div", { class: "sheet-actions", children: [
-            focusOffer && /* @__PURE__ */ u3("button", { type: "button", class: "btn primary", id: "result-start-focus", onClick: startFocus, "data-autofocus": true, children: [
+            focusOffer && /* @__PURE__ */ u3("button", { type: "button", class: "btn primary", id: "result-start-focus", onClick: startFocus, children: [
               /* @__PURE__ */ u3(Icon, { name: "play", size: 16 }),
               isTask ? "Start focus" : "Start another",
               " ",
@@ -5414,6 +5414,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     let flushTimer = null;
     let status = { mode: "device", state: "starting", detail: "" };
     let localOk = true;
+    let resubscribes = 0;
     function setStatus(patch) {
       const next = { ...status, ...patch };
       if (next.mode === status.mode && next.state === status.state && next.detail === status.detail) return;
@@ -5473,16 +5474,24 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         return;
       }
       setStatus({ mode: "account", state: "starting", detail: "" });
+      subscribe();
+    }
+    function subscribe() {
+      if (!collection) return;
+      const col = collection;
       let waiting = setTimeout(() => {
         waiting = null;
         setStatus({ mode: "account", state: "unreachable", detail: "Changes are kept on this device and sent when the connection returns." });
       }, 1e4);
-      unsubscribe = collection.limit(1e3).onSnapshot(
+      const lastSeen = /* @__PURE__ */ new Map();
+      unsubscribe = col.limit(1e3).onSnapshot(
         (snap) => {
           let changed = false;
           const seen = /* @__PURE__ */ new Set();
           for (const doc of snap.docs) {
             seen.add(doc.id);
+            if (lastSeen.get(doc.id) === doc) continue;
+            lastSeen.set(doc.id, doc);
             const res = mergeDoc(state, doc.id, doc.data());
             if (res.changed) changed = true;
             if (res.ahead) dirty.add(doc.id);
@@ -5492,10 +5501,11 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
               clearTimeout(waiting);
               waiting = null;
             }
+            resubscribes = 0;
             for (const id of docIds(state)) {
               if (!seen.has(id) && mergeDoc(state, id, null).ahead) dirty.add(id);
             }
-            refreshStatus();
+            refreshStatus(true);
           }
           if (changed) {
             saveLocalSoon();
@@ -5505,20 +5515,28 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         },
         (err) => {
           if (waiting) clearTimeout(waiting);
-          collection = null;
           unsubscribe = null;
-          const revoked = err && err.code === "revoked";
+          const code = err && err.code || "unavailable";
+          const gone = code === "revoked" || code === "not_granted" || code === "capability_disabled" || code === "capability_removed";
+          if (!gone && resubscribes < 5) {
+            resubscribes++;
+            setStatus({ mode: "account", state: "unreachable", detail: "Changes are kept on this device and sent when the connection returns." });
+            setTimeout(subscribe, 3e4 * resubscribes);
+            return;
+          }
+          collection = null;
           setStatus({
             mode: "device",
             state: "problem",
-            detail: revoked ? "This page lost access to your account storage. Changes are kept on this device." : "Account storage stopped responding. Changes are kept on this device; reload to reconnect."
+            detail: gone ? "This page lost access to your account storage. Changes are kept on this device." : "Account storage stopped responding. Changes are kept on this device; reload to reconnect."
           });
         }
       );
     }
-    function refreshStatus() {
+    function refreshStatus(answered = false) {
       if (!collection) return;
-      if (status.state === "problem" && status.mode === "account") return;
+      if (status.mode === "account" && status.state === "problem") return;
+      if (status.mode === "account" && status.state === "unreachable" && !answered) return;
       setStatus({ mode: "account", state: dirty.size || writing.size ? "saving" : "saved", detail: "" });
     }
     function flushSoon(delay) {
@@ -5542,7 +5560,8 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         collection.doc(id).set(body).then(
           () => {
             retries.delete(id);
-            if (status.state === "problem") setStatus({ state: "saving", detail: "" });
+            if (status.mode === "account" && status.state !== "saved") setStatus({ state: "saving", detail: "" });
+            refreshStatus(true);
           },
           (err) => {
             const code = err && err.code || "unavailable";
@@ -5555,11 +5574,12 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
             } else if (code === "revoked" || code === "not_granted" || code === "capability_disabled" || code === "capability_removed") {
               collection = null;
               setStatus({ mode: "device", state: "problem", detail: "This page lost access to your account storage. Changes are kept on this device." });
-            } else if (tries <= 6) {
-              dirty.add(id);
-              setTimeout(() => flushSoon(0), Math.min(6e4, 1500 * 2 ** (tries - 1)) * (0.75 + Math.random() / 2));
             } else {
-              setStatus({ mode: "account", state: "unreachable", detail: "Changes are kept on this device and sent when the connection returns." });
+              dirty.add(id);
+              if (tries >= 3) {
+                setStatus({ mode: "account", state: "unreachable", detail: "Changes are kept on this device and sent when the connection returns." });
+              }
+              setTimeout(() => flushSoon(0), Math.min(6e4, 1500 * 2 ** (tries - 1)) * (0.75 + Math.random() / 2));
             }
           }
         ).finally(() => {
@@ -5605,6 +5625,10 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     window.addEventListener("pagehide", flushNow);
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") flushNow();
+      else if (collection && dirty.size) flushSoon(0);
+    });
+    window.addEventListener("online", () => {
+      if (collection && dirty.size) flushSoon(0);
     });
     connect();
     return {
