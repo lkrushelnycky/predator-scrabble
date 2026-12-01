@@ -43,7 +43,7 @@ const PROTOCOL = {
   ],
 };
 
-const WHY = ['phone', 'phone', 'person', 'tired', 'stuck', 'done', 'done'];
+const WHY = ['phone', 'phone', 'phone', 'person', 'tired', 'stuck', 'done', 'done'];
 
 /**
  * Add about six weeks of example history ending yesterday. The fourth week
@@ -136,9 +136,16 @@ export function addDemo(state, now = Date.now()) {
       cursor += ms + (8 + Math.floor(rand() * 40)) * MIN;
     }
 
+    // Focus runs. One before lunch on most days and the rest later; the
+    // example person focuses longer in the morning, which is the kind of
+    // thing the Patterns list picks up.
     const nRuns = thin ? Math.floor(rand() * 2) : 1 + Math.floor(rand() * 3);
     for (let i = 0; i < nRuns; i++) {
-      const base = (14 + rand() * 26) * form;
+      if (i === 0 && rand() < 0.7) cursor = at(day, weekend ? 10 : 8 + Math.floor(rand() * 3), Math.floor(rand() * 50));
+      else if (i === nRuns - 1 && nRuns > 1 && rand() < 0.5) cursor = Math.max(cursor, at(day, 19 + Math.floor(rand() * 2), Math.floor(rand() * 50)));
+      const hour = new Date(cursor).getHours();
+      const tod = hour < 12 ? 1.3 : hour >= 17 ? 0.7 : 1;
+      const base = (14 + rand() * 22) * form * tod;
       const long = rand() < 0.12 ? 1.8 : 1;
       const ms = Math.max(2 * MIN, Math.round(base * long * MIN + rand() * MIN));
       const runs = all.filter((r) => r.kind === 'focus');

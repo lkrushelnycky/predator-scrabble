@@ -3283,6 +3283,13 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
   var pct = (a3, b2) => Math.round(Math.abs(a3 - b2) / Math.max(a3, b2) * 100);
   var mins = (ms) => `${Math.round(ms / MIN)} min`;
   function patterns(state, now = Date.now()) {
+    const stamp2 = `${state.rev}:${dayKey(now)}`;
+    if (state._patterns && state._patterns.stamp === stamp2) return state._patterns.list;
+    const list = findPatterns(state, now);
+    state._patterns = { stamp: stamp2, list };
+    return list;
+  }
+  function findPatterns(state, now) {
     const out = [];
     const runs = focusRuns(state).filter((r3) => !r3.edited && r3.ms >= 2 * MIN && now - r3.end < 120 * DAY);
     const add = (p3) => out.push(p3);
@@ -3419,12 +3426,19 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
     }
     const ts = tasks(state).filter((t3) => !t3.edited && t3.why !== "bigger" && t3.why !== "partway" && now - t3.end < 120 * DAY);
     if (ts.length >= 12) {
-      const index = makeIndex(ts);
+      const groups2 = /* @__PURE__ */ new Map();
+      const entries = makeIndex(ts).entries;
+      for (const e3 of entries) {
+        const key = e3.key || e3.norm;
+        if (!groups2.has(key)) groups2.set(key, []);
+        groups2.get(key).push(e3.task.ms);
+      }
       const ratios = /* @__PURE__ */ new Map();
-      for (const t3 of ts) {
-        const sim = similarTo(t3.desc, ts, { index, excludeId: t3.id, limit: 12 });
-        if (sim.length < 3) continue;
-        const ratio = t3.ms / median(sim.map((s3) => s3.task.ms));
+      for (const e3 of entries) {
+        const group = groups2.get(e3.key || e3.norm);
+        if (group.length < 4) continue;
+        const t3 = e3.task;
+        const ratio = t3.ms / median(group);
         const b2 = bucketOf(t3.start);
         if (!ratios.has(b2.key)) ratios.set(b2.key, { b: b2, r: [] });
         ratios.get(b2.key).r.push(ratio);
@@ -4907,7 +4921,7 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
       ["Load thermocycler and start", 3]
     ]
   };
-  var WHY = ["phone", "phone", "person", "tired", "stuck", "done", "done"];
+  var WHY = ["phone", "phone", "phone", "person", "tired", "stuck", "done", "done"];
   function addDemo(state, now = Date.now()) {
     const rand = rng(20261201);
     const pick = (arr) => arr[Math.floor(rand() * arr.length)];
@@ -4984,7 +4998,11 @@ rdg worksheet ws midterm final paper project proj section sec step vol no run tr
       }
       const nRuns = thin ? Math.floor(rand() * 2) : 1 + Math.floor(rand() * 3);
       for (let i4 = 0; i4 < nRuns; i4++) {
-        const base2 = (14 + rand() * 26) * form;
+        if (i4 === 0 && rand() < 0.7) cursor = at(day, weekend ? 10 : 8 + Math.floor(rand() * 3), Math.floor(rand() * 50));
+        else if (i4 === nRuns - 1 && nRuns > 1 && rand() < 0.5) cursor = Math.max(cursor, at(day, 19 + Math.floor(rand() * 2), Math.floor(rand() * 50)));
+        const hour = new Date(cursor).getHours();
+        const tod = hour < 12 ? 1.3 : hour >= 17 ? 0.7 : 1;
+        const base2 = (14 + rand() * 22) * form * tod;
         const long = rand() < 0.12 ? 1.8 : 1;
         const ms = Math.max(2 * MIN, Math.round(base2 * long * MIN + rand() * MIN));
         const runs = all.filter((r3) => r3.kind === "focus");

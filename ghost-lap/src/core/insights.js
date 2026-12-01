@@ -12,7 +12,7 @@
 import { dayKey, weekdayOf, weekdayName, words, MIN, DAY } from './time.js';
 import { tasks, focusRuns, activeHabits, checkValue } from './model.js';
 import { median } from './stats.js';
-import { similarTo, makeIndex } from './similarity.js';
+import { makeIndex } from './similarity.js';
 
 const BUCKETS = [
   { key: 'morning', label: 'in the morning', from: 5, to: 12 },
@@ -46,6 +46,16 @@ const mins = (ms) => `${Math.round(ms / MIN)} min`;
  *            shown when things are going badly)
  */
 export function patterns(state, now = Date.now()) {
+  // Worked out once per change to the data and per day, then reused: the
+  // home screen asks for this on every refresh.
+  const stamp = `${state.rev}:${dayKey(now)}`;
+  if (state._patterns && state._patterns.stamp === stamp) return state._patterns.list;
+  const list = findPatterns(state, now);
+  state._patterns = { stamp, list };
+  return list;
+}
+
+function findPatterns(state, now) {
   const out = [];
   const runs = focusRuns(state).filter((r) => !r.edited && r.ms >= 2 * MIN && now - r.end < 120 * DAY);
   const add = (p) => out.push(p);
@@ -202,12 +212,22 @@ export function patterns(state, now = Date.now()) {
   // Tasks: morning against evening, each measured against its own kind.
   const ts = tasks(state).filter((t) => !t.edited && t.why !== 'bigger' && t.why !== 'partway' && now - t.end < 120 * DAY);
   if (ts.length >= 12) {
-    const index = makeIndex(ts);
+    // Each task is measured against the others worded the same way (the same
+    // stems). Grouping by stems is one pass over the log; scoring every
+    // task against every other would grow with the square of its length.
+    const groups = new Map();
+    const entries = makeIndex(ts).entries;
+    for (const e of entries) {
+      const key = e.key || e.norm;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(e.task.ms);
+    }
     const ratios = new Map();
-    for (const t of ts) {
-      const sim = similarTo(t.desc, ts, { index, excludeId: t.id, limit: 12 });
-      if (sim.length < 3) continue;
-      const ratio = t.ms / median(sim.map((s) => s.task.ms));
+    for (const e of entries) {
+      const group = groups.get(e.key || e.norm);
+      if (group.length < 4) continue;
+      const t = e.task;
+      const ratio = t.ms / median(group);
       const b = bucketOf(t.start);
       if (!ratios.has(b.key)) ratios.set(b.key, { b, r: [] });
       ratios.get(b.key).r.push(ratio);
