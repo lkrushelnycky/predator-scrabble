@@ -28,11 +28,13 @@
 //   meta          { habits:[...], settings:{...}, settingsU, flags:{...},
 //                   plan, planU }
 //   active        { task, taskU, focus, focusU }      timers that are running
-//   log-YYYY-MM   { items:[task and focus records] }  by UTC month of start
+//   log-wNNNN     { items:[task and focus records] }  by week of start
 //   checks-YYYY   { items:[check records] }           by year of the day
 //
-// Monthly buckets keep each document far below the store's 256 KiB limit and
-// the document count tiny (about 14 a year).
+// A week of records stays far below the store's 256 KiB limit per document
+// even with dozens of timers a day, and the document count stays small
+// (about 55 a year). NNNN counts weeks from Monday 5 January 1970 in UTC,
+// so every device files a record in the same bucket whatever its timezone.
 
 export const SCHEMA = 1;
 
@@ -67,11 +69,11 @@ export function newId(prefix, now = Date.now()) {
 
 // ---------------------------------------------------------------- buckets
 
-const pad = (n) => String(n).padStart(2, '0');
+
+const WEEK_MS = 7 * 86_400_000;
 
 export function logBucket(rec) {
-  const d = new Date(rec.start);
-  return `log-${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`;
+  return `log-w${Math.floor((rec.start + 3 * 86_400_000) / WEEK_MS)}`;
 }
 
 export function checkBucket(check) {
@@ -136,7 +138,7 @@ export function putRec(state, rec, now = Date.now()) {
   state.log.set(rec.id, next);
   touch(state);
   const out = new Set([logBucket(next)]);
-  // If the start moved to another month, the old month's document must be
+  // If the start moved to another week, the old week's document must be
   // rewritten without the record.
   if (prev && logBucket(prev) !== logBucket(next)) out.add(logBucket(prev));
   return [...out];
@@ -362,7 +364,7 @@ export function importAll(state, data) {
   if (!data || data.app !== 'ghost-lap' || !data.docs || typeof data.docs !== 'object') return null;
   const changed = [];
   for (const [docId, body] of Object.entries(data.docs)) {
-    if (!/^(meta|active|log-\d{4}-\d{2}|checks-\d{4})$/.test(docId)) continue;
+    if (!/^(meta|active|log-[\w-]+|checks-\d{4})$/.test(docId)) continue;
     if (mergeDoc(state, docId, body).changed) changed.push(docId);
   }
   return changed;

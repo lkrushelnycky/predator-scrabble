@@ -129,7 +129,7 @@ export function Boards() {
                 <span class="grow">
                   <span class="title">{k.desc}</span>
                   <span class="sub" style={{ display: 'block' }}>
-                    {k.count} logged {'·'} last {relDay(dayKey(k.lastEnd), today)}
+                    {k.count} logged, most recently {relDay(dayKey(k.lastEnd), today)}
                   </span>
                 </span>
                 <span class="kind-times">

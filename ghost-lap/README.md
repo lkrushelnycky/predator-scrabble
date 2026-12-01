@@ -113,7 +113,7 @@ matched by mistake can be separated with "Not the same kind".
 
 ## Data model
 
-Records are documents in monthly buckets (`log-2026-12`), habit checks in
+Records are documents in weekly buckets (`log-w2970`), habit checks in
 yearly ones (`checks-2026`), plus `meta` (habits, settings) and `active`
 (running timers). Each record carries the time it last changed; when two
 copies meet, the newer copy of each record wins and deletions are kept as

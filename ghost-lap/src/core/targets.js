@@ -199,6 +199,22 @@ export function taskTarget(desc, taskList, now, opts = {}) {
     target = ghostTarget(pick);
   }
   if (eased) target.eased = true;
+  // After two misses in a row, hold the target to what the last two tasks
+  // of this kind actually took: a little over the quicker of them. The pool
+  // may still be full of faster times from a better stretch; this anchors
+  // on what the person is doing now. Taking the quicker of two means one
+  // unusually long task does not set the target by itself.
+  if (held) {
+    const lastTwo = similar
+      .map((x) => x.task)
+      .filter(usable)
+      .sort((a, b) => b.end - a.end)
+      .slice(0, 2);
+    // After a third miss, the slower of the two: a fourth should not happen.
+    const times2 = lastTwo.map((t) => t.ms);
+    const cap = Math.round(1.05 * ((opts.missRun || 0) >= 3 ? Math.max(...times2) : Math.min(...times2)));
+    if (lastTwo.length === 2 && cap > target.ms) target = { ms: cap, basis: 'capped', eased: true };
+  }
   const harder = n >= 3 && usualMs < target.ms * 0.97 ? { ms: usualMs, basis: 'scaled', harder: true } : null;
   return { target, similar, pool, usualMs, harder };
 }
@@ -290,14 +306,19 @@ export function focusTarget(runs, now, opts = {}) {
   // going badly: after two misses in a row, after a run that just ended
   // well short, and for the first few runs back after days away. A
   // percentile of the last few weeks still contains the good days; this
-  // anchors on what the person is doing now.
+  // anchors on what the person is doing now. After two misses the target
+  // drops to three quarters of the shorter of the last two runs, and after
+  // three to the five-minute floor, so a third and fourth miss are unlikely.
   const last = runs[runs.length - 1];
+  const missRun = opts.missRun || 0;
   const justShort = last && last.target && last.target.ms && now - last.end <= 60 * MIN && last.ms < last.target.ms * 0.7;
   const backRecently = opts.back && opts.back.done < 4;
-  if ((opts.missRun || 0) >= 2 || justShort || backRecently) {
+  if (missRun >= 2 || justShort || backRecently) {
     const recent = all.slice(-5).map((r) => r.ms);
     let cap = Math.min(0.9 * median(recent), 1.2 * (last ? last.ms : Infinity));
     if (justShort) cap = Math.min(cap, 1.5 * last.ms);
+    if (missRun >= 2) cap = Math.min(cap, 0.75 * Math.min(...all.slice(-2).map((r) => r.ms)));
+    if (missRun >= 3) cap = FOCUS_FLOOR;
     if (backRecently) cap = Math.min(cap, [5, 8, 12, 15][opts.back.done] * MIN);
     cap = clamp(cap);
     if (cap < regular.ms) return { target: { ms: cap, basis: 'capped', eased: true }, pool, usualMs, harder: null };
@@ -409,7 +430,7 @@ export function targetSource(target, today) {
       return target.ghostDesc ? `From \u2018${target.ghostDesc}\u2019, ${when}` : `From your run ${when === 'today' ? 'earlier today' : when}`;
     }
     case 'capped':
-      return 'Set from your last few runs';
+      return 'Set from your last few times';
     case 'start':
       return 'A short one to get going';
     default:

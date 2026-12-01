@@ -646,6 +646,8 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 .result-line.find .stamp { flex: none; transform: translateY(-1px); }
 .result-rest { display: flex; flex-direction: column; gap: 18px; opacity: 0; transition: opacity 0.35s ease; }
 .result-rest.in { opacity: 1; }
+.result-rest:not(.in) { pointer-events: none; }
+.pip { flex: none; width: 9px; height: 9px; background: var(--good); transform: rotate(45deg) translateY(-1px); border-radius: 1px; align-self: center; }
 .pattern {
   border-top: 1px solid var(--line-strong);
   border-bottom: 1px solid var(--line-strong);

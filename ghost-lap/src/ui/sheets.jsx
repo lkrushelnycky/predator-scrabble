@@ -101,8 +101,8 @@ function ResultSheet({ sheet }) {
             )}
 
         {rec.find && (
-          <p class={`result-line find ${show(3) ? 'in' : ''}`} id="result-find">
-            <Stamp kind={rec.find.tier >= 3 ? 'you' : rec.find.tier === 2 ? 'good' : ''}>{rec.find.tier >= 3 ? 'Record' : 'Find'}</Stamp>
+          <p class={`result-line find t${rec.find.tier} ${show(3) ? 'in' : ''}`} id="result-find">
+            {rec.find.type === 'hours' || rec.find.type === 'tasks' ? <Stamp kind="good">Milestone</Stamp> : rec.find.tier >= 3 ? <Stamp kind="you">Record</Stamp> : <i class="pip" aria-hidden="true" />}
             <span>{rec.find.text}</span>
           </p>
         )}

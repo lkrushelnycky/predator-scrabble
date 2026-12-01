@@ -650,6 +650,8 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 .result-line.find .stamp { flex: none; transform: translateY(-1px); }
 .result-rest { display: flex; flex-direction: column; gap: 18px; opacity: 0; transition: opacity 0.35s ease; }
 .result-rest.in { opacity: 1; }
+.result-rest:not(.in) { pointer-events: none; }
+.pip { flex: none; width: 9px; height: 9px; background: var(--good); transform: rotate(45deg) translateY(-1px); border-radius: 1px; align-self: center; }
 .pattern {
   border-top: 1px solid var(--line-strong);
   border-bottom: 1px solid var(--line-strong);
@@ -1276,10 +1278,9 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const rand = Math.floor(Math.random() * 46656).toString(36).padStart(3, "0");
     return `${prefix}_${now.toString(36)}${idCounter.toString(36).padStart(2, "0")}${rand}`;
   }
-  var pad = (n2) => String(n2).padStart(2, "0");
+  var WEEK_MS = 7 * 864e5;
   function logBucket(rec) {
-    const d3 = new Date(rec.start);
-    return `log-${d3.getUTCFullYear()}-${pad(d3.getUTCMonth() + 1)}`;
+    return `log-w${Math.floor((rec.start + 3 * 864e5) / WEEK_MS)}`;
   }
   function checkBucket(check) {
     return `checks-${check.day.slice(0, 4)}`;
@@ -1500,7 +1501,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     if (!data || data.app !== "ghost-lap" || !data.docs || typeof data.docs !== "object") return null;
     const changed = [];
     for (const [docId, body] of Object.entries(data.docs)) {
-      if (!/^(meta|active|log-\d{4}-\d{2}|checks-\d{4})$/.test(docId)) continue;
+      if (!/^(meta|active|log-[\w-]+|checks-\d{4})$/.test(docId)) continue;
       if (mergeDoc(state, docId, body).changed) changed.push(docId);
     }
     return changed;
@@ -1537,10 +1538,10 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   var MIN = 6e4;
   var HOUR = 36e5;
   var DAY = 864e5;
-  var pad2 = (n2) => String(n2).padStart(2, "0");
+  var pad = (n2) => String(n2).padStart(2, "0");
   function dayKey(ts) {
     const d3 = new Date(ts - ROLLOVER_HOUR * HOUR);
-    return `${d3.getFullYear()}-${pad2(d3.getMonth() + 1)}-${pad2(d3.getDate())}`;
+    return `${d3.getFullYear()}-${pad(d3.getMonth() + 1)}-${pad(d3.getDate())}`;
   }
   function dayDate(key) {
     const [y3, m2, d3] = key.split("-").map(Number);
@@ -1549,7 +1550,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   function addDays(key, n2) {
     const d3 = dayDate(key);
     d3.setDate(d3.getDate() + n2);
-    return `${d3.getFullYear()}-${pad2(d3.getMonth() + 1)}-${pad2(d3.getDate())}`;
+    return `${d3.getFullYear()}-${pad(d3.getMonth() + 1)}-${pad(d3.getDate())}`;
   }
   function daysBetween(a3, b2) {
     return Math.round((dayDate(b2) - dayDate(a3)) / DAY);
@@ -1571,7 +1572,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const h3 = Math.floor(total / 3600);
     const m2 = Math.floor(total % 3600 / 60);
     const s3 = total % 60;
-    return h3 > 0 ? `${h3}:${pad2(m2)}:${pad2(s3)}` : `${m2}:${pad2(s3)}`;
+    return h3 > 0 ? `${h3}:${pad(m2)}:${pad(s3)}` : `${m2}:${pad(s3)}`;
   }
   function words(ms) {
     const total = Math.max(0, Math.round(ms / 1e3));
@@ -1603,7 +1604,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   }
   function timeOfDay(ts) {
     const d3 = new Date(ts);
-    return `${pad2(d3.getHours())}:${pad2(d3.getMinutes())}`;
+    return `${pad(d3.getHours())}:${pad(d3.getMinutes())}`;
   }
 
   // src/core/stats.js
@@ -1925,7 +1926,9 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     return s3.replace(/[^a-z0-9#]+/g, " ").trim();
   }
   function stem(w3) {
-    if (ALIAS[w3]) return ALIAS[w3];
+    return plainStem(ALIAS[w3] || w3);
+  }
+  function plainStem(w3) {
     let s3 = w3;
     if (s3.length > 4 && s3.endsWith("ies")) s3 = s3.slice(0, -3) + "y";
     else if (s3.length > 5 && s3.endsWith("ing")) s3 = undouble(s3.slice(0, -3));
@@ -1933,7 +1936,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     else if (s3.length > 4 && /(s|x|z|ch|sh)es$/.test(s3)) s3 = s3.slice(0, -2);
     else if (s3.length > 3 && s3.endsWith("s") && !/(ss|us|is)$/.test(s3)) s3 = s3.slice(0, -1);
     if (s3.length >= 4 && s3.endsWith("e")) s3 = s3.slice(0, -1);
-    return ALIAS[s3] || s3;
+    return s3;
   }
   function undouble(s3) {
     const n2 = s3.length;
@@ -2221,6 +2224,12 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       target = ghostTarget(pick);
     }
     if (eased2) target.eased = true;
+    if (held) {
+      const lastTwo = similar.map((x3) => x3.task).filter(usable).sort((a3, b2) => b2.end - a3.end).slice(0, 2);
+      const times2 = lastTwo.map((t3) => t3.ms);
+      const cap = Math.round(1.05 * ((opts.missRun || 0) >= 3 ? Math.max(...times2) : Math.min(...times2)));
+      if (lastTwo.length === 2 && cap > target.ms) target = { ms: cap, basis: "capped", eased: true };
+    }
     const harder = n2 >= 3 && usualMs < target.ms * 0.97 ? { ms: usualMs, basis: "scaled", harder: true } : null;
     return { target, similar, pool, usualMs, harder };
   }
@@ -2276,12 +2285,15 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     }
     if (eased2) regular.eased = true;
     const last = runs[runs.length - 1];
+    const missRun = opts.missRun || 0;
     const justShort = last && last.target && last.target.ms && now - last.end <= 60 * MIN && last.ms < last.target.ms * 0.7;
     const backRecently = opts.back && opts.back.done < 4;
-    if ((opts.missRun || 0) >= 2 || justShort || backRecently) {
+    if (missRun >= 2 || justShort || backRecently) {
       const recent = all.slice(-5).map((r3) => r3.ms);
       let cap = Math.min(0.9 * median(recent), 1.2 * (last ? last.ms : Infinity));
       if (justShort) cap = Math.min(cap, 1.5 * last.ms);
+      if (missRun >= 2) cap = Math.min(cap, 0.75 * Math.min(...all.slice(-2).map((r3) => r3.ms)));
+      if (missRun >= 3) cap = FOCUS_FLOOR;
       if (backRecently) cap = Math.min(cap, [5, 8, 12, 15][opts.back.done] * MIN);
       cap = clamp(cap);
       if (cap < regular.ms) return { target: { ms: cap, basis: "capped", eased: true }, pool, usualMs, harder: null };
@@ -2362,7 +2374,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         return target.ghostDesc ? `From ‘${target.ghostDesc}’, ${when}` : `From your run ${when === "today" ? "earlier today" : when}`;
       }
       case "capped":
-        return "Set from your last few runs";
+        return "Set from your last few times";
       case "start":
         return "A short one to get going";
       default:
@@ -2599,7 +2611,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     }
     const prior = activeDays(state).filter((d3) => d3 < today);
     const lastDay = prior[prior.length - 1];
-    if (ctx2.away >= 2 && ctx2.firstToday) {
+    if (ctx2.away >= 3 && ctx2.firstToday) {
       add("back", 2, lastDay ? `First timer since ${sinceWhen(lastDay, today)}.` : "First timer back.");
     } else if (ctx2.eased && ctx2.firstToday && lastDay === addDays(today, -1)) {
       add("second", 2, "Second day in a row with a timer.");
@@ -3717,10 +3729,10 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     const today = dayKey(Date.now());
     const when = (ts) => dayKey(ts) === today ? timeOfDay(ts) : `${shortDate(dayKey(ts))}, ${timeOfDay(ts)}`;
     const what = slot === "task" ? `‘${a3.desc}’` : "A focus run";
-    const pad3 = (n2) => String(n2).padStart(2, "0");
+    const pad2 = (n2) => String(n2).padStart(2, "0");
     const local = (ts) => {
       const d3 = new Date(ts);
-      return `${d3.getFullYear()}-${pad3(d3.getMonth() + 1)}-${pad3(d3.getDate())}T${pad3(d3.getHours())}:${pad3(d3.getMinutes())}`;
+      return `${d3.getFullYear()}-${pad2(d3.getMonth() + 1)}-${pad2(d3.getDate())}T${pad2(d3.getHours())}:${pad2(d3.getMinutes())}`;
     };
     return /* @__PURE__ */ u3("div", { class: "stale", id: `stale-${slot}`, children: [
       /* @__PURE__ */ u3("p", { children: [
@@ -3819,7 +3831,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
             children: /* @__PURE__ */ u3("span", { children: [
               habit.name,
               ", ",
-              weekdayShort(weekdayOf(day))
+              relDay(day, today)
             ] })
           },
           habit.id + day
@@ -3978,9 +3990,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
             /* @__PURE__ */ u3("span", { class: "title", children: k3.desc }),
             /* @__PURE__ */ u3("span", { class: "sub", style: { display: "block" }, children: [
               k3.count,
-              " logged ",
-              "·",
-              " last ",
+              " logged, most recently ",
               relDay(dayKey(k3.lastEnd), today)
             ] })
           ] }),
@@ -4910,8 +4920,8 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
         !fresh && isTask && /* @__PURE__ */ u3("p", { class: "faint small", children: when }),
         /* @__PURE__ */ u3("p", { class: `result-line ${show(1) ? "in" : ""}`, id: "result-compare", children: res.compare }),
         isTask ? res.rank && /* @__PURE__ */ u3("p", { class: `result-line ${show(2) ? "in" : ""}`, id: "result-rank", children: res.rank }) : res.placing && /* @__PURE__ */ u3("p", { class: `result-line ${show(2) ? "in" : ""}`, id: "result-placing", children: res.placing }),
-        rec.find && /* @__PURE__ */ u3("p", { class: `result-line find ${show(3) ? "in" : ""}`, id: "result-find", children: [
-          /* @__PURE__ */ u3(Stamp, { kind: rec.find.tier >= 3 ? "you" : rec.find.tier === 2 ? "good" : "", children: rec.find.tier >= 3 ? "Record" : "Find" }),
+        rec.find && /* @__PURE__ */ u3("p", { class: `result-line find t${rec.find.tier} ${show(3) ? "in" : ""}`, id: "result-find", children: [
+          rec.find.type === "hours" || rec.find.type === "tasks" ? /* @__PURE__ */ u3(Stamp, { kind: "good", children: "Milestone" }) : rec.find.tier >= 3 ? /* @__PURE__ */ u3(Stamp, { kind: "you", children: "Record" }) : /* @__PURE__ */ u3("i", { class: "pip", "aria-hidden": "true" }),
           /* @__PURE__ */ u3("span", { children: rec.find.text })
         ] }),
         rec.pattern && /* @__PURE__ */ u3("div", { class: `pattern result-line ${show(3) ? "in" : ""}`, id: "result-pattern", children: [
@@ -5290,6 +5300,23 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
     }, []);
     const state = store2.state;
     setFxPrefs(state.settings);
+    const focus = state.active.focus;
+    const task = state.active.task;
+    const titleKey = focus ? `f${focus.id}` : task ? `t${task.id}:${task.pausedAt || 0}:${task.pausedMs || 0}` : "";
+    y2(() => {
+      if (!titleKey) return void 0;
+      const paint = () => {
+        const a3 = store2.state.active;
+        const ms = a3.focus ? focusElapsed(a3.focus, Date.now()) : taskElapsed(a3.task, Date.now());
+        document.title = `${clock(ms)} · Ghost Lap`;
+      };
+      paint();
+      const id = setInterval(paint, 1e3);
+      return () => {
+        clearInterval(id);
+        document.title = "Ghost Lap";
+      };
+    }, [titleKey]);
     const ui = T2(() => {
       const closeToast = (id) => setToasts((list) => list.filter((t4) => t4.id !== id));
       return {
@@ -5434,6 +5461,7 @@ research draft learn organiz sort send call meet submit complet continu`.split(/
       const owner = readLS(LS_OWNER);
       if (owner && owner !== uid) {
         state = emptyState();
+        saveLocalNow();
         onChange2();
       }
       writeLS(LS_OWNER, uid);

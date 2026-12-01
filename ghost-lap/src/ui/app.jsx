@@ -2,9 +2,9 @@
 
 import { createContext } from 'preact';
 import { useContext, useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
-import { stampFlag } from '../core/model.js';
+import { stampFlag, taskElapsed, focusElapsed } from '../core/model.js';
 import { dipChange, totals } from '../core/game.js';
-import { words } from '../core/time.js';
+import { words, clock } from '../core/time.js';
 import { setFxPrefs } from './fx.js';
 import { Icon, GhostMark } from './icons.jsx';
 import { Run } from './run.jsx';
@@ -50,6 +50,27 @@ export function App({ store, actions, bind }) {
 
   const state = store.state;
   setFxPrefs(state.settings);
+
+  // In a browser tab, the title carries the running time so it can be read
+  // without switching back to the page. The focus run wins if both run.
+  const focus = state.active.focus;
+  const task = state.active.task;
+  const titleKey = focus ? `f${focus.id}` : task ? `t${task.id}:${task.pausedAt || 0}:${task.pausedMs || 0}` : '';
+  useEffect(() => {
+    if (!titleKey) return undefined;
+    const paint = () => {
+      const a = store.state.active;
+      const ms = a.focus ? focusElapsed(a.focus, Date.now()) : taskElapsed(a.task, Date.now());
+      document.title = `${clock(ms)} \u00b7 Ghost Lap`;
+    };
+    paint();
+    const id = setInterval(paint, 1000);
+    return () => {
+      clearInterval(id);
+      document.title = 'Ghost Lap';
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [titleKey]);
 
   const ui = useMemo(() => {
     const closeToast = (id) => setToasts((list) => list.filter((t) => t.id !== id));

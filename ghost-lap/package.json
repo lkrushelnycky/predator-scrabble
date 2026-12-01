@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test test/",
+    "test": "node --test \"test/*.test.js\"",
+    "test:e2e": "node test/e2e/flows.e2e.cjs && node test/e2e/sync.e2e.cjs",
     "dev": "node build.mjs --watch"
   },
   "devDependencies": {

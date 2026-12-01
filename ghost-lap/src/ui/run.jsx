@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { tasks, activeHabits, checkValue, taskElapsed, focusElapsed, hasFlag } from '../core/model.js';
-import { dayKey, clock, words, shortDate, weekdayShort, weekdayOf, timeOfDay, MIN } from '../core/time.js';
+import { dayKey, clock, words, shortDate, relDay, weekdayShort, weekdayOf, timeOfDay, MIN } from '../core/time.js';
 import { suggestions } from '../core/similarity.js';
 import { targetSource, markStatus, marksBetween } from '../core/targets.js';
 import { isDue } from '../core/stats.js';
@@ -550,7 +550,7 @@ function Backfill({ now }) {
             }}
           >
             <span>
-              {habit.name}, {weekdayShort(weekdayOf(day))}
+              {habit.name}, {relDay(day, today)}
             </span>
           </button>
         ))}

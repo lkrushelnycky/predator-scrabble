@@ -57,8 +57,14 @@ export function normalize(desc) {
   return s.replace(/[^a-z0-9#]+/g, ' ').trim();
 }
 
+// Reduce a word to its stem. An abbreviation is expanded first, and the
+// expansion is stemmed the same way as if it had been typed in full, so
+// "stats" and "statistics" end up identical.
 function stem(w) {
-  if (ALIAS[w]) return ALIAS[w];
+  return plainStem(ALIAS[w] || w);
+}
+
+function plainStem(w) {
   let s = w;
   if (s.length > 4 && s.endsWith('ies')) s = s.slice(0, -3) + 'y';
   else if (s.length > 5 && s.endsWith('ing')) s = undouble(s.slice(0, -3));
@@ -66,7 +72,7 @@ function stem(w) {
   else if (s.length > 4 && /(s|x|z|ch|sh)es$/.test(s)) s = s.slice(0, -2);
   else if (s.length > 3 && s.endsWith('s') && !/(ss|us|is)$/.test(s)) s = s.slice(0, -1);
   if (s.length >= 4 && s.endsWith('e')) s = s.slice(0, -1);
-  return ALIAS[s] || s;
+  return s;
 }
 
 function undouble(s) {

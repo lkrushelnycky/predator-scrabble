@@ -114,6 +114,7 @@ export function createStore({ onChange, onStatus }) {
     const owner = readLS(LS_OWNER);
     if (owner && owner !== uid) {
       state = emptyState();
+      saveLocalNow();
       onChange();
     }
     writeLS(LS_OWNER, uid);

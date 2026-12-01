@@ -382,7 +382,7 @@ export function findFor(state, rec, ctx) {
   }
   const prior = activeDays(state).filter((d) => d < today);
   const lastDay = prior[prior.length - 1];
-  if (ctx.away >= 2 && ctx.firstToday) {
+  if (ctx.away >= 3 && ctx.firstToday) {
     add('back', 2, lastDay ? `First timer since ${sinceWhen(lastDay, today)}.` : 'First timer back.');
   } else if (ctx.eased && ctx.firstToday && lastDay === addDays(today, -1)) {
     add('second', 2, 'Second day in a row with a timer.');
