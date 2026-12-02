@@ -88,6 +88,19 @@ const parse = (raw) => {
     return null;
   }
 };
+// Some signed-in person's copy is kept in this browser.
+const anyUserCopy = () => {
+  try {
+    const ls = window.localStorage;
+    for (let i = 0; i < ls.length; i++) {
+      const key = ls.key(i);
+      if (key && key.startsWith(LS_USER)) return true;
+    }
+  } catch {
+    /* storage cannot be read: nothing kept here that could be shown */
+  }
+  return false;
+};
 
 const GONE = new Set(['revoked', 'not_granted', 'capability_disabled', 'capability_removed']);
 const REFUSED = new Set(['quota_exceeded', 'invalid_argument', 'transform_error']);
@@ -220,7 +233,10 @@ export function createStore({ onChange, onStatus }) {
   function adoptLocal(uid) {
     let loose = readLS(LS_DATA);
     let owner = readLS(LS_OWNER); // older layout: whose copy `loose` is
-    const signedInBefore = Boolean(readLS(LS_LAST) || owner);
+    // The older layout names no last person, and once its copy has been
+    // put aside for its owner the owner key is gone too: the copy itself
+    // is then what says a signed-in person has used this browser.
+    const signedInBefore = Boolean(readLS(LS_LAST) || owner || anyUserCopy());
     // A copy that names somebody else is put aside for them. If this
     // browser will not store it there, it stays where it is, untouched.
     if (owner && owner !== uid && (!loose || keepFor(owner, loose))) {

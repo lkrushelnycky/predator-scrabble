@@ -99,6 +99,24 @@ function installMock(cfg) {
   Storage.prototype.removeItem = function (k) {
     return rawRemove.call(this, mapKey(k));
   };
+  // Listing the keys shows this device's own under the names the app gave
+  // them, and none of another device's.
+  const rawKey = Storage.prototype.key;
+  const rawLength = Object.getOwnPropertyDescriptor(Storage.prototype, 'length').get;
+  const ownKeys = (store) => {
+    const out = [];
+    for (let i = 0; i < rawLength.call(store); i++) {
+      const k = rawKey.call(store, i);
+      if (k.startsWith(DEV)) out.push(k.slice(DEV.length));
+      else if (!k.startsWith('dev:')) out.push(k);
+    }
+    return out;
+  };
+  Storage.prototype.key = function (i) {
+    const k = ownKeys(this)[i];
+    return k === undefined ? null : k;
+  };
+  Object.defineProperty(Storage.prototype, 'length', { configurable: true, get() { return ownKeys(this).length; } });
   // Another page with the SAME device id is another tab of this browser:
   // pass its saves on under the name the app listens for.
   window.addEventListener(
@@ -145,8 +163,8 @@ function installMock(cfg) {
   const serverDocs = (colPath) => {
     const prefix = `${DB}${colPath}/`;
     const out = new Map();
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
+    for (let i = 0; i < rawLength.call(window.localStorage); i++) {
+      const k = rawKey.call(window.localStorage, i);
       if (!k.startsWith(prefix)) continue;
       const id = k.slice(prefix.length);
       if (!id.includes('/')) out.set(id, rawGet.call(window.localStorage, k));
@@ -518,8 +536,9 @@ const ok = (cond, msg) => {
   if (!cond) throw new AssertionError(msg);
 };
 const same = (a, b, msg) => {
-  const x = JSON.stringify(a);
-  const y = JSON.stringify(b);
+  // String(): a value that is not there at all has no JSON form.
+  const x = String(JSON.stringify(a));
+  const y = String(JSON.stringify(b));
   if (x !== y) throw new AssertionError(`${msg}: ${x.slice(0, 160)} != ${y.slice(0, 160)}`);
 };
 
@@ -824,6 +843,36 @@ async function twoDevices() {
     await slowCtx.close();
   });
 
+  // The app leaves `pauses: []` on a habit paused and resumed within one
+  // day. A record the app wrote is taken as it is on every device.
+  await check('2d. account: a habit paused and resumed on the same day arrives as it was written, and the device that only listens writes nothing', async () => {
+    await saved(A);
+    await saved(B);
+    await wait(800);
+    const writes = async () => [await A.evaluate(() => window.__mock.sets.length), await B.evaluate(() => window.__mock.sets.length)];
+    const before = await writes();
+    const id = await A.evaluate(() => {
+      const { actions } = window.ghostLap;
+      const h = actions.saveHabit({ name: 'Stretch', days: [true, true, true, true, true, true, true] });
+      actions.saveHabit({ id: h.id, archived: true });
+      actions.saveHabit({ id: h.id, archived: false });
+      return h.id;
+    });
+    await until(B, (id) => window.ghostLap.store.state.habits.has(id), id);
+    await saved(A);
+    await saved(B);
+    await wait(2500);
+    const stored = (await serverDocs(A, ALICE)).meta.habits.find((h) => h.id === id);
+    same(stored.pauses, [], 'the stored habit, with the empty list the app left on it');
+    same(await B.evaluate((id) => window.ghostLap.store.state.habits.get(id), id), stored, "B's copy of the habit");
+    const after = await writes();
+    same(after[1] - before[1], 0, 'writes by the device that changed nothing');
+    same(after[0] - before[0], 1, 'writes by the device that made the three changes (they go out together)');
+    await A.evaluate((id) => window.ghostLap.actions.deleteHabit(id), id);
+    await until(B, (id) => Boolean(window.ghostLap.store.state.habits.get(id).del), id);
+    await saved(A);
+  });
+
   // (3) A timer started on A can be stopped on B; A then shows no running timer.
   await check('3. account: a task timer started on A is running on B, is finished on B, and A then shows no running timer', async () => {
     await A.evaluate(() => window.ghostLap.actions.startTask('Chem lab report', {}, Date.now() - 5 * 60_000));
@@ -872,7 +921,7 @@ async function twoDevices() {
   // Each device works out how far its own clock is from it, a started timer
   // carries the starter's offset, and the device that stops it reads the
   // start on its own clock (model.js timerStart).
-  await check('3c. account: a timer handed to a device whose clock differs by minutes keeps its length, whichever of the two is off', async () => {
+  await check('3c. account: a timer handed to a device whose clock differs by minutes keeps its length, running or paused, whichever of the two is off', async () => {
     const skewCtx = await newContext();
     const fast = await open(skewCtx, { device: 'dA', uid: ALICE, skewMs: 10 * MIN });
     const right = await open(skewCtx, { device: 'dB', uid: ALICE });
@@ -912,6 +961,79 @@ async function twoDevices() {
     await fast.evaluate(() => window.ghostLap.actions.startTask('All on the fast device', {}, Date.now() - 7 * 60_000));
     const own = await fast.evaluate(() => window.ghostLap.actions.finishTask({}).rec);
     ok(Math.abs(own.ms - 7 * MIN) < 5000 && !own.edited, `a task timed on one device keeps its own times (${Math.round(own.ms / 1000)} s${own.edited ? ', tagged edited' : ''})`);
+
+    // A paused timer holds two moments, the start and the pause, both written by the clock of the
+    // device it was paused on. Started 10 minutes ago and paused 5 minutes ago: 5 minutes of work.
+    const pausedOver = async (from, to, desc) => {
+      await until(to, () => !window.ghostLap.store.state.active.task);
+      await from.evaluate((desc) => {
+        const { actions } = window.ghostLap;
+        const n = Date.now();
+        actions.startTask(desc, {}, n - 10 * 60_000);
+        actions.pauseTask(n - 5 * 60_000);
+      }, desc);
+      await until(to, (desc) => {
+        const a = window.ghostLap.store.state.active.task;
+        return Boolean(a && a.desc === desc && a.pausedAt);
+      }, desc);
+      const slot = await to.evaluate(() => window.ghostLap.store.state.active.task);
+      await to.bringToFront();
+      await to.waitForSelector('#task-finish');
+      // The tab title carries the time on the clock face.
+      const face = await to.waitForFunction(() => /^5:00 /.test(document.title), null, { timeout: 3000 }).then(() => '5:00', () => to.title());
+      await to.click('#task-finish');
+      await wait(500);
+      const toast = (await to.locator('.toasts').innerText()).replace(/\s+/g, ' ').trim();
+      const rec = (await summary(to)).tasks.find((t) => t.desc === desc);
+      await to.keyboard.press('Escape');
+      return { slot, face, rec, toast };
+    };
+    const saw = (r) => `${r.rec ? `saved as ${Math.round(r.rec.ms / 1000)} s${r.rec.edited ? ', tagged edited' : ''}` : `not saved, toast "${r.toast}"`}`;
+    const c = await pausedOver(fast, right, 'Paused on the fast device');
+    same(c.face, '5:00', 'paused on the fast device after 5 minutes of work: the time shown on the right one');
+    ok(c.rec && Math.abs(c.rec.ms - 5 * MIN) < 2000 && !c.rec.edited, `paused on the fast device after 5 minutes of work, finished on the right one: ${saw(c)}`);
+    ok(Math.abs(c.slot.pOff + 10 * MIN) < 1000, `the paused timer carries the offset of the device that paused it (${c.slot.pOff})`);
+    const d = await pausedOver(right, fast, 'Paused on the right device');
+    same(d.face, '5:00', 'paused on the right device after 5 minutes of work: the time shown on the fast one');
+    ok(d.rec && Math.abs(d.rec.ms - 5 * MIN) < 2000 && !d.rec.edited, `paused on the right device after 5 minutes of work, finished on the fast one: ${saw(d)}`);
+    ok(Math.abs(d.slot.pOff) < 1000, `the paused timer carries the offset of the device that paused it (${d.slot.pOff})`);
+
+    // Paused on one device, resumed on the other: the time paused is the time between the two
+    // moments, each read on its own clock. Started 10 minutes ago, paused from 6 to 4 minutes ago.
+    const resumedOver = async (from, to, desc) => {
+      await until(from, () => !window.ghostLap.store.state.active.task);
+      await until(to, () => !window.ghostLap.store.state.active.task);
+      await from.evaluate((desc) => {
+        const { actions } = window.ghostLap;
+        const n = Date.now();
+        actions.startTask(desc, {}, n - 10 * 60_000);
+        actions.pauseTask(n - 6 * 60_000);
+      }, desc);
+      await until(to, (desc) => {
+        const a = window.ghostLap.store.state.active.task;
+        return Boolean(a && a.desc === desc && a.pausedAt);
+      }, desc);
+      await to.evaluate(() => window.ghostLap.actions.resumeTask(Date.now() - 4 * 60_000));
+      const slot = await to.evaluate(() => window.ghostLap.store.state.active.task);
+      // Back on the first device it is running again, and is finished there.
+      await until(from, (desc) => {
+        const a = window.ghostLap.store.state.active.task;
+        return Boolean(a && a.desc === desc && !a.pausedAt);
+      }, desc);
+      await from.bringToFront();
+      await from.waitForSelector('#task-finish');
+      await from.click('#task-finish');
+      await wait(500);
+      const toast = (await from.locator('.toasts').innerText()).replace(/\s+/g, ' ').trim();
+      const rec = (await summary(from)).tasks.find((t) => t.desc === desc);
+      await from.keyboard.press('Escape');
+      return { slot, rec, toast };
+    };
+    for (const [from, to, desc] of [[fast, right, 'Paused fast, resumed right'], [right, fast, 'Paused right, resumed fast']]) {
+      const r = await resumedOver(from, to, desc);
+      ok(Math.abs(r.slot.pausedMs - 2 * MIN) < 5000 && !('pOff' in r.slot), `${desc}: the time paused, worked out on the device that resumed it (${Math.round(r.slot.pausedMs / 1000)} s)`);
+      ok(r.rec && Math.abs(r.rec.ms - 8 * MIN) < 30_000, `${desc}: 8 minutes of work, finished on the device that started it: ${saw(r)}`);
+    }
     same([...fast.errors, ...right.errors], [], 'console errors');
     await skewCtx.close();
   });
@@ -1274,6 +1396,56 @@ async function ownerWindow() {
     ok(items.some((r) => r.id === mine && !r.del) && items.some((r) => r.id === kept && !r.del), 'the account store holds both');
     same({ ...(await summary(laptop)), status: 0 }, { ...s, status: 0 }, 'the laptop ends up with the same data');
     same([...laptop.errors, ...phone.errors], [], 'console errors');
+    await ctx.close();
+  });
+
+  // The older layout names nobody as the last person here, and once its copy has been put aside for
+  // its owner the owner key is gone too. The copy itself then says a signed-in person has used this
+  // browser.
+  await check('6h. a copy in the older layout, opened where nobody can be identified: it is put aside for its owner unseen, and every such visit says why the page is empty', async () => {
+    const ctx = await newContext();
+    const old = await open(ctx, { device: 'shared', uid: null });
+    const t = await addTask(old, "Alice's task from the old version");
+    await addHabit(old, "Alice's habit");
+    await wait(400);
+    await old.evaluate(() => window.localStorage.setItem('ghost-lap:v1:owner', 'u_alice'));
+    await old.close();
+    const visit = async (what) => {
+      const page = await open(ctx, { device: 'shared', signedOut: true });
+      await until(page, () => !window.ghostLap.store.loading && window.ghostLap.store.status.state !== 'starting', null, 12000);
+      await wait(300);
+      ok(!/Alice/.test(await page.locator('body').innerText()), `${what}: the screen shows none of Alice's data`);
+      const s = await summary(page);
+      ok(s.tasks.length + s.habits.length + s.checks.length === 0, `${what}: the state holds none of Alice's data`);
+      const st = await status(page);
+      ok(st.mode === 'device' && st.state === 'problem' && /Could not confirm who is signed in to Claude/.test(st.detail), `${what}: the status explains the empty page (${JSON.stringify(st)})`);
+      ok(/Saving problem/.test(await page.locator('header').innerText()), `${what}: the header points to it`);
+      ok(/Could not confirm who is signed in/.test(await statusText(page)), `${what}: the status line on Progress says it`);
+      return page;
+    };
+    const first = await visit('first visit');
+    ok((await appKey(first, 'ghost-lap:v1:user:u_alice')).includes(t), "the copy has been put aside under its owner's name");
+    same([await appKey(first, 'ghost-lap:v1:owner'), await appKey(first, 'ghost-lap:v1:last')], [null, null], 'the owner key, and who used this browser last');
+    await first.close();
+    const second = await visit('second visit');
+    // The notice stays through a change and a reload.
+    const logged = await addTask(second, 'Logged while nobody was identified');
+    await wait(500);
+    same((await status(second)).state, 'problem', 'the notice after a change');
+    await second.reload();
+    await second.waitForFunction(() => window.ghostLap);
+    await until(second, () => !window.ghostLap.store.loading && window.ghostLap.store.status.state !== 'starting', null, 12000);
+    const st = await status(second);
+    ok(st.state === 'problem' && /Could not confirm who is signed in/.test(st.detail), `third visit (a reload): the status explains the page (${JSON.stringify(st)})`);
+    ok((await hasRec(second, logged)) && !(await hasRec(second, t)), "what was logged meanwhile is there; Alice's task is not");
+    await second.close();
+    // Alice signs in: her copy is hers again, and what was logged meanwhile joins it.
+    const alice = await open(ctx, { device: 'shared', uid: ALICE });
+    await until(alice, (id) => window.ghostLap.store.state.log.has(id), t);
+    await saved(alice);
+    ok((await hasRec(alice, logged)) && (await summary(alice)).habits.length === 1, 'Alice has her task, her habit and what was logged meanwhile');
+    same(await status(alice), { mode: 'account', state: 'saved', detail: '' }, "Alice's status");
+    same([...first.errors, ...second.errors, ...alice.errors], [], 'console errors');
     await ctx.close();
   });
 }
@@ -2076,7 +2248,7 @@ async function backups() {
 
   // model.js checks what is inside a record on every way in, and removes
   // what the screens could not read.
-  await check('8g. one malformed entry in the local copy, the account store or a backup file must not stop the app from drawing', async () => {
+  await check('8g. one malformed entry in the local copy, the account store or a backup file, of the wrong type or of impossible size, must not stop the app from drawing', async () => {
     const now = Date.now();
     const week = (r) => `log-w${Math.floor((r.start + 3 * 86_400_000) / (7 * 86_400_000))}`;
     const done = { id: 't_bad', kind: 'task', desc: 'PCR setup', start: now - 90 * MIN, end: now - 60 * MIN, ms: 30 * MIN, pausedMs: 0, target: null, u: now - 60 * MIN, steps: [null, { name: 'Label tubes', ms: 60_000 }] };
@@ -2091,15 +2263,64 @@ async function backups() {
       'a running task with no usable text or target, beside a focus run with a broken one': { active: { v: 1, task: { id: 't_run', desc: 9, start: now - 10 * MIN, pausedAt: 'no', pausedMs: null, target: { ms: 5, basis: 'ghost' }, steps: 'three' }, taskU: now, focus: { id: 'f_run', start: now - 5 * MIN, target: { ms: 'long' }, off: 'x' }, focusU: now } },
       'a paused habit whose pauses and schedule are damaged, with a tick at no time, and settings of the wrong type': { meta: { v: 1, habits: [{ id: 'h_y', name: 'Class', days, created: 'spring', order: 'first', archived: true, sched: [{ from: 5, days }, { from: '2026-01-05' }], pauses: [null, { from: 'x' }, { from: '2026-01-05', to: 7 }], u: now }], settings: { sound: 'loud', motion: null }, settingsU: now, flags: {}, plan: { desc: 7 }, planU: now }, 'checks-2026-01': { v: 1, items: [{ id: 'h_y@2026-01-06', habit: 'h_y', day: '2026-01-06', v: 1, at: 'noon', u: now }] } },
     };
+    const good = { id: 't_good', kind: 'task', desc: 'Stats problem set', start: now - 300 * MIN, end: now - 270 * MIN, ms: 30 * MIN, pausedMs: 0, target: null, u: now - 270 * MIN };
+    const nanos = { id: 'f_ns', kind: 'focus', start: now * 1e6, end: (now + 25 * MIN) * 1e6, ms: 25 * MIN, note: '', why: '', target: null, u: now };
+    const long = (id, ms, kind = 'focus') => ({ id, kind, ...(kind === 'task' ? { desc: 'Big', pausedMs: 0 } : { note: '', why: '' }), start: now - 120 * MIN, end: now - 60 * MIN, ms, target: null, u: now - 60 * MIN });
+    const endless = long('f_big', 1e300);
+    const unchangeable = { ...good, id: 't_u', desc: 'Changed at no time', u: 1e300 };
+    const beside = (...recs) => ({ [week(good)]: { v: 1, items: [good, ...recs] } });
+    const impossible = {
+      'a focus run whose times are in nanoseconds': { docs: beside(nanos), refused: ['f_ns'] },
+      'the same run filed under the week its start claims': { docs: { ...beside(), [week(nanos)]: { v: 1, items: [nanos] } }, refused: ['f_ns'] },
+      'a focus run 1e300 ms long': { docs: beside(endless), refused: ['f_big'] },
+      'a focus run 1e15 ms long and a task 1e14 ms long': { docs: beside(long('f_big', 1e15), long('t_big', 1e14, 'task')), refused: ['f_big', 't_big'] },
+      'a task that ended in the year 2500, one that started before 1970 and one that lasted less than nothing': {
+        docs: beside({ ...good, id: 't_late', end: Date.UTC(2500, 0, 1) }, { ...good, id: 't_early', start: -1e12 }, { ...good, id: 't_neg', ms: -5 }),
+        refused: ['t_late', 't_early', 't_neg'],
+      },
+      'a task last changed at a time of 1e300, and a deletion made then': { docs: beside(unchangeable, { id: 't_gone', kind: 'task', start: now - 400 * MIN, u: 1e300, del: 1 }), refused: ['t_u', 't_gone'] },
+      'a running task and a focus run whose starts no clock could show': {
+        docs: { ...beside(), active: { v: 1, task: { id: 't_ns_run', desc: 'Started when?', start: now * 1e6, pausedAt: null, pausedMs: 0, target: null }, taskU: now, focus: { id: 'f_far_run', start: 1e300, target: null }, focusU: now } },
+        refused: ['t_ns_run', 'f_far_run'],
+      },
+      'an "erase everything" mark of 1e300, a habit made at 1e300 and a tick at 1e300': {
+        docs: {
+          ...beside(),
+          meta: { v: 1, habits: [{ id: 'h_z', name: 'Gym', days, created: 1e300, order: 0, archived: false, u: now }], settings: {}, settingsU: 0, flags: { wipedAt: 1e300 }, plan: null, planU: 0 },
+          'checks-2026-01': { v: 1, items: [{ id: 'h_z@2026-01-06', habit: 'h_z', day: '2026-01-06', v: 1, at: 1e300, u: now }] },
+        },
+        refused: [],
+      },
+    };
     // Every tab draws, with no error and without the "could not be drawn" notice.
     const drawsEverywhere = async (page, what) => {
       for (const tab of ['Boards', 'Habits', 'Progress', 'Run']) {
-        await page.getByRole('button', { name: tab, exact: true }).click();
+        await page.getByRole('button', { name: tab, exact: true }).click({ timeout: 10000 });
         await wait(150);
         const main = await page.locator('main').innerText();
         ok(main.trim().length > 20 && !(await page.locator('#screen-error').count()), `${what}: the ${tab} screen is drawn`);
       }
       same([...new Set(page.errors)], [], `${what}: errors`);
+    };
+    // The running task (one started five minutes ago, if there is none) is finished with the button,
+    // and saved with its length.
+    const finishes = async (page, what) => {
+      await page.getByRole('button', { name: 'Run', exact: true }).click({ timeout: 10000 });
+      const id = await page.evaluate(() => {
+        const { store, actions } = window.ghostLap;
+        if (!store.state.active.task) actions.startTask('Finished afterwards', {}, Date.now() - 5 * 60_000);
+        return store.state.active.task.id;
+      });
+      await page.click('#task-finish', { timeout: 10000 });
+      await page.waitForSelector('#result', { timeout: 10000 });
+      const rec = await page.evaluate((id) => window.ghostLap.store.state.log.get(id), id);
+      ok(rec && !rec.del && rec.ms > 4.9 * MIN && rec.ms < 30 * MIN, `${what}: a task finished afterwards is saved with its length (${rec ? rec.ms : 'not saved'})`);
+      await page.keyboard.press('Escape');
+      // Progress still offers the backup and the erase.
+      await page.getByRole('button', { name: 'Progress', exact: true }).click({ timeout: 10000 });
+      ok((await page.locator('#data-export').count()) === 1, `${what}: Progress still offers the backup`);
+      await page.getByRole('button', { name: 'Run', exact: true }).click({ timeout: 10000 });
+      same([...new Set(page.errors)], [], `${what}: errors after finishing a task`);
     };
 
     // (1) The local copy.
@@ -2116,8 +2337,31 @@ async function backups() {
     }
     ok(broken.length === 0, `the Run screen is empty on every load after the stored copy held: ${broken.join('; ')}`);
 
+    // Numbers that are numbers, but of impossible size: a time no clock could show, a length no timer
+    // could have run, a change time nothing could come after. Such an entry is refused whole, the good
+    // entry beside it stays, every screen draws, and a task can still be finished.
+    for (const [name, { docs, refused }] of Object.entries(impossible)) {
+      const { ctx, page } = await openWithStoredCopy(JSON.stringify({ app: 'ghost-lap', v: 1, docs }));
+      await wait(800);
+      const held = await page.evaluate(() => {
+        const st = window.ghostLap.store.state;
+        return { log: [...st.log.keys()], timers: [st.active.task, st.active.focus].filter(Boolean).map((t) => t.id), flags: Object.keys(st.flags), habits: [...st.habits.values()], checks: [...st.checks.values()] };
+      });
+      for (const id of refused) ok(!held.log.includes(id) && !held.timers.includes(id), `${name}: ${id} is not taken`);
+      ok(held.log.includes('t_good'), `${name}: the good entry beside it is kept`);
+      ok(!held.flags.includes('wipedAt'), `${name}: nothing is erased`);
+      ok(held.habits.every((h) => !('created' in h)) && held.checks.every((c) => !('at' in c)), `${name}: a habit or a tick keeps no time of that size`);
+      await drawsEverywhere(page, name);
+      await finishes(page, name);
+      await ctx.close();
+    }
+
     // (2) The account store, with two devices open on it.
-    const stored = { [week(done)]: { v: 1, items: [done, odd, run] }, ...cases['a running task whose steps hold a null'], ...cases['a habit whose schedule holds a null'] };
+    const stored = {
+      [week(done)]: { v: 1, items: [done, odd, run, nanos, endless, unchangeable] },
+      ...cases['a habit whose schedule holds a null'],
+      active: { ...cases['a running task whose steps hold a null'].active, focus: { id: 'f_ns_run', start: now * 1e6, target: null }, focusU: now },
+    };
     const ctx = await newContext();
     await ctx.addInitScript((docs) => {
       if (window.localStorage.getItem('planted')) return;
@@ -2131,6 +2375,10 @@ async function backups() {
       await until(page, () => window.ghostLap.store.status.state === 'saved', null, 10000);
     }
     await wait(1500);
+    for (const page of [A, B]) {
+      const held = await page.evaluate(() => { const st = window.ghostLap.store.state; return { log: [...st.log.keys()].sort(), focus: st.active.focus }; });
+      same(held, { log: ['f_odd', 't_bad', 't_odd'], focus: null }, 'from the account: the entries taken (those of impossible size are not), and the focus run that started at no time');
+    }
     await A.bringToFront();
     ok(await A.locator('#task-finish').count(), 'from the account: the running task is on screen, without its unusable steps');
     await drawsEverywhere(A, 'from the account, first device');
@@ -2143,17 +2391,36 @@ async function backups() {
     ok(/label tubes/i.test(await B.locator('#result').innerText()), 'the result card of the repaired task shows its one usable step');
     await B.keyboard.press('Escape');
     same([...new Set(B.errors)], [], 'errors after opening the entry');
-    // The documents were rewritten without what was malformed, once.
+    // What was malformed is put right on each device. The stored documents are left as they are:
+    // a repair is not by itself a reason to write (a page of an earlier version would write its own
+    // copy straight back, see 8j).
+    const writes = async () => [...(await A.evaluate(() => window.__mock.sets.map((s) => s.id))), ...(await B.evaluate(() => window.__mock.sets.map((s) => s.id)))];
+    same(await writes(), [], 'writes by the two devices, which have changed nothing');
+    const untouched = await serverDocs(A, ALICE);
+    for (const id of Object.keys(stored)) same(untouched[id], JSON.parse(JSON.stringify(stored[id])), `the stored document ${id}`);
+    same(await A.evaluate(() => window.ghostLap.store.state.log.get('t_bad').steps), [{ name: 'Label tubes', ms: 60_000 }], 'the task as the first device holds it');
+    // A change of this device's own in a document carries the repair with it, and leaves out what was refused.
+    await A.evaluate(() => window.ghostLap.actions.patchRec('t_bad', { desc: 'PCR setup, plate 2' }));
+    await A.evaluate(() => window.ghostLap.actions.renameTask('PCR setup, running'));
+    await A.evaluate(() => window.ghostLap.actions.saveHabit({ id: 'h_x', name: 'Gym, mornings' }));
+    await until(B, () => window.ghostLap.store.state.log.get('t_bad').desc === 'PCR setup, plate 2' && window.ghostLap.store.state.active.task.desc === 'PCR setup, running' && window.ghostLap.store.state.habits.get('h_x').name === 'Gym, mornings', null, 10000);
+    await saved(A);
+    await saved(B);
+    await wait(1200);
     const docs = await serverDocs(A, ALICE);
     const items = docs[week(done)].items;
-    same(items.find((r) => r.id === 't_bad').steps, [{ name: 'Label tubes', ms: 60_000 }], 'the stored task after the repair');
+    same(items.map((r) => r.id).sort(), ['f_odd', 't_bad', 't_odd'], 'the entries in the stored week once it has been saved again');
+    same(items.find((r) => r.id === 't_bad').steps, [{ name: 'Label tubes', ms: 60_000 }], 'the stored task once it has been saved again');
     const fixed = items.find((r) => r.id === 't_odd');
-    same([fixed.target, 'find' in fixed, 'pattern' in fixed, 'why' in fixed, 'pausedMs' in fixed], [null, false, false, false, false], 'the stored task with fields of the wrong type, after the repair');
-    ok(!('steps' in docs.active.task) && !('sched' in docs.meta.habits[0]), 'the stored timer and habit after the repair');
+    same([fixed.target, 'find' in fixed, 'pattern' in fixed, 'why' in fixed, 'pausedMs' in fixed], [null, false, false, false, false], 'the stored task with fields of the wrong type, once saved again');
+    ok(!('steps' in docs.active.task) && !('sched' in docs.meta.habits[0]) && docs.active.focus === null, 'the stored timers and habit once saved again');
+    same((await writes()).sort(), [week(done), 'active', 'meta'].sort(), 'writes in all: one for each document the first device changed');
     const n = (await calls(A)) + (await calls(B));
     await wait(2500);
-    same((await calls(A)) + (await calls(B)), n, 'calls to the store while both devices are idle after the repair');
+    same((await calls(A)) + (await calls(B)), n, 'calls to the store while both devices are idle afterwards');
     same({ ...(await summary(A)), status: 0 }, { ...(await summary(B)), status: 0 }, 'both devices hold the same data');
+    await B.bringToFront();
+    await finishes(B, 'from the account, second device');
     await ctx.close();
 
     // (3) A backup file, imported on one device and synced to another.
@@ -2162,19 +2429,30 @@ async function backups() {
     const two = await open(ctx2, { device: 'dB', uid: ALICE });
     await saved(one);
     await saved(two);
-    const backup = { app: 'ghost-lap', v: 1, exportedAt: now, docs: { [week(done)]: { v: 1, items: [done, odd, run] }, ...cases['a habit whose schedule holds a null'] } };
+    const backup = {
+      app: 'ghost-lap',
+      v: 1,
+      exportedAt: now,
+      docs: { [week(done)]: { v: 1, items: [done, odd, run, endless, unchangeable, long('t_big', 1e14, 'task')] }, [week(nanos)]: { v: 1, items: [nanos] }, ...cases['a habit whose schedule holds a null'] },
+    };
     await one.getByRole('button', { name: 'Progress', exact: true }).click();
     await one.setInputFiles('#data-file', { name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
     await one.waitForFunction(() => /Backup brought in/.test(document.querySelector('.toasts').textContent));
     same(await one.evaluate(() => window.ghostLap.store.state.log.get('t_bad').steps), [{ name: 'Label tubes', ms: 60_000 }], 'the imported task');
+    same(await one.evaluate(() => [...window.ghostLap.store.state.log.keys()].sort()), ['f_odd', 't_bad', 't_odd'], 'the entries brought in (those of impossible size are not)');
     await drawsEverywhere(one, 'after importing the backup');
+    await finishes(one, 'after importing the backup');
     await until(two, () => window.ghostLap.store.state.log.has('t_bad') && window.ghostLap.store.state.habits.has('h_x'), null, 10000);
+    await saved(one);
+    const reached = Object.keys(await serverDocs(one, ALICE));
+    ok(!reached.includes(week(nanos)) && !JSON.stringify(await serverItems(one, ALICE)).includes('f_big'), `nothing of impossible size reached the account (${reached.join(', ')})`);
     await two.reload();
     await two.waitForFunction(() => window.ghostLap);
     await until(two, () => !window.ghostLap.store.loading && window.ghostLap.store.state.log.has('t_bad'), null, 10000);
     await two.bringToFront();
     ok(await two.locator('#task-desc').count(), 'the second device draws its Run screen after a reload');
     await drawsEverywhere(two, 'second device, after the import reached it');
+    await finishes(two, 'second device, after the import reached it');
     await ctx2.close();
   });
 
@@ -2272,6 +2550,72 @@ async function backups() {
     await page.waitForSelector('#result');
     const card = await page.locator('#result').innerText();
     ok(/before it broke/i.test(card), `another entry opens as usual ("${card.replace(/\s+/g, ' ').slice(0, 80)}")`);
+    await ctx.close();
+  });
+
+  // A page still running an earlier version takes these records as they are, and writes its own
+  // copy back whenever the stored one differs. The page of this version must not answer that:
+  // the two would rewrite one document for ever.
+  await check('8j. a repair is not written back by itself: beside a page of an earlier version that keeps putting its own copy back, nothing is written while nothing changes', async () => {
+    const now = Date.now();
+    const col = `data/users/${ALICE}`;
+    const base = { kind: 'task', start: now - 200 * MIN, end: now - 170 * MIN, ms: 30 * MIN, pausedMs: 0, u: now - 170 * MIN };
+    // A target as an earlier version stored it (it names a past entry, without its day), a run with
+    // its times in nanoseconds, and a well-formed entry.
+    const dayless = { ...base, id: 't_dayless', desc: 'Read econ chapter 3', target: { ms: 25 * MIN, basis: 'ghost', ghostDesc: 'Read econ' } };
+    const nanos = { id: 'f_ns', kind: 'focus', start: now * 1e6, end: (now + 25 * MIN) * 1e6, ms: 25 * MIN, note: '', why: '', target: null, u: now };
+    const fine = { ...base, id: 't_fine', desc: 'Read econ chapter 4', target: null };
+    const weekId = `log-w${Math.floor((base.start + 3 * 86_400_000) / (7 * 86_400_000))}`;
+    const original = { v: 1, items: [dayless, nanos, fine] };
+    const timer = { id: 't_old_run', desc: 'Lab notes', start: now - 10 * MIN, pausedAt: null, pausedMs: 0, target: { ms: 20 * MIN, basis: 'ghost', ghostDesc: 'Lab notes' } };
+    const active = { v: 1, task: timer, taskU: now - 10 * MIN, focus: null, focusU: 0 };
+    const ctx = await newContext();
+    await ctx.addInitScript(([col, docs]) => {
+      if (window.localStorage.getItem('planted')) return;
+      window.localStorage.setItem('planted', '1');
+      for (const [id, body] of Object.entries(docs)) window.localStorage.setItem(`mockdb:${col}/${id}`, JSON.stringify(body));
+    }, [col, { [weekId]: original, active }]);
+    const page = await open(ctx, { device: 'new', uid: ALICE });
+    await until(page, () => window.ghostLap.store.state.log.has('t_dayless') && Boolean(window.ghostLap.store.state.active.task), null, 10000);
+    await saved(page);
+    // The earlier page, played by hand: it writes straight into the store, as its set() would.
+    const earlier = await ctx.newPage();
+    await earlier.goto(BASE);
+    const putBack = (id, body) => earlier.evaluate(([key, json]) => window.localStorage.setItem(key, json), [`mockdb:${col}/${id}`, JSON.stringify(body)]);
+    const writes = () => page.evaluate(() => window.__mock.sets.map((s) => s.id));
+    const stored = async (id) => (await serverDocs(page, ALICE))[id];
+
+    await wait(2500);
+    same(await writes(), [], 'writes by this page with nothing changed');
+    same([await stored(weekId), await stored('active')], [original, active], 'the stored documents');
+    const held = await page.evaluate(() => { const st = window.ghostLap.store.state; return { target: st.log.get('t_dayless').target, timerTarget: st.active.task.target, ids: [...st.log.keys()].sort() }; });
+    same(held, { target: null, timerTarget: null, ids: ['t_dayless', 't_fine'] }, 'what this page holds: the repaired entry and timer, and not the run of impossible times');
+    same((await status(page)).state, 'saved', 'the status');
+
+    // A change made here goes out once, with the repaired entry beside it.
+    await page.evaluate(() => window.ghostLap.actions.patchRec('t_fine', { desc: 'Read econ chapter 4, twice' }));
+    await page.evaluate(() => window.ghostLap.actions.renameTask('Lab notes, tidy'));
+    await until(page, () => window.__mock.sets.filter((s) => s.result === 'ok').length === 2, null, 10000);
+    await saved(page);
+    const mine = await stored(weekId);
+    same(mine.items.map((r) => r.id).sort(), ['t_dayless', 't_fine'], 'the week as this page saved it');
+    same(mine.items.find((r) => r.id === 't_dayless').target, null, 'the repaired entry in it');
+
+    // The earlier page takes the change, and puts its own copies back beside it: the entry and the
+    // timer with the targets it holds, and the run this page left out. Three times over.
+    const theirWeek = { v: 1, items: [dayless, nanos, mine.items.find((r) => r.id === 't_fine')] };
+    const theirActive = { ...(await stored('active')), task: { ...(await stored('active')).task, target: timer.target } };
+    for (let round = 1; round <= 3; round++) {
+      await putBack(weekId, theirWeek);
+      await putBack('active', theirActive);
+      await wait(2000);
+      same((await writes()).sort(), [weekId, 'active'].sort(), `round ${round}: writes by this page (the two it made for its own change, and none in answer)`);
+      same([await stored(weekId), await stored('active')], [theirWeek, theirActive], `round ${round}: the stored documents stay as the earlier page left them`);
+      same((await status(page)).state, 'saved', `round ${round}: the status`);
+    }
+    const after = await page.evaluate(() => { const st = window.ghostLap.store.state; return { target: st.log.get('t_dayless').target, timerTarget: st.active.task.target, desc: st.log.get('t_fine').desc, timer: st.active.task.desc, ids: [...st.log.keys()].sort() }; });
+    same(after, { target: null, timerTarget: null, desc: 'Read econ chapter 4, twice', timer: 'Lab notes, tidy', ids: ['t_dayless', 't_fine'] }, 'what this page holds at the end');
+    same(page.errors, [], 'console errors');
     await ctx.close();
   });
 

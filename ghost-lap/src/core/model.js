@@ -1,26 +1,45 @@
 // The data model: what is stored, how it is split into documents, and how two
 // copies of the data (this device and the store, or two devices) are merged.
 //
-// Everything the app shows is computed from these records. Points, levels,
-// streaks and badges are never stored; they are recomputed from the log, so
-// two devices can never disagree about them.
+// Everything the app shows is computed from these records. Totals, boards
+// and counts are never stored; they are recomputed from the log, so two
+// devices can never disagree about them.
 //
 // RECORD SHAPES
 //
 //   Task     { id, kind:'task', desc, start, end, ms, pausedMs, target,
-//              steps, u }
+//              steps, u } and the optional fields below
 //            ms = active time in milliseconds (end - start - pausedMs).
 //            steps (optional) = [{ name, ms, skip, note }], the parts the
 //            task was broken into and how long each took; see core/steps.js.
-//   Focus    { id, kind:'focus', start, end, ms, note, why, target, u }
-//            ms = how long the run lasted. why = what ended it (optional code).
-//   target   null, or { ms, basis, ghostId, ghostDay, ghostDesc, eased }
-//            The time the person was shown before starting. See core/targets.js.
+//   Focus    { id, kind:'focus', start, end, ms, note, target, u } and the
+//            optional fields below
+//            ms = how long the run lasted.
+//   Optional on a task or a focus run:
+//            why      what ended it (a short code, 'partway' for one)
+//            find     { type, tier, text }: what stood out about it when it
+//                     was saved. type is a short word ('record', 'since',
+//                     'week', ...); see core/game.js.
+//            pattern  { id, kind, text, basis }: the pattern shown with it;
+//                     see core/insights.js.
+//            day      'YYYY-MM-DD': the day it counts for, worked out on the
+//                     device that saved it
+//            tzo      that device's minutes behind UTC at the time (what
+//                     Date.getTimezoneOffset() gives), -900 to 900
+//            ask      'short': a very short task not yet said to be
+//                     finished or stopped partway
+//            edited   1: its times were corrected afterwards
+//   target   null, or { ms, basis, ghostId, ghostDay, ghostDesc, eased,
+//            days, over }
+//            The time the person was shown before starting. days = how many
+//            days of entries it was drawn from; over = true when it is a
+//            little over one earlier time. See core/targets.js.
 //   Habit    { id, name, days:[7 booleans, index 0 = Sunday], created, order,
-//              archived, u }
-//   Check    { id:`${habitId}@${day}`, habit, day:'YYYY-MM-DD', v, at, u }
+//              archived, sched, pauses, u }
+//   Check    { id:`${habitId}@${day}`, habit, day:'YYYY-MM-DD', v, at, on, u }
 //            v = 1 done, 2 excused ("didn't apply": class cancelled, sick),
-//            0 cleared. at = when the box was ticked.
+//            0 cleared. at = when the box was ticked. on = the day that
+//            moment fell on, 'YYYY-MM-DD', on the device that ticked it.
 //
 // Every record carries `u`, the time it was last changed. A deleted record
 // stays behind as a tombstone ({ id, kind, start, u, del:1 }) so that a
@@ -38,7 +57,7 @@
 //                   plan, planU }
 //   active        { task, taskU, focus, focusU }      timers that are running
 //                 (a timer: { id, start, target, off } and, for a task,
-//                 { desc, pausedAt, pausedMs, steps, lapAt })
+//                 { desc, pausedAt, pausedMs, steps, lapAt, pOff })
 //   log-wNNNN     { items:[task and focus records] }  by week of start
 //   checks-YYYY-MM  { items:[check records] }         by month of the day
 //
@@ -49,6 +68,8 @@
 // so every device files a record in the same bucket whatever its timezone.
 // The collection also holds one scratch document, `clock`, that carries no
 // data (see timerStart below). Nothing in this file reads or writes it.
+
+import { dayKey } from './time.js';
 
 export const SCHEMA = 1;
 
@@ -190,12 +211,17 @@ export function removeHabit(state, id, now = Date.now()) {
 /**
  * Set a habit's value for a day. `at` is when the box was actually ticked
  * (it decides which day counts as active); it defaults to now and is kept
- * as given when a backup is restored.
+ * as given when a backup is restored. The day that moment fell on is
+ * stored beside it as `on`, worked out here: read from `at` alone, a tick
+ * made late in the evening would count for another day on a device in
+ * another time zone.
  */
 export function setCheck(state, habitId, day, v, now = Date.now(), at = now) {
   const id = checkId(habitId, day);
   const prev = state.checks.get(id);
   const rec = { id, habit: habitId, day, v, at, u: stamp(state, prev && prev.u, now) };
+  const on = isTime(at) ? dayKey(at) : '';
+  if (isDay(on)) rec.on = on;
   state.checks.set(id, rec);
   touch(state);
   return [checkBucket(rec)];
@@ -239,12 +265,35 @@ export function setPlan(state, plan, now = Date.now()) {
 /**
  * slot is 'task' or 'focus'; value is the running timer or null. A timer
  * being started (its start is `now`) also records this device's clock
- * offset as `off`, when that is known: see timerStart().
+ * offset as `off`, when that is known, and one being paused records it as
+ * `pOff`: see timerStart().
  */
 export function setActive(state, slot, value, now = Date.now()) {
   const held = state.active[slot];
-  const starting = value && value.start === now && value.off === undefined && !(held && held.id === value.id);
-  const next = starting && clockOffset !== null ? { ...value, off: clockOffset } : value;
+  const same = Boolean(value && held && held.id === value.id);
+  let next = value;
+  if (value) {
+    const starting = value.start === now && value.off === undefined && !same;
+    if (starting && clockOffset !== null) next = { ...next, off: clockOffset };
+    const wasPaused = same && Boolean(held.pausedAt);
+    if (value.pausedAt && same && !wasPaused) {
+      // Paused here: `pausedAt` is on this device's clock. An offset left
+      // by an earlier pause is not this pause's.
+      next = { ...next };
+      if (clockOffset !== null) next.pOff = clockOffset;
+      else delete next.pOff;
+    } else if (!value.pausedAt && value.pOff !== undefined) {
+      next = { ...next };
+      delete next.pOff;
+    }
+    // Resumed here after a pause made on a device whose clock differs. The
+    // caller measured the pause from `pausedAt` as it was written, on that
+    // device's clock; the difference between the two clocks is taken out.
+    const measured = same ? (held.pausedMs || 0) + (now - held.pausedAt) : NaN;
+    if (wasPaused && !value.pausedAt && value.pausedMs === measured && clocksApart(held.pOff, clockOffset)) {
+      next = { ...next, pausedMs: Math.max(held.pausedMs || 0, measured + clockOffset - held.pOff) };
+    }
+  }
   state.active = { ...state.active, [slot]: next, [slot + 'U']: stamp(state, state.active[slot + 'U'], now) };
   touch(state);
   return ['active'];
@@ -298,11 +347,37 @@ const isDay = (v) => isStr(v) && DAY_RE.test(v);
 // is not trusted either: every nested field the screens read is checked,
 // and a malformed one is removed or put back to its empty value, so that
 // one bad entry cannot break saving or stop a screen from drawing.
-// Each clean*() returns null for a record that cannot be used, the record
-// itself when nothing was wrong, or a repaired copy. A field that is simply
-// absent is left absent: only what is there and wrong is touched, so a
-// record this app wrote is never altered (two devices would otherwise
-// keep rewriting each other's copy).
+// Each clean*() returns the record itself when nothing was wrong, a
+// repaired copy, or nothing for a record that cannot be used: null when its
+// required fields are missing or of the wrong type, undefined when they are
+// numbers no clock or timer could have produced (see isTime below). A field
+// that is simply absent is left absent: only what is there and wrong is
+// touched, so a record this app wrote is never altered.
+//
+// What is found wrong is put right in memory, and the stored document is
+// left as it is until this device has a change of its own to save in it.
+// A page of an earlier version takes these records as they are and would
+// write its own copy straight back: answering each other, the two would
+// rewrite one document for ever. The one exception is a record with
+// missing or mistyped required fields, which every version refuses: its
+// document is rewritten without it.
+
+// Numbers of impossible size are as unusable as text. A time is a moment a
+// device's clock can show, 1970 to 2100, and a length is between nothing
+// and a year: beyond these the day arithmetic and the charts stop working
+// (a time in nanoseconds is no date at all; a run of 1e14 ms has more
+// hours than a chart can draw lines for). A change time is a time like any
+// other: past 2^53 nothing can be made later than it, so the record could
+// never be changed or erased again. The limits are fixed, not measured
+// from now, so every device judges a record alike whatever its own clock
+// says.
+const TIME_MAX = Date.UTC(2100, 0, 1);
+const SPAN_MAX = 366 * 86_400_000;
+const OFFSET_MAX = 86_400_000;
+const isTime = (v) => isNum(v) && v >= 0 && v <= TIME_MAX;
+const isSpan = (v) => isNum(v) && v >= 0 && v <= SPAN_MAX;
+// A number, but no time.
+const noTime = (v) => isNum(v) && !isTime(v);
 
 // Apply { field: fix } to a record. A fix returns the value to keep, or
 // undefined to remove the field.
@@ -323,8 +398,17 @@ function repair(rec, fixes) {
 const keepNum = (v) => (isNum(v) ? v : undefined);
 const keepStr = (v) => (isStr(v) ? v : undefined);
 const keepDay = (v) => (isDay(v) ? v : undefined);
+const keepBool = (v) => (typeof v === 'boolean' ? v : undefined);
+const keepTime = (v) => (isTime(v) ? v : undefined);
+const keepSpan = (v) => (isSpan(v) ? v : undefined);
+// Time paused is taken off a length. Pausing on one device and resuming on
+// another whose clock is behind can leave it a little below zero.
+const keepPaused = (v) => (isNum(v) && Math.abs(v) <= SPAN_MAX ? v : undefined);
+// A clock offset of more than a day is not a clock difference.
+const keepOffset = (v) => (isNum(v) && Math.abs(v) <= OFFSET_MAX ? v : undefined);
 
-// A list with its unusable items dropped; the same list when all are fine;
+// A list with its unusable items dropped; the same list when all are fine,
+// or when it was empty to begin with (the app writes `pauses: []`);
 // undefined when it is not a list or nothing usable is left.
 function keepList(list, cleanItem) {
   if (!Array.isArray(list)) return undefined;
@@ -335,53 +419,64 @@ function keepList(list, cleanItem) {
     if (!kept || kept !== item) same = false;
     if (kept) out.push(kept);
   }
-  if (!out.length) return undefined;
-  return same ? list : out;
+  if (same) return list;
+  return out.length ? out : undefined;
 }
 
 // See core/targets.js for the shape. A target without a time is no target,
 // and one that names a past entry needs the day of that entry.
 function keepTarget(t) {
   if (t === null) return null;
-  if (!isObj(t) || !isNum(t.ms) || t.ms < 0) return null;
-  const out = repair(t, { basis: keepStr, ghostId: keepStr, ghostDesc: keepStr, ghostDay: keepDay, days: keepNum });
+  if (!isObj(t) || !isSpan(t.ms)) return null;
+  const out = repair(t, { basis: keepStr, ghostId: keepStr, ghostDesc: keepStr, ghostDay: keepDay, days: keepNum, over: keepBool });
   return out.basis === 'ghost' && !out.ghostDay ? null : out;
 }
 
-// See core/steps.js: a step needs its name, and a time that is a number or
+// See core/steps.js: a step needs its name, and a time that is a length or
 // null (null = not done yet).
 function cleanStep(s) {
   if (!isObj(s) || !isStr(s.name)) return null;
-  const out = repair(s, { at: keepNum, note: keepStr });
-  return out.ms === null || (isNum(out.ms) && out.ms >= 0) ? out : { ...out, ms: null };
+  const out = repair(s, { at: keepTime, note: keepStr });
+  return out.ms === null || isSpan(out.ms) ? out : { ...out, ms: null };
 }
 const keepSteps = (v) => keepList(v, cleanStep);
 
-const keepFind = (f) => (isObj(f) && isStr(f.text) && isNum(f.tier) && (f.type === undefined || isStr(f.type)) ? f : undefined);
+// A find's type is a short word; new ones are added now and then, so any is taken.
+const keepFind = (f) => (isObj(f) && isStr(f.text) && isNum(f.tier) && (f.type === undefined || (isStr(f.type) && f.type.length <= 40)) ? f : undefined);
 const keepPattern = (p) => (isObj(p) && isStr(p.id) && isStr(p.kind) && isStr(p.text) && isStr(p.basis) ? p : undefined);
 
 const LOG_FIXES = {
   u: keepNum,
   desc: keepStr,
-  pausedMs: keepNum,
+  pausedMs: keepPaused,
   target: keepTarget,
   steps: keepSteps,
   note: keepStr,
   why: keepStr,
   find: keepFind,
   pattern: keepPattern,
+  // The day it counts for and the time zone it was saved in (core/time.js).
+  day: keepDay,
+  tzo: (v) => (isNum(v) && Math.abs(v) <= 900 ? v : undefined),
+  ask: (v) => (v === 'short' ? v : undefined),
+  edited: (v) => (v === 1 ? v : undefined),
 };
 
 function cleanLog(r) {
   if (!isObj(r) || !isStr(r.id) || !isNum(r.start)) return null;
+  if (!r.del && (!(r.kind === 'task' || r.kind === 'focus') || !isNum(r.end) || !isNum(r.ms))) return null;
+  // A deletion is filed by its start and decided by its change time, so
+  // both have to be times for it as well.
+  if (!isTime(r.start) || noTime(r.u)) return undefined;
   if (r.del) return repair(r, { u: keepNum });
-  if (!(r.kind === 'task' || r.kind === 'focus') || !isNum(r.end) || !isNum(r.ms)) return null;
+  if (!isTime(r.end) || !isSpan(r.ms)) return undefined;
   return repair(r, LOG_FIXES);
 }
 
 function cleanCheck(c) {
   if (!isObj(c) || !isStr(c.habit) || !isDay(c.day) || c.id !== checkId(c.habit, c.day) || ![0, 1, 2].includes(c.v)) return null;
-  return repair(c, { u: keepNum, at: keepNum });
+  if (noTime(c.u)) return undefined;
+  return repair(c, { u: keepNum, at: keepTime, on: keepDay });
 }
 
 // See core/stats.js: the due days in force from a day on, and the
@@ -390,7 +485,7 @@ const cleanSched = (x) => (isObj(x) && isDay(x.from) && Array.isArray(x.days) ? 
 const cleanPause = (x) => (isObj(x) && isDay(x.from) && (x.to == null || isDay(x.to)) ? x : null);
 const HABIT_FIXES = {
   u: keepNum,
-  created: keepNum,
+  created: keepTime,
   order: keepNum,
   sched: (v) => keepList(v, cleanSched),
   pauses: (v) => keepList(v, cleanPause),
@@ -398,19 +493,22 @@ const HABIT_FIXES = {
 
 function cleanHabit(h) {
   if (!isObj(h) || !isStr(h.id)) return null;
+  if (!h.del && (!isStr(h.name) || !Array.isArray(h.days))) return null;
+  if (noTime(h.u)) return undefined;
   if (h.del) return repair(h, { u: keepNum });
-  if (!isStr(h.name) || !Array.isArray(h.days)) return null;
   return repair(h, HABIT_FIXES);
 }
 
-// `off` is the starting device's clock offset (see timerStart below).
+// `off` and `pOff` are the clock offsets of the devices that started and
+// paused it (see timerStart below).
 const TIMER_FIXES = {
   desc: keepStr,
-  pausedAt: (v) => (v === null || isNum(v) ? v : null),
-  pausedMs: keepNum,
-  lapAt: keepNum,
-  confirmed: keepNum,
-  off: keepNum,
+  pausedAt: (v) => (v === null || isTime(v) ? v : null),
+  pausedMs: keepPaused,
+  lapAt: keepSpan,
+  confirmed: keepTime,
+  off: keepOffset,
+  pOff: keepOffset,
   target: keepTarget,
   steps: keepSteps,
 };
@@ -418,6 +516,7 @@ const TIMER_FIXES = {
 /** A running timer as stored, checked. */
 function cleanTimer(t) {
   if (!isObj(t) || !isStr(t.id) || !isNum(t.start)) return null;
+  if (!isTime(t.start)) return undefined;
   return repair(t, TIMER_FIXES);
 }
 
@@ -457,11 +556,21 @@ export function mergeDoc(state, docId, body) {
     const seen = new Set();
     for (const raw of Array.isArray(items) ? items : []) {
       const item = clean(raw);
-      if (!item) {
+      if (item === null) {
         res.ahead = true; // rewrite the document without it
         continue;
       }
-      if (item !== raw) res.ahead = true; // rewrite the document with the repaired record
+      if (!item) {
+        // Numbers of impossible size: not taken, and left where it lies
+        // (see the note above the checks). A later change held here still
+        // goes out; an earlier page takes that as the newer one.
+        seen.add(raw.id);
+        const held = map.get(raw.id);
+        if (held && (held.u || 0) > (isTime(raw.u) ? raw.u : 0)) res.ahead = true;
+        continue;
+      }
+      // A repaired record is compared like any other, and is not by itself
+      // a reason to write the document back.
       const theirs = item.u || 0;
       if (wiped > 0 && theirs <= wiped) {
         res.ahead = true;
@@ -470,8 +579,7 @@ export function mergeDoc(state, docId, body) {
       seen.add(item.id);
       let mine = map.get(item.id);
       // The copy held here is put through the same check, so that both
-      // sides of the comparison below follow the same rules. Otherwise a
-      // device holding the unrepaired version could send it back for ever.
+      // sides of the comparison below follow the same rules.
       const tidy = mine ? clean(mine) : null;
       if (tidy && tidy !== mine) {
         map.set(item.id, tidy);
@@ -505,14 +613,17 @@ export function mergeDoc(state, docId, body) {
     // which of the records below are still alive.
     const theirFlags = body.flags && typeof body.flags === 'object' ? body.flags : {};
     const flags = { ...state.flags };
+    // A flag is the time it was set. One that no clock could show is not
+    // taken: as the "erase everything" mark it would kill every record
+    // there is and every one made after it.
     for (const [k, ts] of Object.entries(theirFlags)) {
-      if (isNum(ts) && ts > (flags[k] || 0)) {
+      if (isTime(ts) && ts > (flags[k] || 0)) {
         flags[k] = ts;
         res.changed = true;
       }
     }
     for (const k of Object.keys(flags)) {
-      if (flags[k] > (isNum(theirFlags[k]) ? theirFlags[k] : 0)) res.ahead = true;
+      if (flags[k] > (isTime(theirFlags[k]) ? theirFlags[k] : 0)) res.ahead = true;
     }
     const wipedBefore = state.flags.wipedAt || 0;
     state.flags = flags;
@@ -524,7 +635,7 @@ export function mergeDoc(state, docId, body) {
     const settingsOk = isObj(body.settings);
     const settings =
       body.settings == null
-        ? { take: false, ahead: state.settingsU > (isNum(body.settingsU) ? body.settingsU : 0) }
+        ? { take: false, ahead: state.settingsU > (isTime(body.settingsU) ? body.settingsU : 0) }
         : mergeOne(state.settings, state.settingsU, settingsOk ? cleanSettings(body.settings) : null, body.settingsU, settingsOk, 0);
     if (settings.take) {
       state.settings = settings.value;
@@ -545,19 +656,25 @@ export function mergeDoc(state, docId, body) {
     const wiped = state.flags.wipedAt || 0;
     for (const slot of ['task', 'focus']) {
       const raw = body[slot] == null ? null : body[slot];
-      const theirs = raw === null ? null : cleanTimer(raw);
+      const cleaned = raw === null ? null : cleanTimer(raw);
+      // A timer whose start no clock could show reads as no timer, with
+      // the change time it came with: the next start or stop made here is
+      // then the later change on every device, whatever its page makes of
+      // this one.
+      const theirs = cleaned === undefined ? null : cleaned;
       const tidy = active[slot] ? cleanTimer(active[slot]) : null;
       if (tidy && tidy !== active[slot]) {
         active[slot] = tidy; // as in mergeMap above
         res.changed = true;
       }
-      const r = mergeOne(active[slot], active[slot + 'U'] || 0, theirs, body[slot + 'U'], raw === null || theirs !== null, wiped);
+      const r = mergeOne(active[slot], active[slot + 'U'] || 0, theirs, body[slot + 'U'], raw === null || cleaned !== null, wiped);
       if (r.take) {
         active[slot] = r.value;
         active[slot + 'U'] = r.u;
         res.changed = true;
       }
-      if (r.ahead || theirs !== raw) res.ahead = true;
+      // As in mergeMap, a repaired timer is no reason by itself to write.
+      if (r.ahead) res.ahead = true;
     }
     state.active = active;
   } else if (docId.startsWith('log-')) {
@@ -576,7 +693,9 @@ export function mergeDoc(state, docId, body) {
 // value that is not usable is never taken, and one from before the
 // watermark is dead. Returns { take, value, u, ahead }.
 function mergeOne(mine, mineU, theirs, theirsU, usable, wiped) {
-  const tU = isNum(theirsU) ? theirsU : 0;
+  // A change time no clock could show counts as none: taken, it could
+  // never be followed by a later one.
+  const tU = isTime(theirsU) ? theirsU : 0;
   if (!usable) return { take: false, ahead: true }; // rewrite the document without it
   if (wiped > 0 && tU <= wiped) return { take: false, ahead: mineU > tU || theirs !== null };
   if (tU > mineU) return { take: true, value: theirs, u: tU, ahead: false };
@@ -679,15 +798,15 @@ export function importAll(state, data, now = Date.now()) {
         const mine = state.habits.get(h.id);
         if (!mine || mine.del || (h.u || 0) > (mine.u || 0)) add(putHabit(state, h, later(h)));
       }
-      if (!state.settingsU && isNum(body.settingsU) && body.settingsU > 0 && isObj(body.settings)) {
+      if (!state.settingsU && isTime(body.settingsU) && body.settingsU > 0 && isObj(body.settings)) {
         add(setSettings(state, cleanSettings(body.settings), now));
       }
       // Pairs of tasks the person separated ("Not the same kind") are their
       // own work and come back too. Other flags are notices and are not.
       const flags = body.flags && typeof body.flags === 'object' ? body.flags : {};
-      const fileWiped = isNum(flags.wipedAt) ? flags.wipedAt : 0;
+      const fileWiped = isTime(flags.wipedAt) ? flags.wipedAt : 0;
       for (const [k, ts] of Object.entries(flags)) {
-        if (k.startsWith('unlike:') && isNum(ts) && ts > fileWiped && !hasFlag(state, k)) add(stampFlag(state, k, now));
+        if (k.startsWith('unlike:') && isTime(ts) && ts > fileWiped && !hasFlag(state, k)) add(stampFlag(state, k, now));
       }
     } else if (docId.startsWith('log-')) {
       for (const raw of Array.isArray(body.items) ? body.items : []) {
@@ -751,6 +870,15 @@ export function wipeAll(state, now = Date.now()) {
 // start + off - its own offset. Offsets within two seconds of each other
 // are taken as the same clock, since the measurement is no finer than that.
 //
+// A pause is a second moment written by a device's clock, so it records
+// that device's offset too, as `pOff`. While a timer is paused, its length
+// is pausedAt - start, and the two must be on one clock: the start is
+// moved onto the pausing device's (start + off - pOff, by the same two
+// second rule), not onto this one's. A pause that carries no offset is
+// read as written, on the likelier guess that one device started and
+// paused it. When a pause made elsewhere is resumed here, the time paused
+// is worked out across the two clocks the same way (see setActive).
+//
 // Without both offsets (no account, or the store did not answer) only one
 // case can be told at all: a start that lies in this device's future, later
 // than the moment this device first saw the timer, which cannot be. The
@@ -779,14 +907,30 @@ const sawLate = (active) => {
   return seen !== undefined && active.start > seen + 5000;
 };
 
+// Two measured offsets that are not the same clock.
+const clocksApart = (a, b) => isNum(a) && isNum(b) && Math.abs(a - b) > 2000;
+
+// The start of a paused timer by the clock its pause was written on, or
+// null when the two cannot be put on one clock: no offsets to go by, and a
+// pause that reads as earlier than the start, so they were not written by
+// the same clock.
+function pausedStart(active) {
+  if (clocksApart(active.off, active.pOff)) return Math.min(active.start + active.off - active.pOff, active.pausedAt);
+  return active.pausedAt >= active.start || (isNum(active.off) && isNum(active.pOff)) ? active.start : null;
+}
+
 /**
  * When a running timer started, by this device's clock. `now` only caps a
  * start worked out from two offsets: a timer cannot have started later
  * than this moment.
+ * For a paused timer it is the start by the clock the pause was written
+ * on: see timerPausedAt().
  */
 export function timerStart(active, now = Date.now()) {
+  const paused = active.pausedAt ? pausedStart(active) : null;
+  if (paused !== null) return paused;
   if (isNum(active.off) && clockOffset !== null) {
-    if (Math.abs(active.off - clockOffset) <= 2000) return active.start;
+    if (!clocksApart(active.off, clockOffset)) return active.start;
     return Math.min(active.start + active.off - clockOffset, now);
   }
   return sawLate(active) ? firstSeen.get(active.id) : active.start;
@@ -795,17 +939,30 @@ export function timerStart(active, now = Date.now()) {
 /**
  * True when timerStart() is only a guess: it had to fall back to the
  * moment this device first saw the timer. False when the start is exact,
- * or worked out from the two devices' measured offsets.
+ * or worked out from measured offsets, or the timer is paused and its
+ * start and pause are read on one clock.
  */
 export function timerGuessed(active) {
-  if (!active || (isNum(active.off) && clockOffset !== null)) return false;
+  if (!active || (active.pausedAt && pausedStart(active) !== null)) return false;
+  if (isNum(active.off) && clockOffset !== null) return false;
   return sawLate(active);
+}
+
+/**
+ * When a paused timer was paused, or null for one that is running. It goes
+ * with timerStart(): the two are on one clock, so the time worked is
+ * timerPausedAt() - timerStart() less the time paused before. Read
+ * `pausedAt` and `start` straight off the timer and the two can be on
+ * different clocks.
+ */
+export function timerPausedAt(active) {
+  return (active && active.pausedAt) || null;
 }
 
 /** Elapsed active time of a running task timer. */
 export function taskElapsed(active, now = Date.now()) {
   if (!active) return 0;
-  const until = active.pausedAt || now;
+  const until = timerPausedAt(active) || now;
   const ms = until - timerStart(active, now) - (active.pausedMs || 0);
   return Number.isFinite(ms) ? Math.max(0, ms) : 0;
 }
