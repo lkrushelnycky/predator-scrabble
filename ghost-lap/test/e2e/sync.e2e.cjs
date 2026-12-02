@@ -2316,6 +2316,7 @@ async function backups() {
       const rec = await page.evaluate((id) => window.ghostLap.store.state.log.get(id), id);
       ok(rec && !rec.del && rec.ms > 4.9 * MIN && rec.ms < 30 * MIN, `${what}: a task finished afterwards is saved with its length (${rec ? rec.ms : 'not saved'})`);
       await page.keyboard.press('Escape');
+      await page.waitForSelector('.scrim', { state: 'detached', timeout: 10000 });
       // Progress still offers the backup and the erase.
       await page.getByRole('button', { name: 'Progress', exact: true }).click({ timeout: 10000 });
       ok((await page.locator('#data-export').count()) === 1, `${what}: Progress still offers the backup`);

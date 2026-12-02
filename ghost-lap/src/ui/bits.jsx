@@ -128,7 +128,10 @@ function nextStop(el, items, place, back) {
  */
 export function Sheet({ title, eyebrow, onClose, children, id }) {
   const ref = useRef(null);
-  useEffect(() => {
+  // A layout effect, so the key handler is there from the first moment the
+  // sheet is in the page: Escape pressed at once closes it, and Tab pressed
+  // at once does not reach the page behind.
+  useLayoutEffect(() => {
     const prev = document.activeElement;
     const el = ref.current;
     // The control in the sheet that last had focus, with the sheet's Tab
