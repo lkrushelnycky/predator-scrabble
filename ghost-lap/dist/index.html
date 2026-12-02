@@ -4090,7 +4090,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   function Sheet({ title, eyebrow, onClose, children, id }) {
     const ref = A2(null);
     _2(() => {
-      const prev = document.activeElement;
+      let back = document.activeElement;
       const el = ref.current;
       let place = null;
       const remember = (t3) => {
@@ -4127,7 +4127,10 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         const t3 = e3.target;
         if (!el || !(t3 instanceof Element)) return;
         if (el.contains(t3)) remember(t3);
-        else if (!t3.closest(".toasts")) el.focus({ preventScroll: true });
+        else if (!t3.closest(".toasts")) {
+          back = t3;
+          el.focus({ preventScroll: true });
+        }
       };
       document.addEventListener("keydown", onKey);
       document.addEventListener("focusin", onFocusIn);
@@ -4137,7 +4140,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         document.removeEventListener("keydown", onKey);
         document.removeEventListener("focusin", onFocusIn);
         document.body.style.overflow = prevOverflow;
-        if (prev && prev.focus) prev.focus({ preventScroll: true });
+        if (back && back.isConnected && back.focus) back.focus({ preventScroll: true });
       };
     }, []);
     return /* @__PURE__ */ u3("div", { class: "scrim", onMouseDown: (e3) => e3.target === e3.currentTarget && onClose(), children: /* @__PURE__ */ u3("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": `${id}-title`, tabIndex: -1, ref, id, children: [

@@ -1683,7 +1683,8 @@ async function tabBarOnTop(browser, env) {
       }, name.toLowerCase());
       await page.waitForTimeout(200);
       assert.equal(await txt(page, '.tab[aria-current="page"]'), name);
-      if (name === 'Habits') await page.click('#habits-earlier'); // makes the page long enough to scroll
+      // The earlier weeks make the page long enough to scroll. They are open already once a habit has a week of history.
+      if (name === 'Habits' && (await page.getAttribute('#habits-earlier', 'aria-expanded')) !== 'true') await page.click('#habits-earlier');
       const max = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
       if (max > 0) scrolled++;
       for (const [where, y] of [['top', 0], ['middle', Math.round(max / 2)], ['bottom', max]]) {
@@ -2197,17 +2198,18 @@ async function longText(browser, env, LONG = LONG_WORD, what = '150 characters, 
     await fits();
   });
 
-  // An older habit with open boxes. Run offers them as chips after the first
-  // entry of today, and only if an earlier day has an entry too.
+  // An older habit with open boxes last week. The Habits tab offers them as
+  // chips after the first entry of today, for the days that had an entry or
+  // came just after one.
   await page.evaluate((name) => {
     const { actions } = window.ghostLap;
     const DAY = 86_400_000;
-    actions.saveShort('focus', { id: 'f-earlier', start: Date.now() - 3 * DAY, target: null }, 30 * 60_000);
-    actions.saveHabit({ name, days: [true, true, true, true, true, true, true], created: Date.now() - 5 * DAY });
+    for (const [i, ago] of [9, 7, 5].entries()) actions.saveShort('focus', { id: `f-earlier-${i}`, start: Date.now() - ago * DAY, target: null }, 30 * 60_000);
+    actions.saveHabit({ name, days: [true, true, true, true, true, true, true], created: Date.now() - 10 * DAY });
   }, [...LONG.slice(0, 60)].reverse().join(''));
-  await tab(page, 'Run');
+  await tab(page, 'Habits');
   await check(`${tag}: the chips for a habit's earlier open days are cut with an ellipsis and hold`, async () => {
-    const chips = page.locator('section[aria-label="Earlier days"] .chip');
+    const chips = page.locator('#backfill .chip');
     assert.ok((await chips.count()) >= 3, `set-up: ${await chips.count()} chips`);
     await chips.first().scrollIntoViewIfNeeded();
     await shot(page, `long-earlier-days-${file}`);
@@ -2911,7 +2913,7 @@ async function keyboard(browser, env) {
     await page.locator('#result-more').focus();
     await page.keyboard.press('Enter');
     await page.waitForSelector('#edit-cut');
-    for (const [key, want] of [['Tab', 'button#edit-delete[Delete this entry]'], ['Shift+Tab', 'input#edit-cut[Minutes to take off the end]']]) {
+    for (const [key, want] of [['Tab', 'button#edit-delete[Delete this entry]'], ['Shift+Tab', 'input#edit-cut[Minutes]']]) {
       await page.locator('#edit-cut').focus();
       await page.keyboard.type('2');
       await page.keyboard.press('Tab');

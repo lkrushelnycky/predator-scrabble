@@ -132,7 +132,10 @@ export function Sheet({ title, eyebrow, onClose, children, id }) {
   // sheet is in the page: Escape pressed at once closes it, and Tab pressed
   // at once does not reach the page behind.
   useLayoutEffect(() => {
-    const prev = document.activeElement;
+    // Where focus goes back to when the sheet closes: the control that had
+    // it when the sheet opened, or one behind the sheet that asked for it
+    // since (the task box does, when a finished task gives way to it).
+    let back = document.activeElement;
     const el = ref.current;
     // The control in the sheet that last had focus, with the sheet's Tab
     // stops at that moment. A control can disable or remove itself when it
@@ -186,7 +189,10 @@ export function Sheet({ title, eyebrow, onClose, children, id }) {
       const t = e.target;
       if (!el || !(t instanceof Element)) return;
       if (el.contains(t)) remember(t);
-      else if (!t.closest('.toasts')) el.focus({ preventScroll: true });
+      else if (!t.closest('.toasts')) {
+        back = t;
+        el.focus({ preventScroll: true });
+      }
     };
     document.addEventListener('keydown', onKey);
     document.addEventListener('focusin', onFocusIn);
@@ -196,7 +202,7 @@ export function Sheet({ title, eyebrow, onClose, children, id }) {
       document.removeEventListener('keydown', onKey);
       document.removeEventListener('focusin', onFocusIn);
       document.body.style.overflow = prevOverflow;
-      if (prev && prev.focus) prev.focus({ preventScroll: true });
+      if (back && back.isConnected && back.focus) back.focus({ preventScroll: true });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
