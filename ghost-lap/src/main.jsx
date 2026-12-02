@@ -29,6 +29,12 @@ const store = createStore({
 noteTimers();
 const actions = createActions(store);
 
+// When the page goes off screen, each running timer notes the time, so that
+// any device can later offer it as the moment a left-on timer really ended.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && actions.noteSeen()) store.flushNow();
+});
+
 // For the console and for automated tests: window.ghostLap.store.state
 window.ghostLap = { store, actions };
 

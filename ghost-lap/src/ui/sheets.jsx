@@ -2,7 +2,7 @@
 // is opened from a list), and the habit editor.
 
 import { useEffect, useState } from 'preact/hooks';
-import { dayKey, dayOf, clock, words, shortDate, timeOfDay, weekdayShort, MIN } from '../core/time.js';
+import { dayKey, dayOf, calDay, clock, words, shortDate, timeOfDay, weekdayShort, MIN } from '../core/time.js';
 import { taskResult, focusResult, nextTargetLine } from '../core/result.js';
 import { withinReach, eased, longStretch, todayLine, queued } from '../core/game.js';
 import { WHY_LABEL } from '../core/insights.js';
@@ -59,6 +59,9 @@ function ResultSheet({ sheet }) {
   const today = dayKey(now);
   const res = isTask ? taskResult(state, rec) : focusResult(state, rec, now);
   const isEased = eased(state, now);
+  // A task's speed find is read again against the log as it is now, so the
+  // card never repeats one that has stopped being true.
+  const find = isTask ? res.find : rec.find;
   const show = (n) => step >= n;
   const skip = () => setStep(STEPS.length);
 
@@ -77,7 +80,20 @@ function ResultSheet({ sheet }) {
     actions.startFocus(focusOffer.target);
   };
 
-  const when = dayOf(rec) === today ? `today, ${timeOfDay(rec.end)}` : `${shortDate(dayOf(rec))}, ${timeOfDay(rec.end)}`;
+  // A clock time goes with its calendar date, not with the app's day
+  // (which turns at 04:00).
+  const dated = (ts) => (calDay(ts) === calDay(now) ? `today, ${timeOfDay(ts)}` : `${shortDate(calDay(ts))}, ${timeOfDay(ts)}`);
+  const when = dated(rec.end);
+  // The answer to "finished, or stopped partway?" takes the two buttons
+  // away. Focus goes to the row that replaces them, so the keyboard and a
+  // screen reader carry on from there.
+  const answer = (finished) => {
+    actions.confirmShort(rec.id, finished);
+    setTimeout(() => {
+      const el = document.querySelector('#result .why .chip') || document.getElementById('result');
+      if (el) el.focus();
+    }, 60);
+  };
 
   return (
     <Sheet id="result" eyebrow={isTask ? 'Task' : 'Focus run'} title={isTask ? rec.desc : fresh ? 'Stopped' : when} onClose={close}>
@@ -88,18 +104,20 @@ function ResultSheet({ sheet }) {
         </div>
         {!fresh && isTask && <p class="faint small">{when}</p>}
 
-        <p class={`result-line ${show(1) ? 'in' : ''}`} id="result-compare">
+        <p class={`result-line ${show(1) ? 'in' : ''}`} id="result-compare" aria-live="polite">
           {res.compare}
         </p>
 
         {isTask && rec.ask === 'short' && (
-          <div class={`why result-line ${show(2) ? 'in' : ''}`} id="result-ask">
-            <p class="label">Finished, or stopped partway?</p>
+          <div class={`why result-line ${show(2) ? 'in' : ''}`} id="result-ask" role="group" aria-labelledby="result-ask-q">
+            <p class="label" id="result-ask-q">
+              Finished, or stopped partway?
+            </p>
             <div class="chips">
-              <button type="button" class="chip" id="ask-finished" onClick={() => actions.confirmShort(rec.id, true)}>
+              <button type="button" class="chip" id="ask-finished" onClick={() => answer(true)}>
                 <span>Finished</span>
               </button>
-              <button type="button" class="chip" id="ask-partway" onClick={() => actions.confirmShort(rec.id, false)}>
+              <button type="button" class="chip" id="ask-partway" onClick={() => answer(false)}>
                 <span>Stopped partway</span>
               </button>
             </div>
@@ -125,18 +143,18 @@ function ResultSheet({ sheet }) {
               </p>
             )}
 
-        {rec.find && !(isTask && res.findStale) && (
-          <p class={`result-line find t${rec.find.tier} ${show(3) ? 'in' : ''}`} id="result-find">
-            {rec.find.type === 'hours' || rec.find.type === 'tasks' ? (
+        {find && (
+          <p class={`result-line find t${find.tier} ${show(3) ? 'in' : ''}`} id="result-find" aria-live="polite">
+            {find.type === 'hours' || find.type === 'tasks' ? (
               <Stamp kind="good">Milestone</Stamp>
-            ) : rec.find.type === 'week' ? (
+            ) : find.type === 'week' ? (
               <Stamp kind="good">Week made</Stamp>
-            ) : rec.find.tier >= 3 ? (
+            ) : find.tier >= 3 ? (
               <Stamp kind="you">Record</Stamp>
             ) : (
               <i class="pip" aria-hidden="true" />
             )}
-            <span>{rec.find.text}</span>
+            <span>{find.text}</span>
           </p>
         )}
 
@@ -275,7 +293,7 @@ function CountUp({ ms, animate }) {
     return () => cancelAnimationFrame(raf);
   }, [ms, animate]);
   return (
-    <span class="clock result-clock" aria-label={clock(ms)}>
+    <span class="clock result-clock" role="img" aria-label={clock(ms)}>
       {[...clock(shown)].map((ch, i) => (
         <span key={i} class={ch === ':' ? 'c' : 'd'} aria-hidden="true">
           {ch}
@@ -287,7 +305,7 @@ function CountUp({ ms, animate }) {
 
 function WhyRow({ label, options, value, onPick, note }) {
   return (
-    <div class="sec why">
+    <div class="sec why" role="group" aria-label={label}>
       <p class="label">{label} <span class="faint">Optional.</span></p>
       <div class="chips">
         {options.map(([key, text]) => (
@@ -356,7 +374,7 @@ function Details({ rec, res, isTask, onDeleted }) {
         <div>
           <dt>Started</dt>
           <dd>
-            {dayKey(rec.start) === today ? 'today' : shortDate(dayKey(rec.start))}, {timeOfDay(rec.start)}
+            {calDay(rec.start) === calDay(Date.now()) ? 'today' : shortDate(calDay(rec.start))}, {timeOfDay(rec.start)}
           </dd>
         </div>
         <div>

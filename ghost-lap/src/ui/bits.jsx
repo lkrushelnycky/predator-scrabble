@@ -202,7 +202,11 @@ export function Sheet({ title, eyebrow, onClose, children, id }) {
       document.removeEventListener('keydown', onKey);
       document.removeEventListener('focusin', onFocusIn);
       document.body.style.overflow = prevOverflow;
-      if (back && back.isConnected && back.focus) back.focus({ preventScroll: true });
+      // If that control is gone (the Finish button of a task that is now
+      // finished), focus goes to the current tab's button: a place on the
+      // page, and one that does not open a phone's keyboard.
+      const to = back && back.isConnected && back !== document.body ? back : document.querySelector('.tab[aria-current="page"]');
+      if (to && to.focus) to.focus({ preventScroll: true });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

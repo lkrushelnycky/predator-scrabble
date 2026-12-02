@@ -61,10 +61,12 @@ test('a task paused for hours and then left running still offers the time it was
   assert.equal(A.isStale('task', now), true);
   // Five and a half hours on the wall clock by 14:30, but 90 minutes of work.
   assert.equal(A.suggestedEnd('task', now), at(2026, 11, 16, 14, 30));
-  // Starting something else closes it there instead of dropping it.
-  assert.equal(A.startTask('Reply to emails', {}, now), true);
+  // Starting something else closes it there instead of dropping it, and
+  // says which entry it logged.
+  const res = A.startTask('Reply to emails', {}, now);
   const [rec] = tasks(app.state);
   assert.deepEqual([rec.desc, rec.ms, rec.edited], ['Essay draft', 90 * MIN, 1]);
+  assert.equal(res.closed.id, rec.id);
 });
 
 test('a focus run is asked about at twice the longest of the last 30 days, never under 45 minutes, never over four hours', () => {
@@ -148,9 +150,10 @@ test('the time first offered for a left-running timer is offered again on a late
   away(t0 + 9 * HOUR + 14 * MIN, t0 + 18 * HOUR + 13 * MIN); // 08:13 the next day
   const now = t0 + 18 * HOUR + 13 * MIN;
   assert.equal(A.suggestedEnd('focus', now), t0 + 13 * MIN, 'not 23:14, when the app was already asking');
-  assert.equal(A.startFocus(null, now), true);
+  const res = A.startFocus(null, now);
   const [rec] = focusRuns(app.state);
   assert.deepEqual([rec.ms, rec.edited], [13 * MIN, 1]);
+  assert.equal(res.closed.id, rec.id);
 });
 
 // ------------------------------------------------------------------ a task dropped early
@@ -540,4 +543,120 @@ test('with thirty kinds of task, a slowdown of everything still leaves most targ
   }
   assert.ok(won / total >= 0.5, `${won} of ${total} targets beaten in the ten days after everything slowed down`);
   assert.ok(Math.max(...longest) <= 7, `longest runs of misses: ${longest.join(' ')}`);
+});
+
+// ------------------------------------------------------------------ from the final check of the merged app
+
+test('a timer notes when it was last on screen, and another device offers that time', () => {
+  // The laptop starts a focus run, shows it for ten minutes and is closed.
+  const t0 = at(2026, 11, 17, 22, 30);
+  const laptop = fresh(t0);
+  laptop.actions.startFocus(null, t0);
+  laptop.note();
+  setNow(t0 + 10 * MIN);
+  assert.equal(laptop.actions.noteSeen(t0 + 10 * MIN), true);
+  assert.equal(laptop.state.active.focus.seen, t0 + 10 * MIN);
+  // The phone has never had the app on screen with this timer: all it has is what the timer carries.
+  const doc = JSON.parse(JSON.stringify(model.docBody(laptop.state, 'active')));
+  const morning = at(2026, 11, 18, 10, 0);
+  const phone = fresh(morning);
+  model.mergeDoc(phone.state, 'active', doc);
+  phone.note();
+  assert.equal(phone.actions.isStale('focus', morning), true);
+  assert.equal(phone.actions.suggestedEnd('focus', morning), t0 + 10 * MIN);
+  const res = phone.actions.startFocus(null, morning);
+  assert.deepEqual([res.closed.ms, res.closed.edited], [10 * MIN, 1]);
+});
+
+test('a timer already past its limit keeps the time it has when the page is hidden again', () => {
+  const t0 = at(2026, 11, 18, 14, 0);
+  const app = fresh(t0);
+  app.actions.startFocus(null, t0);
+  app.note();
+  setNow(t0 + 13 * MIN);
+  app.actions.noteSeen(t0 + 13 * MIN);
+  away(t0 + 13 * MIN, t0 + 9 * HOUR);
+  assert.equal(app.actions.noteSeen(t0 + 9 * HOUR + MIN), false, 'nothing to note: the app is already asking about it');
+  assert.equal(app.state.active.focus.seen, t0 + 13 * MIN);
+});
+
+test('a time on screen from before the timer was changed on another device is not offered, and no end can leave nothing worked', () => {
+  // Phone starts 09:00 and is last on screen 09:40. The laptop pauses it at
+  // 10:00 and resumes at 12:00. The phone is opened at 17:00.
+  const t0 = at(2026, 11, 16, 9, 0);
+  const app = fresh(t0);
+  const A = app.actions;
+  A.startTask('Write lab report', {}, t0);
+  app.note();
+  away(t0 + 40 * MIN, at(2026, 11, 16, 17, 0));
+  const a = app.state.active.task;
+  model.setActive(app.state, 'task', { ...a, pausedAt: null, pausedMs: 120 * MIN }, t0 + 180 * MIN); // as merged from the laptop
+  const now = at(2026, 11, 16, 17, 0);
+  setNow(now);
+  assert.equal(A.isStale('task', now), true);
+  assert.equal(A.suggestedEnd('task', now), 0, '09:40 says nothing about a timer that was worked on after it');
+  assert.equal(A.earliestEnd('task', now), t0 + 180 * MIN);
+  // An end before the last change is moved to it.
+  const rec = A.resolveStale('task', t0 + 40 * MIN, now);
+  assert.ok(rec.ms >= 60 * MIN, `${rec.ms / MIN} min worked, not none`);
+});
+
+test('a focus run is asked about past five hours whatever was answered before, and a new start over it logs five hours at most', () => {
+  const t0 = at(2026, 11, 2, 9, 0);
+  const app = fresh(t0);
+  const A = app.actions;
+  for (const [i, m] of [40, 50, 60].entries()) runFocus(app, m, t0 + i * DAY);
+  const start = at(2026, 11, 6, 9, 0);
+  setNow(start);
+  A.startFocus(null, start);
+  app.note();
+  A.noteSeen(start + 20 * MIN);
+  away(start + 20 * MIN, start + 270 * MIN);
+  A.keepGoing('focus', start + 270 * MIN); // "Still going" at four and a half hours
+  assert.equal(A.isStale('focus', start + 290 * MIN), false);
+  assert.equal(A.isStale('focus', start + 301 * MIN), true, 'past five hours it asks again');
+  A.noteSeen(start + 330 * MIN);
+  away(start + 330 * MIN, start + 540 * MIN);
+  const res = A.startFocus(null, start + 540 * MIN);
+  assert.ok(res.closed.ms <= 5 * HOUR, `${res.closed.ms / HOUR} h logged`);
+});
+
+test('a task paused days ago and finished now is not called the first timer back, and the run after it is', () => {
+  const t0 = at(2026, 10, 19, 7, 0);
+  const app = fresh(t0);
+  const A = app.actions;
+  for (let d = 0; d < 15; d++) runFocus(app, 20, t0 + d * DAY); // daily runs up to Monday 2 Nov, 07:00
+  const mon = at(2026, 11, 2, 14, 0);
+  setNow(mon);
+  A.startTask('Essay draft', {}, mon);
+  app.note();
+  A.pauseTask(mon + 30 * MIN);
+  const fri = at(2026, 11, 6, 10, 0);
+  away(mon + 31 * MIN, fri);
+  const task = A.finishTask({ now: fri });
+  assert.equal(task.rec.day, '2026-11-02', 'filed on the day it was paused');
+  assert.ok(!task.rec.find || task.rec.find.type !== 'back', `got "${task.rec.find && task.rec.find.text}"`);
+  assert.equal(task.recap, null);
+  const run = runFocus(app, 5, fri + 10 * MIN).out;
+  assert.equal(run.rec.find.text, 'First timer since Monday.');
+  assert.equal(run.recap, null, 'no recap of the week before on the first card back');
+});
+
+test('"Save anyway" files the entry as the stop worked it out, and a guessed length is tagged', () => {
+  const t0 = at(2026, 11, 16, 9, 0);
+  const app = fresh(t0);
+  const A = app.actions;
+  A.startTask('Quick note', {}, t0);
+  app.note();
+  const out = A.finishTask({ now: t0 + 15_000 });
+  assert.deepEqual([out.tooShort, out.ms, out.start, out.end, out.guessed], [true, 15_000, t0, t0 + 15_000, false]);
+  const saved = A.saveShort('task', out.undo, out.ms, t0 + 20_000, out);
+  assert.deepEqual([saved.rec.start, saved.rec.end, saved.rec.edited], [t0, t0 + 15_000, undefined]);
+  // A start on another clock, 12 minutes ahead of this one and not comparable:
+  // the length is counted from first sight, and saved as a guess.
+  const b = fresh(t0);
+  model.setActive(b.state, 'focus', { id: 'f_other', start: t0 + 12 * MIN, target: null }, t0);
+  b.note(); // first seen at 09:00
+  const stop = b.actions.stopFocus({ now: t0 + 90_000 });
+  assert.deepEqual([stop.rec.ms, stop.rec.edited], [90_000, 1], 'a guessed length is kept, short as it is, and tagged');
 });

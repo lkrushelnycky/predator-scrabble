@@ -620,8 +620,11 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
   font-variant-numeric: tabular-nums lining-nums;
   align-self: flex-start;
 }
-.clock .d { display: inline-block; width: 0.5em; text-align: center; }
-.clock .c { display: inline-block; width: 0.24em; text-align: center; color: var(--ink-3); transform: translateY(-0.06em); }
+/* Each digit has a cell of fixed width, so the time does not jiggle. The
+   width is that of the display font's digits, or of a zero in whatever font
+   is in use if the display font could not be loaded and that one is wider. */
+.clock .d { display: inline-block; width: max(0.5em, 1ch); text-align: center; }
+.clock .c { display: inline-block; width: max(0.24em, 0.5ch); text-align: center; color: var(--ink-3); transform: translateY(-0.06em); }
 .race.paused .clock { color: var(--ink-3); }
 
 .track { height: 6px; border-radius: 999px; background: var(--accent-wash); overflow: hidden; }

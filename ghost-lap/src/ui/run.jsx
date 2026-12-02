@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { tasks, focusRuns, habits, activeHabits, checkValue, taskElapsed, focusElapsed, hasFlag } from '../core/model.js';
-import { dayKey, dayOf, clock, words, shortDate, relDay, weekdayShort, weekdayOf, timeOfDay, MIN } from '../core/time.js';
+import { dayKey, dayOf, calDay, clock, words, shortDate, relDay, weekdayShort, weekdayOf, timeOfDay, MIN } from '../core/time.js';
 import { suggestions } from '../core/similarity.js';
 import { targetSource, markStatus, marksBetween } from '../core/targets.js';
 import { isDue } from '../core/stats.js';
@@ -87,9 +87,29 @@ const liveActive = (state, now, actions) =>
 // Said when a new timer is started over one that was left running and there
 // was no end time to go by. Undo puts the old timer back in place of the
 // new one, so a run that was real is not lost to one tap.
-const DROPPED = 'The timer that was left running had no end time to go by, so it was not logged.';
+const DROPPED = 'The timer left running had no end time to go by, so it was not logged.';
 const droppedToast = (ui, actions, slot, old) =>
   ui.toast(DROPPED, { ms: 12_000, action: { label: 'Undo', run: () => actions.restoreActive(slot, old, Date.now(), true) } });
+
+// A clock time with its calendar date when that is not today's. The date is
+// the one on the calendar, not the app's day (which turns at 04:00).
+const clockWhen = (ts) => (calDay(ts) === calDay(Date.now()) ? timeOfDay(ts) : `${shortDate(calDay(ts))}, ${timeOfDay(ts)}`);
+// Said when a timer left running is logged with an end time given after the
+// fact, whether the person picked it or a new start did.
+const loggedText = (rec) => `Logged as ${clock(rec.ms)}, ending ${clockWhen(rec.end)}. It is tagged as edited.`;
+// What a start returned (see actions.startTask): say what became of a timer
+// that was left running under it.
+const afterStart = (res, ui, actions, slot, old) => {
+  if (res === 'dropped') droppedToast(ui, actions, slot, old);
+  else if (res && res.closed) ui.toast(loggedText(res.closed));
+};
+// "Save anyway" on a timer that was too short to save by itself. If a card
+// is open, it is not replaced: the entry is saved and the toast says where.
+const saveAnyway = (ui, actions, slot, out) => {
+  const saved = actions.saveShort(slot, out.undo, out.ms, Date.now(), out);
+  if (document.querySelector('.scrim')) ui.toast('Saved. It is in the log on Boards.');
+  else ui.openSheet({ type: 'result', fresh: true, ...saved });
+};
 
 // ------------------------------------------------------------------ starting a task
 
@@ -129,7 +149,7 @@ function TaskStart({ now }) {
     const old = state.active.task;
     const res = actions.startTask(d, opts);
     if (res) reset();
-    if (res === 'dropped') droppedToast(ui, actions, 'task', old);
+    afterStart(res, ui, actions, 'task', old);
   };
   const startKnown = (d, steps) => {
     const names = steps || (actions.offerTask(d, now).steps || {}).names || null;
@@ -296,7 +316,7 @@ function FocusStart({ now }) {
         id="focus-start"
         onClick={() => {
           const old = state.active.focus;
-          if (actions.startFocus(target) === 'dropped') droppedToast(ui, actions, 'focus', old);
+          afterStart(actions.startFocus(target), ui, actions, 'focus', old);
         }}
       >
         <Icon name="play" size={18} />
@@ -321,7 +341,7 @@ function FocusStart({ now }) {
               id="focus-short"
               onClick={() => {
                 const old = state.active.focus;
-                if (actions.startShortFocus() === 'dropped') droppedToast(ui, actions, 'focus', old);
+                afterStart(actions.startShortFocus(), ui, actions, 'focus', old);
               }}
             >
               Just 5 min
@@ -367,7 +387,7 @@ function RunningTask() {
     if (!out) return;
     if (out.tooShort) {
       ui.toast('Under 20 seconds, so it was not saved.', {
-        action: { label: 'Save anyway', run: () => ui.openSheet({ type: 'result', fresh: true, ...actions.saveShort('task', out.undo, out.ms) }) },
+        action: { label: 'Save anyway', run: () => saveAnyway(ui, actions, 'task', out) },
       });
       return;
     }
@@ -525,7 +545,7 @@ function RunningFocus() {
     if (!out) return;
     if (out.tooShort) {
       ui.toast('Under 2 minutes, so it was not saved.', {
-        action: { label: 'Save anyway', run: () => ui.openSheet({ type: 'result', fresh: true, ...actions.saveShort('focus', out.undo, out.ms) }) },
+        action: { label: 'Save anyway', run: () => saveAnyway(ui, actions, 'focus', out) },
       });
       return;
     }
@@ -564,8 +584,18 @@ function StaleRow({ slot }) {
   const suggested = actions.suggestedEnd(slot);
   const canNow = actions.canEndNow(slot);
   const latest = actions.latestEnd(slot);
-  const today = dayKey(Date.now());
-  const when = (ts) => (dayKey(ts) === today ? timeOfDay(ts) : `${shortDate(dayKey(ts))}, ${timeOfDay(ts)}`);
+  const earliest = actions.earliestEnd(slot);
+  const began = actions.startedAt(slot);
+  const when = clockWhen;
+  // After "Still going" the timer is back on screen: focus goes to its
+  // main button, so the keyboard carries on from there.
+  const stillGoing = () => {
+    actions.keepGoing(slot);
+    setTimeout(() => {
+      const el = document.getElementById(slot === 'focus' ? 'focus-stop' : 'task-finish') || document.getElementById('step-next');
+      if (el) el.focus();
+    }, 60);
+  };
   const what = slot === 'task' ? `‘${a.desc}’` : 'A focus run';
   // "Just now": it really did run until this moment. It is saved in full and
   // gets its card like any other.
@@ -575,7 +605,7 @@ function StaleRow({ slot }) {
   };
   // An end time given after the fact gets no card: one line says what was saved.
   const logged = (rec) => {
-    if (rec) ui.toast(`Logged as ${clock(rec.ms)}, ending ${when(rec.end)}. It is tagged as edited.`);
+    if (rec) ui.toast(loggedText(rec));
   };
   const pad = (n) => String(n).padStart(2, '0');
   const local = (ts) => {
@@ -585,7 +615,7 @@ function StaleRow({ slot }) {
   return (
     <div class="stale" id={`stale-${slot}`}>
       <p>
-        {what} has been running since {when(a.start)}. When did it end?
+        {what} has been running since {when(began)}. When did it end?
       </p>
       <div class="chips">
         {suggested > 0 && (
@@ -602,7 +632,7 @@ function StaleRow({ slot }) {
           <span>Pick a time</span>
         </button>
         {canNow && (
-          <button type="button" class="chip" onClick={() => actions.keepGoing(slot)}>
+          <button type="button" class="chip" onClick={stillGoing}>
             <span>Still going</span>
           </button>
         )}
@@ -625,7 +655,8 @@ function StaleRow({ slot }) {
             e.preventDefault();
             const v = e.currentTarget.elements.namedItem('end').value;
             const ts = v ? new Date(v).getTime() : 0;
-            if (ts > a.start && ts <= latest) logged(actions.resolveStale(slot, ts));
+            if (ts > earliest && ts <= latest) logged(actions.resolveStale(slot, ts));
+            else if (earliest > began + MIN) ui.toast(`Pick a time after ${when(earliest)}, when it was last changed, and no later than ${when(latest)}.`);
             else ui.toast(latest < Date.now() - MIN ? `Pick a time after it started and no later than ${when(latest)}.` : 'Pick a time after it started and before now.');
           }}
         >
@@ -636,9 +667,9 @@ function StaleRow({ slot }) {
             class="field"
             aria-label="When it ended"
             data-autofocus
-            min={local(a.start)}
+            min={local(earliest)}
             max={local(latest)}
-            defaultValue={local(suggested || a.start + 20 * MIN)}
+            defaultValue={local(suggested || Math.min(latest, earliest + 20 * MIN))}
           />
           <button type="submit" class="btn">
             Set

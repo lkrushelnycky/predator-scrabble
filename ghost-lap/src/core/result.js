@@ -14,7 +14,7 @@ import { tasks, focusRuns } from './model.js';
 import { compareTask, placement, bestPlacing } from './stats.js';
 import { similarTo } from './similarity.js';
 import { beatTarget, usualRange, TASK_WIN_SLACK } from './targets.js';
-import { sinceDay } from './game.js';
+import { sinceDay, bestSince } from './game.js';
 import { stepCounts, stepUsuals } from './steps.js';
 import { comparable } from './rules.js';
 
@@ -63,7 +63,10 @@ function rangeWords(lo, hi) {
  *   similar   [{ task, score }] used for the comparison
  *   range     { lo, hi } or null
  *   fastest   the quickest comparable earlier time, or 0
- *   findStale true when the record's stored "fastest" find no longer holds
+ *   find      the find to show: the stored one, except that a speed find
+ *             is read again against the log as it is now (null if it no
+ *             longer holds)
+ *   findStale true when the stored speed find no longer reads as stored
  * }
  */
 export function taskResult(state, rec) {
@@ -141,17 +144,25 @@ export function taskResult(state, rec) {
   }
 
   let rank = '';
-  const findSaysIt = Boolean(rec.find) && rec.find.type === 'record';
+  const findSaysIt = Boolean(rec.find) && rec.find.type === 'record' && !rec.edited;
   if (!stepped && cmp.n >= 3 && comparable(rec) && cmp.rank <= Math.ceil(cmp.of / 2) && !(cmp.rank === 1 && findSaysIt)) {
     rank = cmp.rank === 1 ? `Fastest of your ${cmp.of} similar tasks.` : `${ord(cmp.rank)} fastest of your ${cmp.of} similar tasks.`;
   }
   const earliest = pool.length ? pool.reduce((a, b) => (b.end < a.end ? b : a)) : null;
   const basis = cmp.n >= 1 ? `${cmp.n} similar ${cmp.n === 1 ? 'task' : 'tasks'} since ${shortDate(dayOf(earliest)).replace(/^\w+ /, '')}.` : '';
-  // A stored "fastest of your N" stops being true if an earlier, quicker
-  // task joins the comparison later (one that was waiting to be confirmed
-  // as finished). The card then drops it.
-  const findStale = Boolean(rec.find) && rec.find.type === 'record' && (cmp.rank !== 1 || !comparable(rec));
-  return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, fastest, findStale, today };
+  // A stored speed find ("fastest of your 7", "fastest of your last 4")
+  // stops being true when the log changes under it: an earlier, quicker
+  // task joins the comparison (one that was waiting to be confirmed as
+  // finished), or one of the seven is deleted or set aside. The card shows
+  // the find as it reads against the log now, or none.
+  let find = rec.find || null;
+  let findStale = false;
+  if (find && (find.type === 'record' || find.type === 'since')) {
+    const fresh = bestSince(state, rec, similar);
+    findStale = !fresh || fresh.text !== find.text;
+    find = fresh ? { ...find, type: fresh.type, text: fresh.text } : null;
+  }
+  return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, fastest, find, findStale, today };
 }
 
 // The "since" board is named by its date. The card does not say that the

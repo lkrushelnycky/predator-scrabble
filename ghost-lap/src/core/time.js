@@ -24,6 +24,16 @@ export function dayKey(ts) {
 }
 
 /**
+ * The calendar date of a timestamp, 'YYYY-MM-DD', with no 04:00 rollover.
+ * This is the date to print beside a clock time: 01:30 on Thursday is
+ * Thursday's 01:30, even though the app files it under Wednesday.
+ */
+export function calDay(ts) {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
  * The day key of a timestamp for a clock `tzo` minutes behind UTC (the
  * value Date.getTimezoneOffset() gives), with the same 04:00 rollover.
  * Used to move a record's stored day when its end is edited on a device in

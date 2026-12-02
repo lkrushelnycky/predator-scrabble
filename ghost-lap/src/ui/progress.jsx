@@ -51,8 +51,11 @@ export function Progress() {
       <div class="col">
         {/* The totals, the chart and the patterns are worked out from the
             whole log. If one of them cannot be drawn, the backup and erase
-            controls in the other column must still be there. */}
+            controls in the other column must still be there. The guard is
+            keyed on what is in the log, so the figures get a fresh try when
+            an entry is added, removed or everything is erased. */}
         <Guard
+          key={`${tasks(state).length}:${focusRuns(state).length}:${state.flags.wipedAt || 0}`}
           fallback={
             <p class="muted" id="figures-error" role="alert">
               These figures could not be drawn. Your data is kept, and a backup can still be exported.
@@ -199,6 +202,16 @@ export function Progress() {
   );
 }
 
+// "This week so far: 40 min of focus, 2 tasks." Only what there is: a week
+// with no focus run yet says nothing about focus, and an empty week nothing
+// at all.
+function weekSoFar(ws) {
+  const parts = [];
+  if (ws.thisWeek.focusMs) parts.push(`${words(ws.thisWeek.focusMs)} of focus`);
+  if (ws.thisWeek.taskCount) parts.push(`${ws.thisWeek.taskCount} ${ws.thisWeek.taskCount === 1 ? 'task' : 'tasks'}`);
+  return parts.length ? `This week so far: ${parts.join(', ')}.` : '';
+}
+
 /** Everything on Progress that is worked out from the log. */
 function Figures({ now }) {
   const { state } = useApp();
@@ -259,8 +272,7 @@ function Figures({ now }) {
             <>
               <DayColumns days={days} today={today} />
               <p class="small muted">
-                This week so far: {ws.thisWeek.focusMs ? `${words(ws.thisWeek.focusMs)} of focus` : 'no focus runs yet'}
-                {ws.thisWeek.taskCount ? `, ${ws.thisWeek.taskCount} ${ws.thisWeek.taskCount === 1 ? 'task' : 'tasks'}` : ''}.
+                {weekSoFar(ws)}
                 {ahead > 0 && ws.lastWeekSameDays.focusMs > 0 ? ` That is ${words(ahead)} more than by this point last week.` : ''}
               </p>
               <button type="button" class="link" aria-expanded={table ? 'true' : 'false'} onClick={() => setTable(!table)}>

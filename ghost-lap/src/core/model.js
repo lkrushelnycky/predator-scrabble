@@ -507,6 +507,7 @@ const TIMER_FIXES = {
   pausedMs: keepPaused,
   lapAt: keepSpan,
   confirmed: keepTime,
+  seen: keepTime,
   off: keepOffset,
   pOff: keepOffset,
   target: keepTarget,
@@ -946,6 +947,15 @@ export function timerGuessed(active) {
   if (!active || (active.pausedAt && pausedStart(active) !== null)) return false;
   if (isNum(active.off) && clockOffset !== null) return false;
   return sawLate(active);
+}
+
+/**
+ * For a paused timer: what to add to timerStart() and timerPausedAt() to
+ * put them on this device's clock (they are on the clock the pause was
+ * written on). 0 when the two clocks are the same or cannot be compared.
+ */
+export function pauseClockShift(active) {
+  return active && active.pausedAt && clocksApart(active.pOff, clockOffset) ? active.pOff - clockOffset : 0;
 }
 
 /**

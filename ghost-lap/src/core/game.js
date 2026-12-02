@@ -556,7 +556,8 @@ export function checkFeedback(state, habit, day, now) {
   // number of boxes, so a new tick can push an older one out and leave the
   // number where it was; printing it then would read as "no progress".
   const was = habitSummary(habit, (id, d) => (id === habit.id && d === day ? 0 : valueOf(id, d)), today, { inGap });
-  const count = sum.of >= 2 && sum.done > was.done ? ` ${sum.done} of last ${sum.of}.` : '';
+  // Nor on a habit's only tick so far: "1 of last 8" reads as a score.
+  const count = sum.of >= 2 && sum.done >= 2 && sum.done > was.done ? ` ${sum.done} of last ${sum.of}.` : '';
   if (day <= today && isDue(habit, day) && backAfterMiss(habit, valueOf, day, today, inGap)) {
     let last = null;
     for (let i = 1; i <= 120 && !last; i++) {

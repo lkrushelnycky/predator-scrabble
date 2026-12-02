@@ -7,7 +7,7 @@ import { useMemo, useState } from 'preact/hooks';
 import { habits, checkValue, hasFlag } from '../core/model.js';
 import { dayKey, addDays, weekStart, weekdayShort, weekdayOf, weekdayName, shortDate, relDay } from '../core/time.js';
 import { habitSummary, habitGrid, isDue } from '../core/stats.js';
-import { gapTest, openBoxes, activeToday } from '../core/game.js';
+import { gapTest, openBoxes, activeToday, eased } from '../core/game.js';
 import { useApp } from './app.jsx';
 import { useNow } from './bits.jsx';
 import { Icon } from './icons.jsx';
@@ -85,7 +85,10 @@ export function Habits() {
   const paused = all.filter((h) => h.archived);
   const monday = weekStart(today);
   const cols = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
-  const earlier = earlierPref === null ? live.some((h) => dayKey(h.created) < monday) : earlierPref;
+  // Not while targets are being eased (a thin stretch, or the first days
+  // back): the grid of earlier weeks is then one tap away, not the first
+  // thing on the page.
+  const earlier = earlierPref === null ? live.some((h) => dayKey(h.created) < monday) && !eased(state, now) : earlierPref;
 
   return (
     <>
@@ -263,8 +266,9 @@ function Backfill({ now }) {
               if (fb) ui.toast(fb.text);
             }}
           >
+            {/* The day first: it is what tells two chips apart when a long name is cut. */}
             <span>
-              {habit.name}, {relDay(day, today)}
+              {relDay(day, today)}: {habit.name}
             </span>
           </button>
         ))}

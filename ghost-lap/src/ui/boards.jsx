@@ -4,7 +4,7 @@
 
 import { useMemo, useState } from 'preact/hooks';
 import { tasks, focusRuns } from '../core/model.js';
-import { dayKey, dayOf, clock, words, shortDate, relDay, timeOfDay } from '../core/time.js';
+import { dayKey, dayOf, calDay, clock, words, shortDate, relDay, timeOfDay } from '../core/time.js';
 import { boards, dayBoards } from '../core/stats.js';
 import { sinceDay } from '../core/game.js';
 import { suggestions } from '../core/similarity.js';
@@ -173,7 +173,7 @@ export function Boards() {
                 <span class="grow">
                   <span class="title small">{r.kind === 'task' ? r.desc : r.note ? `Focus run, on ‘${r.note}’` : 'Focus run'}</span>
                   <span class="sub" style={{ display: 'block' }}>
-                    {relDay(dayOf(r), today)}, {timeOfDay(r.end)}
+                    {relDay(calDay(r.end), calDay(now))}, {timeOfDay(r.end)}
                     {r.kind === 'task' && r.why === 'partway' ? ' · stopped partway' : ''}
                     {r.ask === 'short' ? ' · finished, or stopped partway? Open it to say' : ''}
                   </span>
