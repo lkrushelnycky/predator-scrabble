@@ -1772,6 +1772,67 @@ async function tooltips(browser, env) {
   await ctx.close();
 }
 
+// 8e. An entry of impossible length does not stop a chart from drawing. A
+// damaged backup can hold one. The axis once made a tick for every eight
+// hours of the longest entry: millions of them for 1e14 ms (the page hung),
+// and more than an array holds for 1e300 ms ("Invalid array length").
+async function hugeTimes(browser, env) {
+  const tag = `charts (${env.name})`;
+  // A page that hangs never answers, so every wait here has an end.
+  const within = (ms, work) => {
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`the page did not answer in ${ms / 1000} s`)), ms);
+    });
+    return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  };
+  for (const [ms, name] of [[1e14, '1e14 ms'], [1e300, '1e300 ms']]) {
+    const { ctx, page, errors } = await open(browser, env);
+    await loadDemo(page);
+    await check(`${tag}: with a focus run and a task of ${name} in the log, the day chart and a card's dot chart still draw, each with a few axis steps`, async () => {
+      const work = async () => {
+        await page.evaluate((ms) => {
+          const { store } = window.ghostLap;
+          const st = store.state;
+          const now = Date.now();
+          const live = [...st.log.values()].filter((r) => !r.del);
+          const focus = live.find((r) => r.kind === 'focus');
+          const task = live.filter((r) => r.kind === 'task' && r.desc === 'Chem lab report').pop();
+          st.log.set('huge-focus', { ...focus, id: 'huge-focus', start: now - 30 * 60_000, end: now - 60_000, ms, u: now });
+          st.log.set('huge-task', { ...task, id: 'huge-task', start: task.start - 3 * 3_600_000, end: task.start - 2 * 3_600_000, ms, u: now });
+          st.rev++;
+          store.commit([]);
+        }, ms);
+        await tab(page, 'Progress');
+        await page.waitForSelector('section[aria-labelledby="days-h"] .chart svg');
+        const days = await page.evaluate(() => {
+          const svg = document.querySelector('section[aria-labelledby="days-h"] .chart svg');
+          return { steps: svg.querySelectorAll('text.axis[text-anchor="end"]').length, columns: svg.querySelectorAll('rect[tabindex]').length, nodes: svg.querySelectorAll('*').length };
+        });
+        assert.equal(days.columns, 14, 'the day chart has its 14 columns');
+        assert.ok(days.steps >= 2 && days.steps <= 5, `the day chart's axis has ${days.steps} labels (${days.nodes} elements in the chart)`);
+
+        await tab(page, 'Boards');
+        await page.locator('section[aria-labelledby="kinds-h"] button.row', { hasText: 'Chem lab report' }).first().click();
+        await page.waitForSelector('#result .chart svg');
+        const dots = await page.evaluate(() => {
+          const svg = document.querySelector('#result .chart svg');
+          const sheet = document.querySelector('.sheet');
+          return { steps: svg.querySelectorAll('text.axis:not(.strong)').length, dots: svg.querySelectorAll('circle[tabindex]').length, nodes: svg.querySelectorAll('*').length, wider: sheet.scrollWidth - sheet.clientWidth };
+        });
+        assert.ok(dots.dots >= 5, `set-up: ${dots.dots} dots on the chart`);
+        assert.ok(dots.steps >= 2 && dots.steps <= 7, `the dot chart's axis has ${dots.steps} labels (${dots.nodes} elements in the chart)`);
+        assert.ok(dots.wider <= 1, `the card scrolls ${dots.wider}px sideways`);
+        await shot(page, `chart-huge-${name.replace(' ', '')}-${env.file}`);
+        assert.deepEqual(errors, []);
+      };
+      await within(30_000, work());
+    });
+    // A page that hung cannot close its context either.
+    await within(5000, ctx.close()).catch(() => {});
+  }
+}
+
 // 9. Layout of every screen with a full log.
 async function layout(browser, env) {
   const { ctx, page, errors } = await open(browser, env);
@@ -2179,6 +2240,10 @@ async function longText(browser, env, LONG = LONG_WORD, what = '150 characters, 
 }
 
 // 9c. Things that sit on top of other things.
+// One more size for this scenario: the room above a card is counted in
+// pixels, and a 360x640 phone has less of it than a 390x844 one.
+const MID_LIGHT = { name: '360px light', file: 'w360-light', vp: { width: 360, height: 640 }, scheme: 'light' };
+
 async function overlays(browser, env) {
   const { ctx, page, errors } = await open(browser, env);
   const tag = `toasts and small print (${env.name})`;
@@ -2269,13 +2334,32 @@ async function overlays(browser, env) {
     page.evaluate(() => {
       const toast = [...document.querySelectorAll('.toast')].pop();
       const t = toast.getBoundingClientRect();
+      const sheet = document.querySelector('.sheet');
+      const s = sheet && sheet.getBoundingClientRect();
+      // A control counts as far as it shows: the card does not draw the part
+      // of a control that is scrolled out past its own edge.
       const over = (el) => {
         const r = el.getBoundingClientRect();
-        return r.height > 0 && Math.min(r.right, t.right) - Math.max(r.left, t.left) > 4 && Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top) > 4;
+        const top = Math.max(r.top, s.top);
+        const bottom = Math.min(r.bottom, s.bottom);
+        return bottom > top && Math.min(r.right, t.right) - Math.max(r.left, t.left) > 4 && Math.min(bottom, t.bottom) - Math.max(top, t.top) > 4;
       };
       const at = document.elementFromPoint(t.left + t.width / 2, t.top + t.height / 2);
       const tabs = document.querySelector('.tabs');
+      // The height this toast has when its message takes two lines.
+      const twin = toast.cloneNode(true);
+      twin.style.animation = 'none';
+      twin.querySelector('span').innerHTML = 'One line<br>and a second line';
+      toast.parentElement.appendChild(twin);
+      const twoLines = twin.getBoundingClientRect().height;
+      twin.remove();
       return {
+        // How far the toast reaches down into the open sheet's box, in px.
+        onSheet: s ? Math.max(0, Math.round((t.bottom - s.top) * 10) / 10) : 0,
+        sheetTop: s ? Math.round(s.top) : null,
+        // What is left between a toast of two lines and the sheet, in px.
+        twoLines: Math.round(twoLines),
+        room: s ? Math.round((s.top - t.top - twoLines) * 10) / 10 : null,
         top: Math.round(t.top),
         bottom: Math.round(t.bottom),
         left: Math.round(t.left),
@@ -2283,7 +2367,7 @@ async function overlays(browser, env) {
         vw: document.documentElement.clientWidth,
         vh: window.innerHeight,
         tabsTop: getComputedStyle(tabs).position === 'fixed' ? Math.round(tabs.getBoundingClientRect().top) : window.innerHeight,
-        covered: [...document.querySelectorAll('#result input, #result button')].filter(over).map((el) => el.id || el.getAttribute('aria-label') || el.innerText.trim()),
+        covered: (s ? [...document.querySelectorAll('#result input, #result button')] : []).filter(over).map((el) => el.id || el.getAttribute('aria-label') || el.innerText.trim()),
         inFront: Boolean(at && toast.contains(at)),
         live: (toast.closest('[aria-live]') || toast).getAttribute('aria-live'),
       };
@@ -2311,6 +2395,14 @@ async function overlays(browser, env) {
     assert.equal(await count(page, '#result button[aria-label="Close"]'), 1);
     assert.deepEqual(onCard.covered, [], `the toast lies over: ${onCard.covered.join(', ')}`);
   });
+  // The card stops short of the top of the screen by the height of a toast of
+  // two lines, so one toast has room of its own. On a phone this toast takes
+  // two lines; on a laptop it takes one, and the room is measured.
+  await check(`${tag}: a toast raised from a result card stays above the card, and the card leaves room there for a toast of two lines`, async () => {
+    assert.ok(onCard.onSheet <= 0.5, `the toast spans ${onCard.top}..${onCard.bottom}px and the card starts at ${onCard.sheetTop}px: ${onCard.onSheet}px of the toast lies on the card`);
+    assert.ok(onCard.twoLines >= 56 && onCard.twoLines <= 70, `set-up: a toast of two lines is ${onCard.twoLines}px high`);
+    assert.ok(onCard.room >= 0, `a toast of two lines is ${onCard.twoLines}px high from ${onCard.top}px and the card starts at ${onCard.sheetTop}px: it would lie ${-onCard.room}px over the card`);
+  });
   await check(`${tag}: when the card closes, a toast still showing goes back to the bottom, above the tab bar`, async () => {
     await page.keyboard.press('Escape');
     await page.waitForSelector('.scrim', { state: 'detached' });
@@ -2318,6 +2410,78 @@ async function overlays(browser, env) {
     assert.equal(await count(page, '.toast'), 1, 'set-up: the toast is still showing');
     const r = await toastPlace();
     assert.ok(r.top > r.vh / 2 && r.bottom <= r.tabsTop, `the toast spans ${r.top}..${r.bottom}px; the tab bar starts at ${r.tabsTop}px of ${r.vh}px`);
+  });
+  await closeSheet(page);
+
+  // The room above a card is for one toast, and up to three can show at
+  // once: "Save anyway" stays for seven seconds, long enough to finish a
+  // task and correct it. The later ones then lie over the top edge of the
+  // card until they go. That is accepted. They must still leave alone the
+  // rows being used and the Close button.
+  await check(`${tag}: with as many toasts showing as there can be, none lies over the Shorten row, the Rename row or the Close button`, async () => {
+    await page.waitForSelector('.toast', { state: 'detached' });
+    await page.fill('#task-desc', 'Stats pset 8');
+    await page.click('#task-start');
+    await page.waitForSelector('#task-finish');
+    await age(page, 'task', 12);
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await page.click('#focus-stop');
+    await page.waitForSelector('.toast >> text=Save anyway');
+    await page.click('#task-finish');
+    await page.waitForSelector('#result');
+    await page.locator('#result .result').click(); // a tap shows the whole card at once
+    await page.waitForSelector('#result .result-rest.in');
+    await page.click('#result-more');
+    await page.waitForSelector('#edit-cut');
+    await page.evaluate(() => {
+      const sheet = document.querySelector('.sheet');
+      sheet.scrollTop = sheet.scrollHeight;
+    });
+    await page.fill('#edit-desc', 'Stats pset 8, redone');
+    await page.locator('.details button', { hasText: 'Rename' }).click();
+    await page.waitForSelector('.toast >> text=Description changed');
+    await page.fill('#edit-cut', '2');
+    await page.locator('.details button', { hasText: 'Shorten' }).click();
+    await page.waitForSelector('.toast >> text=End time moved earlier');
+
+    // Which of the controls matched by `sel` lie under a toast, and what a
+    // tap at the middle of each would land on. Toasts are measured where
+    // they come to rest, not part-way through sliding in.
+    const under = (sel) =>
+      page.evaluate((sel) => {
+        const all = [...document.querySelectorAll('.toast')];
+        for (const el of all) el.getAnimations().forEach((a) => a.finish());
+        const spans = all.map((el) => el.getBoundingClientRect());
+        const s = document.querySelector('.sheet').getBoundingClientRect();
+        const name = (el) => el.id || el.getAttribute('aria-label') || el.innerText.trim();
+        const out = { n: all.length, spans: spans.map((t) => `${Math.round(t.top)}..${Math.round(t.bottom)}px`).join(', '), seen: [], covered: [], blocked: [] };
+        for (const el of document.querySelectorAll(sel)) {
+          const r = el.getBoundingClientRect();
+          const top = Math.max(r.top, s.top);
+          const bottom = Math.min(r.bottom, s.bottom);
+          if (bottom - top < r.height - 0.5) continue; // not fully in view inside the card
+          out.seen.push(name(el));
+          if (spans.some((t) => Math.min(r.right, t.right) - Math.max(r.left, t.left) > 0 && Math.min(bottom, t.bottom) - Math.max(top, t.top) > 0)) out.covered.push(name(el));
+          const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (!at || !(el === at || el.contains(at))) out.blocked.push(name(el));
+        }
+        return out;
+      }, sel);
+
+    const rows = await under('#edit-desc, #edit-desc ~ button, #edit-cut, #edit-cut ~ button');
+    await shot(page, `toasts-three-over-card-${env.file}`);
+    assert.ok(rows.n >= 2, `set-up: ${rows.n} toasts are showing`);
+    assert.deepEqual(rows.seen, ['edit-desc', 'Rename', 'edit-cut', 'Shorten'], 'set-up: both rows are in view');
+    assert.deepEqual([rows.covered, rows.blocked], [[], []], `toasts at ${rows.spans}`);
+
+    await page.evaluate(() => {
+      document.querySelector('.sheet').scrollTop = 0;
+    });
+    const close = await under('#result button[aria-label="Close"]');
+    assert.ok(close.n >= 2, `set-up: ${close.n} toasts are still showing`);
+    assert.deepEqual(close.seen, ['Close'], 'set-up: the Close button is in view');
+    assert.deepEqual([close.covered, close.blocked], [[], []], `toasts at ${close.spans}`);
   });
   await closeSheet(page);
 
@@ -2332,6 +2496,168 @@ async function overlays(browser, env) {
 
   await check(`${tag}: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
   await ctx.close();
+}
+
+// 9d. Two rows that were too wide for a 320px phone: the windows of the
+// focus boards after days away (there are four then), and the row that asks
+// when a timer left running really ended.
+async function narrowRows(browser, env) {
+  const tag = `narrow rows (${env.name})`;
+
+  {
+    const { ctx, page, errors } = await open(browser, env);
+    await loadDemo(page);
+    // Ten days away: every record and tick moves back, as in the bad-week
+    // test. Then the first focus run back, three minutes long.
+    await page.evaluate((shift) => {
+      const { store } = window.ghostLap;
+      const st = store.state;
+      for (const [id, r] of st.log) if (!r.del) st.log.set(id, { ...r, start: r.start - shift, end: r.end - shift });
+      for (const [id, c] of st.checks) st.checks.set(id, { ...c, u: c.u - shift, at: (c.at || c.u) - shift });
+      st.rev++;
+      store.commit([]);
+    }, 10 * 24 * HOUR);
+    await page.waitForTimeout(200);
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await age(page, 'focus', 3);
+    await page.click('#focus-stop');
+    await card(page);
+    await closeSheet(page);
+    await tab(page, 'Boards');
+    await page.waitForTimeout(2500); // the confetti for the run falls and goes
+    await shot(page, `boards-four-windows-${env.file}`);
+
+    const WINDOW = '.seg[aria-label="Window"]';
+    await check(`${tag}: Boards after ten days away: the four windows stay inside their box, each label whole, and the page does not scroll sideways`, async () => {
+      const r = await page.evaluate((sel) => {
+        const seg = document.querySelector(sel);
+        const box = seg.getBoundingClientRect();
+        const de = document.documentElement;
+        const out = { labels: [], bad: [], rows: 0, page: `${de.scrollWidth}px wide in ${de.clientWidth}px`, wider: de.scrollWidth - de.clientWidth, segWider: seg.scrollWidth - seg.clientWidth };
+        const tops = new Set();
+        for (const b of seg.querySelectorAll('button')) {
+          const q = b.getBoundingClientRect();
+          const label = b.innerText.trim();
+          out.labels.push(label);
+          tops.add(Math.round(q.top));
+          const span = `${Math.round(q.left)}..${Math.round(q.right)}px`;
+          if (q.left < box.left - 0.5 || q.right > box.right + 0.5 || q.top < box.top - 0.5 || q.bottom > box.bottom + 0.5) out.bad.push(`"${label}" (${span}) is outside its box (${Math.round(box.left)}..${Math.round(box.right)}px)`);
+          if (q.right > de.clientWidth + 0.5) out.bad.push(`"${label}" (${span}) is past the edge of the screen`);
+          if (b.scrollWidth > b.clientWidth + 1) out.bad.push(`"${label}" is cut: ${b.scrollWidth}px of text in ${b.clientWidth}px`);
+          const at = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2);
+          if (at !== b) out.bad.push(`a tap on "${label}" lands on something else`);
+        }
+        out.rows = tops.size;
+        return out;
+      }, WINDOW);
+      assert.equal(r.labels.length, 4, `set-up: the windows are ${r.labels.join(', ')}`);
+      assert.match(r.labels[0], /^Since \d+ \w+$/, 'set-up: the first window is the one since the return');
+      assert.ok(r.wider <= 1, `the page is ${r.page}`);
+      assert.ok(r.segWider <= 1, `the row of windows scrolls ${r.segWider}px sideways inside its box`);
+      assert.deepEqual(r.bad, []);
+    });
+    await check(`${tag}: Boards after ten days away: each of the four windows can be chosen`, async () => {
+      const options = page.locator(`${WINDOW} button`);
+      for (let i = (await options.count()) - 1; i >= 0; i--) {
+        await options.nth(i).click();
+        assert.equal(await options.nth(i).getAttribute('aria-pressed'), 'true', await options.nth(i).innerText());
+        assert.equal(await page.locator(`${WINDOW} button[aria-pressed="true"]`).count(), 1);
+      }
+    });
+    await check(`${tag}: Boards after ten days away: no horizontal scroll, nothing past the edge or overlapping, text readable`, async () => assertClean(page));
+    await check(`${tag}: Boards after ten days away: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+    await ctx.close();
+  }
+
+  {
+    const { ctx, page, errors } = await open(browser, env);
+    await page.fill('#task-desc', 'Essay outline');
+    await page.click('#task-start');
+    await page.waitForSelector('#task-finish');
+    // On screen for 13 minutes, then closed until the next afternoon. The
+    // first chip then names a day as well as a time, which makes it long.
+    await page.clock.fastForward('13:00');
+    await page.waitForTimeout(300);
+    await leaveFor(page, '23:00:00');
+    await page.waitForSelector('#stale-task');
+
+    await check(`${tag}: a timer left running overnight: each answer in the row shows its whole text, on a second line where it needs one`, async () => {
+      const r = await page.evaluate(() => {
+        const row = document.querySelector('#stale-task');
+        const box = row.getBoundingClientRect();
+        const out = { chips: [], bad: [], longest: '', longestHeight: 0, shortHeight: Infinity };
+        for (const chip of row.querySelectorAll('.chips .chip')) {
+          const c = chip.getBoundingClientRect();
+          const text = chip.innerText.replace(/\s+/g, ' ').trim();
+          out.chips.push(text);
+          if (text.length > out.longest.length) {
+            out.longest = text;
+            out.longestHeight = Math.round(c.height);
+          }
+          out.shortHeight = Math.min(out.shortHeight, Math.round(c.height));
+          if (c.left < box.left - 0.5 || c.right > box.right + 0.5) out.bad.push(`"${text}" spans ${Math.round(c.left)}..${Math.round(c.right)}px, outside the row (${Math.round(box.left)}..${Math.round(box.right)}px)`);
+          for (const el of [chip, ...chip.querySelectorAll('*')]) {
+            if (el.scrollWidth > el.clientWidth + 1) out.bad.push(`"${text}" is cut: ${el.scrollWidth}px of text in ${el.clientWidth}px`);
+            const q = el.getBoundingClientRect();
+            if (q.left < c.left - 0.5 || q.right > c.right + 0.5 || q.top < c.top - 0.5 || q.bottom > c.bottom + 0.5) out.bad.push(`the text of "${text}" runs out of its chip`);
+          }
+        }
+        return out;
+      });
+      assert.ok(r.chips.length >= 3, `set-up: the answers are ${r.chips.join(' | ')}`);
+      assert.match(r.longest, /^\w{3} \d+ \w{3}, \d\d:\d\d, when this was last \w+/, 'set-up: the first answer names the day and time the app was last open');
+      assert.deepEqual(r.bad, []);
+      assert.ok(r.longestHeight > r.shortHeight + 10, `set-up: at this width "${r.longest}" needs two lines (it is ${r.longestHeight}px high, a chip of one line is ${r.shortHeight}px)`);
+    });
+    await shot(page, `stale-row-next-day-${env.file}`);
+
+    await check(`${tag}: a timer left running overnight: "Pick a time" shows a box wide enough for its date, time and AM/PM, with Set whole beside or under it`, async () => {
+      await page.locator('#stale-task .chip', { hasText: 'Pick a time' }).click();
+      await page.waitForSelector('#stale-end-task');
+      const r = await page.evaluate(() => {
+        const row = document.querySelector('#stale-task').getBoundingClientRect();
+        const input = document.querySelector('#stale-end-task');
+        const set = input.closest('form').querySelector('button');
+        // The width the box takes when nothing squeezes it.
+        const twin = input.cloneNode(true);
+        twin.removeAttribute('id');
+        twin.style.cssText = 'position:absolute;visibility:hidden;width:auto;flex:none';
+        document.body.appendChild(twin);
+        const needs = twin.getBoundingClientRect().width;
+        twin.remove();
+        const i = input.getBoundingClientRect();
+        const b = set.getBoundingClientRect();
+        const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+        const de = document.documentElement;
+        return {
+          needs: Math.round(needs),
+          has: Math.round(i.width),
+          inputInRow: i.left >= row.left - 0.5 && i.right <= row.right + 0.5,
+          setInRow: b.left >= row.left - 0.5 && b.right <= row.right + 0.5 && b.bottom <= row.bottom + 0.5,
+          setCut: set.scrollWidth > set.clientWidth + 1,
+          apart: b.left >= i.right - 0.5 || b.top >= i.bottom - 0.5,
+          tap: at === set,
+          wider: de.scrollWidth - de.clientWidth,
+        };
+      });
+      assert.ok(r.needs > 150, `set-up: the box needs ${r.needs}px`);
+      assert.ok(r.has >= r.needs - 0.5, `the box is ${r.has}px wide and needs ${r.needs}px`);
+      assert.deepEqual({ ...r, needs: 0, has: 0 }, { needs: 0, has: 0, inputInRow: true, setInRow: true, setCut: false, apart: true, tap: true, wider: 0 });
+    });
+    await shot(page, `stale-pick-next-day-${env.file}`);
+    await check(`${tag}: a timer left running overnight, with "Pick a time" open: no horizontal scroll, nothing past the edge or overlapping, text readable`, async () => assertClean(page));
+    await check(`${tag}: a timer left running overnight: a time typed in the box and Set log the task as ending then`, async () => {
+      await page.fill('#stale-end-task', '2026-11-18T15:30');
+      await page.locator('#stale-task button', { hasText: 'Set' }).click();
+      await page.waitForSelector('#stale-task', { state: 'detached' });
+      const s = await snap(page);
+      assert.equal(s.log.length, 1);
+      assert.ok(Math.abs(s.log[0].ms - 90 * MIN) < MIN, `logged ${Math.round(s.log[0].ms / MIN)} min`);
+    });
+    await check(`${tag}: a timer left running overnight: no console errors or uncaught exceptions`, async () => assert.deepEqual(errors, []));
+    await ctx.close();
+  }
 }
 
 // 10. Keyboard.
@@ -2494,12 +2820,44 @@ async function keyboard(browser, env) {
     assert.equal(await inSheet(), 'last', 'Shift+Tab from the first control goes to the last');
   });
 
-  await check(`${tag}: with a card open, focus that is nowhere comes into the card on Tab and on Shift+Tab`, async () => {
+  // The open card's Tab stops: how many there are and which one has focus
+  // (-1: none of them). With `dropAt`, that stop first takes focus and then
+  // loses it, so that nothing has focus.
+  const cardStops = (dropAt = -1) =>
+    page.evaluate((dropAt) => {
+      const sheet = document.querySelector('.sheet');
+      const stops = [...sheet.querySelectorAll('button, input, select, textarea, a[href], [tabindex]')].filter((e) => !e.disabled && e.tabIndex >= 0 && e.getClientRects().length > 0);
+      if (dropAt >= 0) {
+        stops[dropAt].focus();
+        stops[dropAt].blur();
+      }
+      return { n: stops.length, at: stops.indexOf(document.activeElement), nowhere: document.activeElement === document.body };
+    }, dropAt);
+  const cardScroll = () => page.evaluate(() => document.querySelector('.sheet').scrollTop);
+  // A card that gets shorter cannot stay scrolled as far as it was.
+  const cardScrollMax = () =>
+    page.evaluate(() => {
+      const sheet = document.querySelector('.sheet');
+      return sheet.scrollHeight - sheet.clientHeight;
+    });
+
+  await check(`${tag}: with a card open that has just taken focus, focus that is nowhere comes into the card: Tab to the first control, Shift+Tab to the last`, async () => {
     for (const [key, want] of [['Tab', 'first'], ['Shift+Tab', 'last']]) {
+      await page.locator('#result').focus(); // as when the card opens
       await page.evaluate(() => document.activeElement.blur());
       assert.equal(await focused(page), 'BODY', 'set-up: nothing has focus');
       await page.keyboard.press(key);
       assert.equal(await inSheet(), want, `after ${key} focus is on ${await focused(page)}`);
+    }
+  });
+
+  await check(`${tag}: with a card open, focus lost from a control goes on from that control: Tab to the next one, Shift+Tab to the one before, round at the ends`, async () => {
+    const { n } = await cardStops();
+    assert.ok(n >= 5, `set-up: the card has ${n} Tab stops`);
+    for (const [from, key, want] of [[2, 'Tab', 3], [2, 'Shift+Tab', 1], [n - 1, 'Tab', 0], [0, 'Shift+Tab', n - 1], [n - 1, 'Shift+Tab', n - 2], [0, 'Tab', 1]]) {
+      assert.ok((await cardStops(from)).nowhere, 'set-up: nothing has focus');
+      await page.keyboard.press(key);
+      assert.equal((await cardStops()).at, want, `focus was lost at stop ${from + 1} of ${n}; ${key} went to ${await focused(page)}`);
     }
   });
 
@@ -2519,6 +2877,101 @@ async function keyboard(browser, env) {
     await page.click('#result-new-task');
     await page.waitForSelector('.scrim', { state: 'detached' });
     await expectFocus(page, 'input#task-desc[What are you starting?]');
+  });
+  await closeSheet(page);
+
+  // Three controls of a card turn themselves off or take themselves away
+  // when they are used: Queue, Shorten and "Not the same kind". Focus is then
+  // nowhere. The next Tab goes on from the control that was used. It does not
+  // start again at Close, which would also scroll a long card back to its top.
+  const finishByKeyboard = async (desc) => {
+    await page.fill('#task-desc', desc);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#task-finish');
+    await age(page, 'task', 40);
+    await page.locator('#task-finish').focus();
+    await page.keyboard.press('Enter');
+    await card(page);
+  };
+  await finishByKeyboard('Read chapter 5');
+
+  await check(`${tag}: Queue on a result card, pressed with Space, turns itself off; Tab then goes on to the details link`, async () => {
+    await page.locator('#queue-next').focus();
+    await page.keyboard.type('Econ reading ch 9');
+    await page.keyboard.press('Tab');
+    await expectFocus(page, 'button[Queue]');
+    await page.keyboard.press('Space');
+    await page.waitForSelector('.toast >> text=Queued');
+    await expectFocus(page, 'BODY', 'Queue is off, so nothing has focus');
+    await page.keyboard.press('Tab');
+    assert.match(await focused(page), /^button#result-more\[/);
+  });
+
+  await check(`${tag}: Shorten, pressed with Space, turns itself off; Tab then goes on to "Delete this entry", Shift+Tab goes back to the minutes box, and the card stays scrolled where it was`, async () => {
+    await page.locator('#result-more').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#edit-cut');
+    for (const [key, want] of [['Tab', 'button#edit-delete[Delete this entry]'], ['Shift+Tab', 'input#edit-cut[Minutes to take off the end]']]) {
+      await page.locator('#edit-cut').focus();
+      await page.keyboard.type('2');
+      await page.keyboard.press('Tab');
+      await expectFocus(page, 'button[Shorten]');
+      const before = await cardScroll();
+      assert.ok(before > 300, `set-up: the card is scrolled down (${before}px)`);
+      await page.keyboard.press('Space');
+      await expectFocus(page, 'BODY', 'Shorten is off, so nothing has focus');
+      await page.keyboard.press(key);
+      assert.equal(await focused(page), want, `after ${key}`);
+      const after = await cardScroll();
+      assert.ok(Math.abs(after - before) < 200, `${key} scrolled the card from ${before}px to ${after}px`);
+    }
+  });
+
+  // Presses "Not the same kind" on row `i` of the card's list of similar
+  // tasks and waits for that row to go (rows of the same wording go with
+  // it). Then presses `key` and checks where focus is: on the nearest row
+  // that is left in that direction, else on the control beyond the list.
+  const setApartThen = async (i, key, beyond) => {
+    const rows = page.locator('#similar-list .row');
+    const n = await rows.count();
+    assert.ok(n > i, `set-up: ${n} similar tasks are listed`);
+    await page.evaluate(() => document.querySelectorAll('#similar-list .row').forEach((row, k) => row.setAttribute('data-was', String(k + 1))));
+    await rows.nth(i).locator('.link').focus();
+    const before = await cardScroll();
+    assert.ok(before > 100, `set-up: the card is scrolled down (${before}px)`);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((was) => !document.querySelector(`#similar-list .row[data-was="${was}"]`), i + 1);
+    await expectFocus(page, 'BODY', 'the row is gone, so nothing has focus');
+    await page.keyboard.press(key);
+    const r = await page.evaluate(
+      ([was, back]) => {
+        const left = [...document.querySelectorAll('#similar-list .row')].map((row) => Number(row.dataset.was));
+        const next = back ? left.filter((k) => k < was).pop() : left.find((k) => k > was);
+        const row = document.activeElement.closest('#similar-list .row');
+        return { left: left.length, want: next ? `row ${next}` : null, at: row ? `row ${row.dataset.was}` : null };
+      },
+      [i + 1, key !== 'Tab'],
+    );
+    assert.equal(r.at || (await focused(page)), r.want || beyond, `row ${i + 1} of ${n} was set apart and ${r.left} rows are left; after ${key}`);
+    const after = await cardScroll();
+    const most = await cardScrollMax();
+    assert.ok(Math.abs(after - Math.min(before, most)) < 200, `${key} scrolled the card from ${before}px to ${after}px (it can scroll to ${most}px)`);
+  };
+
+  // The example data's eight "Econ reading" tasks are listed under this card.
+  // They all go when one is set apart.
+  await check(`${tag}: "Not the same kind" takes its own row away, and the rows like it; Tab then goes on to the control after the list, and the card stays scrolled where it was`, async () => {
+    await setApartThen(4, 'Tab', 'input#edit-desc[Description]');
+  });
+  await closeSheet(page);
+
+  // Here only the last row is worded differently ("Write chem lab report").
+  await check(`${tag}: "Not the same kind" on the last row takes it away; Shift+Tab then goes back to the row before it`, async () => {
+    await finishByKeyboard('Chem lab report');
+    await page.locator('#result-more').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#similar-list .row');
+    await setApartThen((await count(page, '#similar-list .row')) - 1, 'Shift+Tab', 'button#result-more[Hide details]');
   });
   await closeSheet(page);
 
@@ -2899,10 +3352,12 @@ async function honesty(browser, env) {
   for (const env of [ENV.phoneLight, ENV.laptopLight]) run(`progress, example data (${env.name})`, () => progressDefects(browser, env));
   for (const env of [ENV.phoneLight, ENV.phoneDark]) run(`tab bar and header (${env.name})`, () => tabBarOnTop(browser, env));
   for (const env of [ENV.smallLight, ENV.phoneLight, ENV.phoneDark, ENV.laptopLight]) run(`chart tooltips (${env.name})`, () => tooltips(browser, env));
+  run('charts, entries of impossible length (phone light)', () => hugeTimes(browser, ENV.phoneLight));
   for (const env of [ENV.smallLight, ENV.phoneLight, ENV.phoneDark, ENV.laptopLight, ENV.laptopDark]) run(`layout (${env.name})`, () => layout(browser, env));
   for (const env of [ENV.smallLight, ENV.phoneLight]) run(`150 characters (${env.name})`, () => longText(browser, env));
   for (const env of [ENV.smallLight, ENV.phoneLight]) run(`a pasted link (${env.name})`, () => longText(browser, env, LONG_LINK, 'a pasted link'));
-  for (const env of [ENV.phoneLight, ENV.phoneDark, ENV.laptopDark]) run(`toasts (${env.name})`, () => overlays(browser, env));
+  for (const env of [ENV.smallLight, MID_LIGHT, ENV.phoneLight, ENV.phoneDark, ENV.laptopDark]) run(`toasts (${env.name})`, () => overlays(browser, env));
+  run('narrow rows (320px light)', () => narrowRows(browser, ENV.smallLight));
   run('keyboard (laptop light)', () => keyboard(browser, ENV.laptopLight));
   run('other days (phone light)', () => otherDays(browser, ENV.phoneLight));
   run('honest results (phone light)', () => honesty(browser, ENV.phoneLight));

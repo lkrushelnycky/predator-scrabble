@@ -395,8 +395,11 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 .chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 .chip[aria-pressed="true"] .t { color: inherit; opacity: 0.7; }
 
+/* The options share the width, and each keeps its label on one line. When
+   they do not all fit (four windows on Boards at 320px), they go on to a
+   second row inside the box. */
 .seg {
-  display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  display: inline-flex; flex-wrap: wrap; row-gap: 3px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -404,6 +407,7 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
   max-width: 100%;
 }
 .seg button {
+  flex: 1 1 0;
   border: 0; background: none; border-radius: 7px;
   min-height: 34px; padding: 0 12px;
   font-size: 13px; font-weight: 700; color: var(--ink-2); white-space: nowrap;
@@ -450,7 +454,10 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 }
 .sheet {
   width: min(100%, 560px);
-  max-height: min(92%, 860px);
+  /* The last term keeps room above the sheet, below the status bar, for one
+     toast of two lines (61px) with 8px above and below it: see
+     `.scrim ~ .toasts`. */
+  max-height: min(92%, 860px, calc(100% - 76px - env(safe-area-inset-top, 0px)));
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--surface);
@@ -475,7 +482,17 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 .sheet-actions .btn { flex: 1 1 140px; }
 @media (min-width: 640px) {
   .scrim { align-items: center; padding: 24px; }
-  .sheet { border-radius: 20px; border-bottom: 1px solid var(--line); padding-bottom: 20px; }
+  /* Centred, the sheet gets half of the spare height above it, under the
+     24px of padding. In a short window (a phone on its side) that is room
+     for a toast of one line, which is what a toast is at this width. */
+  .sheet {
+    max-height: min(92%, 860px, calc(100% - 68px - 2 * env(safe-area-inset-top, 0px)));
+    border-radius: 20px; border-bottom: 1px solid var(--line); padding-bottom: 20px;
+  }
+}
+/* A taller window has the room for a toast of two lines, as a phone has. */
+@media (min-width: 640px) and (min-height: 700px) {
+  .sheet { max-height: min(92%, 860px, calc(100% - 104px - 2 * env(safe-area-inset-top, 0px))); }
 }
 
 .toasts {
@@ -630,6 +647,15 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
   font-size: 14px;
   overflow-wrap: anywhere; /* names the task that was left running */
 }
+/* A chip here can be a sentence ("Thu 19 Nov, 13:05, when this was last
+   open"). On a narrow phone it wraps, as a rounded box of two lines. */
+.stale .chips .chip { border-radius: 17px; padding-block: 6px; text-align: left; }
+.stale .chips .chip > span { white-space: normal; overflow: visible; }
+/* The date-and-time box is as wide as its date, time and AM/PM need. When
+   Set does not fit beside it, the box takes the row and Set goes under it. */
+.stale .start-row { flex-wrap: wrap; }
+.stale .start-row .field { width: auto; flex: 9999 1 auto; }
+.stale .start-row .btn { flex: 1 0 auto; }
 
 .boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .box {

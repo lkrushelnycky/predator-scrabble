@@ -8,12 +8,27 @@ import { useWidth } from './bits.jsx';
 // Axis steps that read as clean times.
 const STEPS = [MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 4 * HOUR, 8 * HOUR];
 
+/**
+ * An axis from 0 to at least `maxMs`, in at most `want` steps. The size of
+ * the data never sets the number of ticks: a damaged entry can hold a time
+ * of any size, and one tick per eight hours of it would be millions of
+ * ticks, or more than an array can hold.
+ */
 function niceTicks(maxMs, want = 4) {
-  const step = STEPS.find((s) => maxMs / s <= want) || STEPS[STEPS.length - 1];
-  const top = Math.max(step, Math.ceil(maxMs / step) * step);
+  // No usable maximum (NaN, zero) gives the shortest axis. An infinite one
+  // is cut to a number that the steps below can still reach.
+  const max = maxMs > 0 ? Math.min(maxMs, Number.MAX_VALUE / 8) : MIN;
+  let step = STEPS.find((s) => max / s <= want);
+  if (!step) {
+    // Longer than the list covers. Doubling gets past any number in about
+    // a thousand turns.
+    step = STEPS[STEPS.length - 1];
+    while (max / step > want) step *= 2;
+  }
+  const count = Math.max(1, Math.ceil(max / step));
   const ticks = [];
-  for (let v = 0; v <= top; v += step) ticks.push(v);
-  return { step, ticks, top };
+  for (let i = 0; i <= count; i++) ticks.push(i * step);
+  return { step, ticks, top: count * step };
 }
 
 function axisLabel(ms) {

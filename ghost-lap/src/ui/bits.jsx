@@ -92,6 +92,33 @@ export function Seg({ options, value, onChange, label }) {
 // What Tab stops on inside a sheet.
 const TAB_STOPS =
   'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const tabStops = (el) => [...el.querySelectorAll(TAB_STOPS)].filter((x) => x.getClientRects().length > 0);
+// True when `a` comes later in the page than `b`.
+const comesAfter = (a, b) => Boolean(b.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+/**
+ * Where Tab goes when nothing has focus: to the stop after the place where
+ * focus last was in the sheet (`back`: the stop before it). The control at
+ * that place can be disabled by now, or gone. If it is gone, the place is
+ * found from the nearest stop of that time that is still in the sheet. With
+ * no place to go on from, Tab starts at the first stop (`back`: the last).
+ */
+function nextStop(el, items, place, back) {
+  const seq = back ? [...items].reverse() : items;
+  if (!place) return seq[0];
+  const beyond = (a, b) => (back ? comesAfter(b, a) : comesAfter(a, b));
+  const here = (x) => el.contains(x);
+  let from = place.at;
+  let itself = false; // `from` is a stop to land on, not the place focus left
+  if (!here(from)) {
+    const was = back ? [...place.stops].reverse() : place.stops;
+    const i = was.indexOf(from);
+    const ahead = i < 0 ? null : was.slice(i + 1).find(here);
+    itself = Boolean(ahead);
+    from = ahead || (i < 0 ? null : was.slice(0, i).reverse().find(here));
+  }
+  return (from && seq.find((x) => (itself && x === from) || beyond(x, from))) || seq[0];
+}
 
 /**
  * A sheet: slides up from the bottom on a phone, sits centred on a wide
@@ -104,9 +131,21 @@ export function Sheet({ title, eyebrow, onClose, children, id }) {
   useEffect(() => {
     const prev = document.activeElement;
     const el = ref.current;
+    // The control in the sheet that last had focus, with the sheet's Tab
+    // stops at that moment. A control can disable or remove itself when it
+    // is used (Shorten, Queue, "Not the same kind"). Focus is then nowhere,
+    // and the next Tab must go on from that place, not from the top. The
+    // stops are kept because a control that is gone has no place of its own.
+    // When the sheet itself takes focus there is no such place: Tab starts
+    // at the top, as on a sheet that has just opened.
+    let place = null;
+    const remember = (t) => {
+      place = el && t && t !== el && el.contains(t) ? { at: t, stops: tabStops(el) } : null;
+    };
     if (el) {
       const first = el.querySelector('[data-autofocus]') || el;
       first.focus({ preventScroll: true });
+      remember(document.activeElement);
     }
     const onKey = (e) => {
       if (e.key === 'Escape') {
@@ -114,18 +153,21 @@ export function Sheet({ title, eyebrow, onClose, children, id }) {
         onClose();
       } else if (e.key === 'Tab' && el && !e.ctrlKey && !e.altKey && !e.metaKey) {
         // Tab goes round inside the sheet. The browser's own order would
-        // reach the page behind in three cases, and each is turned back:
+        // reach the page behind in four cases, and each is turned back:
         //   Tab from the last control
         //   Shift+Tab from the first control, or from the sheet itself (it
         //   holds focus when it opens)
-        //   either key when focus is outside the sheet
-        const items = [...el.querySelectorAll(TAB_STOPS)].filter((x) => x.getClientRects().length > 0);
+        //   either key when focus is on a control outside the sheet
+        //   either key when nothing has focus
+        const items = tabStops(el);
         const active = document.activeElement;
-        const outside = !el.contains(active);
+        const nowhere = !active || active === document.body || active === document.documentElement;
+        const outside = !nowhere && !el.contains(active);
         const first = items[0];
         const last = items[items.length - 1];
         let to = null;
         if (!items.length) to = el;
+        else if (nowhere) to = nextStop(el, items, place, e.shiftKey);
         else if (e.shiftKey && (active === first || active === el || outside)) to = last;
         else if (!e.shiftKey && (active === last || outside)) to = first;
         if (to) {
@@ -139,7 +181,9 @@ export function Sheet({ title, eyebrow, onClose, children, id }) {
     // left alone.
     const onFocusIn = (e) => {
       const t = e.target;
-      if (el && t instanceof Element && !el.contains(t) && !t.closest('.toasts')) el.focus({ preventScroll: true });
+      if (!el || !(t instanceof Element)) return;
+      if (el.contains(t)) remember(t);
+      else if (!t.closest('.toasts')) el.focus({ preventScroll: true });
     };
     document.addEventListener('keydown', onKey);
     document.addEventListener('focusin', onFocusIn);
