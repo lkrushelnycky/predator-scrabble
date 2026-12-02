@@ -121,6 +121,31 @@ export function recentRecord(recs, n = 8) {
 // stopped partway stay in the log but are not used to set targets.
 const usable = comparable;
 
+/**
+ * A slide across every kind of task: the last three or more counted tasks
+ * all missed their targets. Returns null, or { by, days }:
+ *   by    how far those tasks overran: the middle ratio of time to target,
+ *         plus a quarter, between 1.15 and 2.5
+ *   days  how many days the misses fall on
+ * taskTarget then eases the next target of any kind: after one bad
+ * afternoon to the slow end of that kind's own recent times, and once the
+ * misses run into a second day by `by` (see there). `recs` is oldest first.
+ */
+export function slide(recs) {
+  const run = [];
+  for (let i = recs.length - 1; i >= 0; i--) {
+    const rec = recs[i];
+    if (!counts(rec)) continue;
+    const win = beatTarget(rec);
+    if (win === null || (!win && rec.target.harder)) continue;
+    if (win) break;
+    run.push(rec);
+  }
+  if (run.length < 3) return null;
+  const over = median(run.slice(0, 5).map((r) => r.ms / r.target.ms));
+  return { by: Math.min(2.5, Math.max(1.15, 1.25 * over)), days: new Set(run.map(dayOf)).size };
+}
+
 // The target of the most recent counted record, if that record missed it;
 // otherwise 0. The next target must be no harder than this. `recs` is
 // newest first.
@@ -192,32 +217,46 @@ function taskPool(similar, today, recentOnly) {
  *               more the target comes from the slow end of the last 14
  *               days. Misses on other kinds of task do not count: one slow
  *               afternoon must not loosen every target there is.
+ *   opts.slide  from slide(taskList): three or more tasks in a row, of any
+ *               kind, have missed. The target then comes from the slow end
+ *               of this kind's recent times (a real entry where one sits
+ *               there). Once the misses run into a second day it is also
+ *               at least the kind's usual time times `slide.by`: by then
+ *               the kind's own earlier times are from a better stretch.
  *   opts.unlike pairs marked "not similar" (see similarity.js)
  *   opts.lastGhostId  the previous target's entry, to avoid repeating it
- * Returns { target, similar, pool, usualMs, harder, count }:
+ * Returns { target, similar, pool, usualMs, harder, count, matches }:
  *   target   the target object (ms 0 and basis 'first' when nothing similar
  *            exists)
  *   similar  [{ task, score }] the 30 best matches, best first
  *   pool     the tasks the target was drawn from
  *   usualMs  median of the pool (0 if empty)
- *   harder   an alternative at the usual time, or null when that would not
- *            be harder
+ *   harder   an alternative at the usual time of the kind (the median of
+ *            every comparable one, the number Boards and the result card
+ *            call "usual"), or null when that would not be harder
  *   count    how many earlier tasks this one will be compared with on its
  *            result card (every similar one that is fit to compare)
+ *   matches  how many earlier tasks are similar at all, fit to compare or
+ *            not
  */
 export function taskTarget(desc, taskList, now, opts = {}) {
   const today = dayKey(now);
+  // Every match is used, not the 30 best-worded: the newest tasks of a kind
+  // must count even when their wording drifts from the older ones.
   const every = similarTo(desc, taskList, { unlike: opts.unlike, limit: Infinity });
   const similar = every.slice(0, 30);
-  const count = every.filter((x) => comparable(x.task)).length;
-  const oldestFirst = similar.map((x) => x.task).sort((a, b) => a.end - b.end);
+  const fit = every.filter((x) => comparable(x.task)).map((x) => x.task);
+  const count = fit.length;
+  const matches = every.length;
+  const oldestFirst = every.map((x) => x.task).sort((a, b) => a.end - b.end);
   const missRun = opts.missRun ?? recentRecord(oldestFirst).missRun;
   const held = missRun >= 2;
-  const eased = Boolean(opts.eased) || held;
-  const pool = taskPool(similar, today, eased);
+  const sliding = opts.slide || null;
+  const eased = Boolean(opts.eased) || held || Boolean(sliding);
+  const pool = taskPool(every, today, eased);
   const n = pool.length;
   if (!n) {
-    return { target: { ms: 0, basis: 'first' }, similar, pool, usualMs: 0, harder: null, count };
+    return { target: { ms: 0, basis: 'first' }, similar, pool, usualMs: 0, harder: null, count, matches };
   }
   const times = pool.map((t) => t.ms);
   const usualMs = median(times);
@@ -236,6 +275,7 @@ export function taskTarget(desc, taskList, now, opts = {}) {
     let p = opts.p ?? P_START;
     if (eased) p = Math.max(p, P_EASED_FLOOR);
     if (held) p = Math.max(p, 0.85);
+    if (sliding) p = P_MAX;
     const q = quantile(times, p);
     let near = eligible.filter((t) => Math.abs(t.ms - q) <= q * 0.1);
     if (near.length > 1 && opts.lastGhostId) near = near.filter((t) => t.id !== opts.lastGhostId);
@@ -255,6 +295,16 @@ export function taskTarget(desc, taskList, now, opts = {}) {
   }
   if (eased) target.eased = true;
   const recent = [...oldestFirst].reverse();
+  // A target is never much quicker than both of the last two times of the
+  // kind. When it would be, the person's times have moved and the pool has
+  // not caught up: the quicker of those two is then the target, a real
+  // entry and one they have just matched. Without this, a win on a held
+  // target would be followed by a target from the old, faster stretch.
+  const lastTwo = recent.filter(usable).slice(0, 2);
+  if (lastTwo.length === 2) {
+    const quick = lastTwo[0].ms <= lastTwo[1].ms ? lastTwo[0] : lastTwo[1];
+    if (target.ms < 0.75 * quick.ms) target = { ...ghostTarget(quick), eased: true };
+  }
   // After two misses in a row, hold the target to what the last tasks of
   // this kind actually took: a little over the slower of the last two, and
   // after a third miss over the slowest of the last three. The pool may
@@ -276,6 +326,13 @@ export function taskTarget(desc, taskList, now, opts = {}) {
       }
     }
   }
+  // A slide that has run into a second day: a kind that has not itself
+  // been missed twice yet is lifted too, to its usual time times how far
+  // the recent tasks overran.
+  if (sliding && sliding.days >= 2) {
+    const lift = Math.round((usualMs * sliding.by) / 1000) * 1000;
+    if (lift > target.ms) target = { ms: lift, basis: 'scaled', eased: true };
+  }
   // The target after a miss is never harder than the one just missed: the
   // next slower real entry, or failing that the same time again.
   const missed = lastMissed(recent);
@@ -285,8 +342,9 @@ export function taskTarget(desc, taskList, now, opts = {}) {
     target = slower.length ? ghostTarget(slower[0]) : { ms: missed, basis: 'scaled' };
     if (eased) target.eased = true;
   }
-  const harder = n >= 3 && usualMs < target.ms * 0.97 ? { ms: usualMs, basis: 'scaled', harder: true } : null;
-  return { target, similar, pool, usualMs, harder, count };
+  const usualAll = fit.length >= 3 ? median(fit.map((t) => t.ms)) : 0;
+  const harder = usualAll && usualAll < target.ms * 0.97 ? { ms: usualAll, basis: 'scaled', harder: true } : null;
+  return { target, similar, pool, usualMs, harder, count, matches };
 }
 
 /** The target stored on a task that is broken into steps: none to race. */

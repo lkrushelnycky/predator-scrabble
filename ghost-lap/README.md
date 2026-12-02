@@ -102,8 +102,11 @@ from your recent times, and the line under it says so. A miss eases the
 next one by more than twice what a win tightens it, and the target after a
 miss is never harder than the one just missed. After two misses in a row on
 the same kind of task, the target is set a little over the slower of your
-last two of that kind, and names it; misses on other kinds of task do not
-count, so one slow afternoon does not loosen every target. After two misses
+last two of that kind, and names it. Misses on other kinds of task do not
+trigger this. When three or more tasks in a row miss, whatever their kind,
+the next target of any kind comes from the slow end of that kind's own
+recent times; if the misses run into a second day it is lifted further, by
+how far those tasks ran over. After two misses
 in a row on focus runs, the target comes down to what your last few runs
 reached. After three or more days away the first focus target is five
 minutes or less. "Away" is measured against your own rhythm: the regular
@@ -157,9 +160,11 @@ back, named by its date; it is one tap away as well.
 **The data stays honest.** A timer that has run far longer than is
 plausible for you is not saved as it stands: a row asks when it really
 ended, and offers the time the app was last on screen. For a focus run
-"far longer" is twice your longest run of the last 30 days, and at least 45
-minutes; this stopwatch ends when you get distracted, which is exactly when
-nobody presses Stop. A task that comes in at under half your quickest of
+"far longer" is twice your longest run of the last 30 days, at least 45
+minutes and at most four hours; this stopwatch ends when you get
+distracted, which is exactly when nobody presses Stop. Until the row is
+answered the timer does not count as activity today. A focus run of more
+than five hours is only saved with a real end time. A task that comes in at under half your quickest of
 its kind is saved, but its card asks whether it was finished or stopped
 partway, and until that is answered it sets no record and is left out of
 comparisons and targets. A task with steps that is finished before its

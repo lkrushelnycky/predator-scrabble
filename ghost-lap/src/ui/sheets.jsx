@@ -125,7 +125,7 @@ function ResultSheet({ sheet }) {
               </p>
             )}
 
-        {rec.find && (
+        {rec.find && !(isTask && res.findStale) && (
           <p class={`result-line find t${rec.find.tier} ${show(3) ? 'in' : ''}`} id="result-find">
             {rec.find.type === 'hours' || rec.find.type === 'tasks' ? (
               <Stamp kind="good">Milestone</Stamp>
@@ -175,7 +175,7 @@ function ResultSheet({ sheet }) {
                 label="Anything different about this one?"
                 options={TASK_WHY}
                 value={rec.why}
-                onPick={(why) => actions.patchRec(rec.id, { why })}
+                onPick={(why) => actions.setWhy(rec.id, why)}
                 note={rec.why === 'bigger' || rec.why === 'partway' ? 'Noted. It stays in your log and is not used for targets.' : ''}
               />
             )

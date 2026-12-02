@@ -526,8 +526,11 @@ test('the harder option is harder than the target, and absent on held and fixed 
   const list = simTask({ seed: 7, n: 80 });
   const tOffer = taskTarget(`${KIND} 500`, list, list[list.length - 1].end + 60 * MIN, { p: 0.9 });
   assert.ok(tOffer.harder && tOffer.harder.ms < tOffer.target.ms * 0.97);
-  assert.equal(tOffer.harder.ms, tOffer.usualMs);
-  assert.ok(tOffer.harder.ms > Math.min(...tOffer.pool.map((x) => x.ms)), 'the harder option is not the best time either');
+  // "Usual" is the median of every comparable task of the kind: the number
+  // Boards and the result card give, not the median of the target's pool.
+  const sorted = list.map((x) => x.ms).sort((a, b) => a - b);
+  assert.equal(tOffer.harder.ms, (sorted[39] + sorted[40]) / 2);
+  assert.ok(tOffer.harder.ms > sorted[0], 'the harder option is not the best time either');
 });
 
 test('focus: the harder option differs from the target when the usual run is over the cap', () => {
@@ -600,7 +603,7 @@ test('cold start, focus: zero to four earlier runs', () => {
 
 test('cold start, tasks: zero to three earlier tasks of the kind', () => {
   const zero = taskTarget(`${KIND} 1`, [], NOW);
-  assert.deepEqual(zero, { target: { ms: 0, basis: 'first' }, similar: [], pool: [], usualMs: 0, harder: null, count: 0 });
+  assert.deepEqual(zero, { target: { ms: 0, basis: 'first' }, similar: [], pool: [], usualMs: 0, harder: null, count: 0, matches: 0 });
   assert.equal(taskTarget('', [task(KIND, 1, 30)], NOW).target.basis, 'first');
   assert.equal(taskTarget(`${KIND} 1`, [task('Clean the kitchen', 1, 30)], NOW).target.basis, 'first');
   assert.equal(beatTarget({ kind: 'task', ms: 30 * MIN, target: zero.target }), null);
@@ -806,9 +809,15 @@ test('focus: a run that just ended well short holds the next target near it', ()
 test('tasks: two misses hold the target to a little over the slower of the last two, three to the slowest of three', () => {
   // A good stretch around 45 minutes, then two slow ones.
   const list = [task(KIND, 13, 44), task(KIND, 12, 46), task(KIND, 10, 43), task(KIND, 9, 47), task(KIND, 8, 45), task(KIND, 6, 48), task(KIND, 2, 80), task(KIND, 1, 95)];
+  // With no misses on record the target still does not come from the good
+  // stretch: it is never much quicker than both of the last two times, so it
+  // is the quicker of them, by name.
   const free = taskTarget(KIND, list, NOW, { p: P_START });
-  assert.ok(free.target.ms < 50 * MIN, 'with no misses the target comes from the good stretch');
-  assert.equal(free.target.eased, undefined);
+  assert.deepEqual(free.target, { ms: 80 * MIN, basis: 'ghost', ghostId: list[6].id, ghostDesc: KIND, ghostDay: dayKey(list[6].end), eased: true });
+  // One slow task alone changes nothing.
+  const one = taskTarget(KIND, list.slice(0, 7), NOW, { p: P_START });
+  assert.ok(one.target.ms < 50 * MIN, 'after a single slow one the target comes from the good stretch');
+  assert.equal(one.target.eased, undefined);
   const two = taskTarget(KIND, list, NOW, { p: 0.92, missRun: 2 });
   assert.equal(two.target.eased, true);
   // The source line names the entry the time is taken from.

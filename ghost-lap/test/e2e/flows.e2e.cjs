@@ -1368,10 +1368,10 @@ async function progressFlow(browser, env) {
   const tile = (name) => txt(page, `.tile:has(.tile-label:text-is("${name}")) .tile-value`);
 
   await tab(page, 'Progress');
-  await check(`${tag}: with no data the six tiles read zero and the chart says when it will appear`, async () => {
-    assert.equal(await count(page, '.tile'), 6);
+  await check(`${tag}: with no data no total is printed as a zero, and the chart says when it will appear`, async () => {
+    assert.equal(await count(page, '.tile'), 1);
     assert.equal(await tile('Focus time'), 'None yet');
-    for (const name of ['Focus runs', 'Tasks finished', 'Habit checks', 'Active days', 'Weeks made']) assert.equal(await tile(name), '0', name);
+    assert.doesNotMatch(await txt(page, 'section[aria-labelledby="totals-h"]'), /\b0\b/);
     assert.match(await txt(page, 'section[aria-labelledby="days-h"] .empty'), /once you have stopped your first focus run/);
     assert.match(await txt(page, '#save-status'), /Saved in this browser on this device only/);
   });
@@ -1403,7 +1403,7 @@ async function progressFlow(browser, env) {
     assert.equal(await tile('Tasks finished'), '1');
     assert.equal(await tile('Habit checks'), '1');
     assert.equal(await tile('Active days'), '1');
-    assert.equal(await tile('Weeks made'), '0');
+    assert.equal(await count(page, '.tile:has(.tile-label:text-is("Weeks made"))'), 0, 'no week made yet, so no tile for it');
     assert.match(await txt(page, '.total-chip'), /^27 min focus$/);
   });
 
@@ -1496,7 +1496,7 @@ async function progressFlow(browser, env) {
     await page.waitForTimeout(400);
     assert.ok((await toasts(page)).includes('Everything erased.'));
     assert.equal(await tile('Focus time'), 'None yet');
-    for (const name of ['Focus runs', 'Tasks finished', 'Habit checks', 'Active days']) assert.equal(await tile(name), '0', name);
+    assert.equal(await count(page, '.tile'), 1, 'every other total is gone');
     await reload(page);
     const s = await snap(page);
     assert.equal(s.log.length + s.habits.length + s.checks.length, 0);
@@ -2248,6 +2248,7 @@ async function honesty(browser, env) {
     await check(`${tag}: "when this was last on screen" logs the six minutes, tagged as edited, with no record`, async () => {
       await page.click('#stale-focus-seen');
       await page.waitForSelector('#stale-focus', { state: 'detached' });
+      assert.match((await toasts(page)).join(' | '), /Logged as 6:0\d, ending 14:06\. It is tagged as edited\./);
       const s = await snap(page);
       const rec = s.log.find((r) => !r.id.startsWith('hf'));
       assert.ok(rec && Math.abs(rec.ms - 6 * MIN) < 5000, `logged ${rec && Math.round(rec.ms / 1000)} s`);
@@ -2272,6 +2273,55 @@ async function honesty(browser, env) {
       const rec = (await snap(page)).log.find((r) => !r.id.startsWith('hf'));
       assert.ok(!rec.edited, 'the person said it ran until now: it is not tagged as edited');
       assert.match(await txt(page, '#result-find'), /longest focus run on record/i);
+    });
+    await ctx.close();
+  }
+
+  // A timer the app is asking about is not activity today: the week is not
+  // shown as made and then taken back.
+  {
+    const { ctx, page, errors } = await open(browser, env);
+    allErrors.push(errors);
+    await put(page, [focusRec(30, 2, 6), focusRec(31, 1, 5), focusRec(32, 9, 6), focusRec(33, 8, 5)]);
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await page.clock.fastForward('01:30');
+    await page.waitForTimeout(300);
+    await leaveFor(page, '02:00:00');
+    await check(`${tag}: a focus run that is being asked about does not make the week`, async () => {
+      await page.waitForSelector('#stale-focus');
+      assert.match(await txt(page, '#week-line'), /^2 of 3 active days this week\. Today would make the week\./);
+      assert.equal(await count(page, '.dot-day.today.on'), 0, "today's dot is not lit");
+      await page.click('#stale-focus-seen');
+      await page.waitForSelector('#stale-focus', { state: 'detached' });
+      assert.match(await txt(page, '#week-line'), /^2 of 3 active days this week\. Today would make the week\./, 'and the answer changes nothing that was shown');
+    });
+    await ctx.close();
+  }
+  // Discard on the row can be undone, like Discard on a running timer.
+  {
+    const { ctx, page, errors } = await open(browser, env);
+    allErrors.push(errors);
+    await put(page, shortRuns);
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await age(page, 'focus', 102);
+    await check(`${tag}: "Discard" on the row offers Undo, and Undo brings the timer back`, async () => {
+      await page.waitForSelector('#stale-focus');
+      await page.locator('#stale-focus .chip', { hasText: 'Discard' }).click();
+      await page.waitForSelector('#stale-focus', { state: 'detached' });
+      await toastAction(page, 'Timer discarded', 'Undo').click();
+      await page.waitForSelector('#stale-focus');
+      assert.ok((await snap(page)).active.focus, 'the timer is back');
+    });
+    await check(`${tag}: starting a new run over a timer with no end time to go by can be undone too`, async () => {
+      await page.click('#focus-start');
+      await page.waitForSelector('#focus-stop');
+      assert.equal((await snap(page)).log.length, 6, 'nothing is logged for the old one');
+      await toastAction(page, 'had no end time to go by', 'Undo').click();
+      await page.waitForSelector('#stale-focus');
+      const a = (await snap(page)).active.focus;
+      assert.ok(Date.parse(NOW) - a.start > 100 * MIN, 'the 102-minute timer is back in place of the new one');
     });
     await ctx.close();
   }

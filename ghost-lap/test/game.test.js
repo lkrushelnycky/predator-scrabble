@@ -26,7 +26,7 @@ import {
 import { patterns, patternReady, shownPatterns } from '../src/core/insights.js';
 import { taskResult, focusResult, nextTargetLine, unlikeSet } from '../src/core/result.js';
 import { emptyState, putRec, removeRec, putHabit, setCheck, stampFlag, setPlan, tasks, focusRuns, activeHabits } from '../src/core/model.js';
-import { taskTarget, focusTarget, difficulty, recentRecord, targetSource } from '../src/core/targets.js';
+import { taskTarget, focusTarget, difficulty, recentRecord, slide, targetSource } from '../src/core/targets.js';
 import { similarTo, unlikeKey } from '../src/core/similarity.js';
 import { addDemo } from '../src/core/demo.js';
 import { habitSummary } from '../src/core/stats.js';
@@ -97,6 +97,7 @@ function offerTask(st, desc, now) {
   return taskTarget(desc, list, now, {
     p: difficulty(list),
     eased: eased(st, now),
+    slide: slide(list),
     unlike: unlikeSet(st),
     lastGhostId: last && last.target ? last.target.ghostId : null,
   });

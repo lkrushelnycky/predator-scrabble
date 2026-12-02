@@ -5,12 +5,12 @@ import {
   newId, putRec, removeRec, putHabit, removeHabit, setCheck, setSettings, setFlag, stampFlag, setActive, setPlan,
   tasks, focusRuns, checkValue, taskElapsed, focusElapsed, timerStart, wipeAll, activeHabits,
 } from '../core/model.js';
-import { dayKey, dayOf, addDays, daysBetween, weekStart, MIN, HOUR, DAY } from '../core/time.js';
-import { taskTarget, focusTarget, shortStartTarget, stepsTarget, difficulty, recentRecord, beatTarget, taskMarks, focusMarks } from '../core/targets.js';
+import { dayKey, dayKeyAt, dayOf, addDays, daysBetween, weekStart, MIN, HOUR, DAY } from '../core/time.js';
+import { taskTarget, focusTarget, shortStartTarget, stepsTarget, difficulty, recentRecord, slide, beatTarget, taskMarks, focusMarks } from '../core/targets.js';
 import * as Steps from '../core/steps.js';
 import { similarTo, unlikeKey } from '../core/similarity.js';
 import {
-  eased, comeback, totals, daysAway, findFor, veryShort, dipChange, checkFeedback, lastWeekRecap, MIN_SAVED_MS, hasFlag,
+  eased, comeback, totals, daysAway, findFor, bestSince, veryShort, dipChange, checkFeedback, lastWeekRecap, MIN_SAVED_MS, hasFlag,
 } from '../core/game.js';
 import { patternReady } from '../core/insights.js';
 import { unlikeSet } from '../core/result.js';
@@ -18,6 +18,13 @@ import { addDemo, removeDemo } from '../core/demo.js';
 import { quantile, withDueDays, withPause } from '../core/stats.js';
 import { noteAction, hovering, lastSeenBefore, leftAt, keepLeftAt } from './device.js';
 import { celebrate, sound, buzz } from './fx.js';
+
+// No focus run is taken to have lasted longer than this without a break.
+const FOCUS_MAX = 5 * HOUR;
+
+// The day a record is filed under, and the saving device's offset from UTC
+// (so the day can be moved correctly if the end is edited elsewhere).
+const dayFields = (end) => ({ day: dayKey(end), tzo: new Date(end).getTimezoneOffset() });
 
 export function createActions(store) {
   const S = () => store.state;
@@ -51,6 +58,7 @@ export function createActions(store) {
     const offer = taskTarget(desc, list, now, {
       p: difficulty(list),
       eased: eased(S(), now),
+      slide: slide(list),
       unlike,
       lastGhostId: lastGhost(list),
     });
@@ -67,17 +75,19 @@ export function createActions(store) {
   }
 
   // How long a timer may run before the app asks whether it was left on.
-  // A focus run: twice the longest run of the last 30 days, and never under
-  // 45 minutes; with fewer than three runs to go by, three hours. A run whose
-  // end was set by hand does not raise the limit. A task: three times the
-  // slow end of its kind, and never under four hours.
+  // A focus run: twice the longest run of the last 30 days, never under 45
+  // minutes and never over four hours (so one very long run, real or not,
+  // cannot switch the question off for the runs after it); with fewer than
+  // three runs to go by, three hours. A run whose end was set by hand does
+  // not raise the limit. A task: three times the slow end of its kind, and
+  // never under four hours.
   function staleLimit(slot, now) {
     if (slot === 'focus') {
       const own = focusRuns(S()).filter((r) => !r.edited);
       const recent = own.filter((r) => now - r.end < 30 * DAY);
       const from = recent.length >= 3 ? recent : own;
       if (from.length < 3) return 3 * HOUR;
-      return Math.max(45 * MIN, 2 * from.reduce((m, r) => Math.max(m, r.ms), 0));
+      return Math.min(4 * HOUR, Math.max(45 * MIN, 2 * from.reduce((m, r) => Math.max(m, r.ms), 0)));
     }
     const { pool } = offerTask(S().active.task.desc, now);
     const p90 = pool.length >= 3 ? quantile(pool.map((t) => t.ms), 0.9) : 0;
@@ -98,15 +108,35 @@ export function createActions(store) {
     return ms > limit && since > limit;
   }
 
+  /**
+   * May a stale timer be saved as having run until now ("Just now", "Still
+   * going")? Not a focus run of more than five hours: nobody holds one that
+   * long, so only a real end time is taken for it.
+   */
+  function canEndNow(slot, now = Date.now()) {
+    const a = S().active[slot];
+    return Boolean(a) && (slot !== 'focus' || focusElapsed(a, now) <= FOCUS_MAX);
+  }
+
+  /** The latest end a stale timer may be given by hand. */
+  function latestEnd(slot, now = Date.now()) {
+    const a = S().active[slot];
+    if (!a) return now;
+    return slot === 'focus' ? Math.min(now, a.start + FOCUS_MAX) : now;
+  }
+
   /** "Still going": the timer is real; stop asking for a while. */
   function keepGoing(slot, now = Date.now()) {
     const a = S().active[slot];
     if (a) store.commit(setActive(S(), slot, { ...a, confirmed: now }, now));
   }
 
-  /** Put back a timer that was just discarded (Undo). */
-  function restoreActive(slot, a, now = Date.now()) {
-    if (a && !S().active[slot]) store.commit(setActive(S(), slot, a, now), { urgent: true });
+  /**
+   * Put back a timer that was just discarded (Undo). With `replace`, also
+   * when another has been started in its place since: that one goes.
+   */
+  function restoreActive(slot, a, now = Date.now(), replace = false) {
+    if (a && (replace || !S().active[slot])) store.commit(setActive(S(), slot, a, now), { urgent: true });
   }
 
   /**
@@ -124,7 +154,12 @@ export function createActions(store) {
     const kept = leftAt(a.id);
     if (kept > base + MIN) return kept;
     const seen = lastSeenBefore();
-    if (seen <= base + MIN || seen - base > staleLimit(slot, now)) return 0;
+    if (seen <= base + MIN) return 0;
+    // Was the timer still plausible when the app was last on screen? That
+    // is judged on the time it had really run by then (a task's pauses
+    // left out), or on the time since "Still going".
+    const ran = a.confirmed ? seen - a.confirmed : slot === 'task' ? seen - a.start - (a.pausedMs || 0) : seen - a.start;
+    if (ran > staleLimit(slot, now)) return 0;
     keepLeftAt(a.id, seen);
     return seen;
   }
@@ -330,8 +365,11 @@ export function createActions(store) {
     }
     let next = rest;
     const ids = putRec(st, next, now);
-    const similar = similarTo(next.desc, tasks(st), { excludeId: next.id, unlike: unlikeSet(st), limit: Infinity });
-    const find = findFor(st, next, { before: totals(st), away: 0, firstToday: false, similar, eased: eased(st, now) });
+    // Only the speed record is worked out now, against the tasks that had
+    // ended when this one did. Everything else a card can say (a milestone,
+    // the week) was settled when it was saved.
+    const earlier = tasks(st).filter((t) => t.id !== next.id && t.end <= next.end);
+    const find = bestSince(st, next, similarTo(next.desc, earlier, { unlike: unlikeSet(st), limit: Infinity }));
     if (find && (!next.find || find.tier > next.find.tier)) {
       next = { ...next, find };
       ids.push(...putRec(st, next, now));
@@ -359,7 +397,7 @@ export function createActions(store) {
       store.commit(setActive(S(), 'task', null, now), { urgent: true });
       return { tooShort: true, ms, undo: a };
     }
-    const rec = { id: a.id, kind: 'task', desc: a.desc, start, end, day: dayKey(end), ms, pausedMs: a.pausedMs || 0, target: a.target };
+    const rec = { id: a.id, kind: 'task', desc: a.desc, start, end, ...dayFields(end), ms, pausedMs: a.pausedMs || 0, target: a.target };
     if (a.steps && a.steps.length) {
       rec.steps = Steps.closeSteps(a, ms, end);
       // Finished with steps still to come: stopped partway, by the person's
@@ -392,7 +430,7 @@ export function createActions(store) {
       return { tooShort: true, ms, undo: a };
     }
     const running = S().active.task;
-    const rec = { id: a.id, kind: 'focus', start, end, day: dayKey(end), ms, note: running ? running.desc : '', why: '', target: a.target };
+    const rec = { id: a.id, kind: 'focus', start, end, ...dayFields(end), ms, note: running ? running.desc : '', why: '', target: a.target };
     if (endAt || start !== a.start) rec.edited = 1;
     const out = saveFinished(rec, now);
     out.ids.push(...setActive(S(), 'focus', null, now));
@@ -408,7 +446,7 @@ export function createActions(store) {
       slot === 'task'
         ? { id: a.id, kind: 'task', desc: a.desc, start: a.start, end: a.start + ms + (a.pausedMs || 0), ms, pausedMs: a.pausedMs || 0, target: a.target }
         : { id: a.id, kind: 'focus', start: a.start, end: a.start + ms, ms, note: '', why: '', target: a.target };
-    rec.day = dayKey(rec.end);
+    Object.assign(rec, dayFields(rec.end));
     if (slot === 'task' && a.steps && a.steps.length) rec.steps = Steps.closeSteps(a, ms, rec.end);
     const out = saveFinished(rec, now);
     store.commit(out.ids, { urgent: true });
@@ -423,14 +461,17 @@ export function createActions(store) {
       slot === 'task'
         ? { id: a.id, kind: 'task', desc: a.desc, start: a.start, end, ms: Math.max(0, end - a.start - (a.pausedMs || 0)), pausedMs: a.pausedMs || 0, target: a.target, edited: 1 }
         : { id: a.id, kind: 'focus', start: a.start, end, ms: end - a.start, note: '', why: '', target: a.target, edited: 1 };
-    rec.day = dayKey(end);
+    Object.assign(rec, dayFields(end));
     if (slot === 'task' && a.steps && a.steps.length) rec.steps = Steps.closeSteps(a, rec.ms, end);
     return [...putRec(S(), rec, now), ...setActive(S(), slot, null, now)];
   }
 
-  /** Answer the "when did this really end?" row. */
+  /** Answer the "when did this really end?" row. Returns the saved record. */
   function resolveStale(slot, endAt, now = Date.now()) {
-    store.commit(closeStale(slot, endAt, now), { urgent: true });
+    const a = S().active[slot];
+    if (!a) return null;
+    store.commit(closeStale(slot, Math.min(endAt, latestEnd(slot, now)), now), { urgent: true });
+    return getRec(a.id);
   }
 
   // ---------------------------------------------------------------- editing
@@ -439,6 +480,18 @@ export function createActions(store) {
     const r = S().log.get(id);
     return r && !r.del ? r : null;
   };
+
+  /**
+   * Mark what was different about a task. Marked as stopped partway, it is
+   * left out of comparisons, so a speed record on its card goes too.
+   */
+  function setWhy(id, why, now = Date.now()) {
+    const r = getRec(id);
+    if (!r) return;
+    const next = { ...r, why };
+    if (why === 'partway' && r.find && (r.find.type === 'record' || r.find.type === 'since')) next.find = undefined;
+    store.commit(putRec(S(), next, now));
+  }
 
   function patchRec(id, patch, now = Date.now()) {
     const r = getRec(id);
@@ -453,9 +506,12 @@ export function createActions(store) {
     const ms = Math.max(1000, Math.min(r.ms, Math.round(newMs)));
     if (ms === r.ms) return;
     const end = r.end - (r.ms - ms);
-    const next = { ...r, ms, end, edited: 1, find: undefined, ask: undefined };
-    // If the new end falls on an earlier day, the entry moves with it.
-    if (r.day) next.day = addDays(r.day, -daysBetween(dayKey(end), dayKey(r.end)));
+    // A question still open on the card ("finished, or stopped partway?")
+    // stays open.
+    const next = { ...r, ms, end, edited: 1, find: undefined };
+    // If the new end falls on an earlier day, the entry moves with it: on
+    // the clock of the device that saved it, when that is known.
+    if (r.day) next.day = typeof r.tzo === 'number' ? dayKeyAt(end, r.tzo) : addDays(r.day, -daysBetween(dayKey(end), dayKey(r.end)));
     // With steps, the time comes off the last step that was timed: that is
     // the one that was left running.
     if (Array.isArray(r.steps) && r.steps.length) {
@@ -562,11 +618,11 @@ export function createActions(store) {
   const eraseAll = () => store.commit(wipeAll(S()), { urgent: true });
 
   return {
-    offerFocus, offerTask, marksFor, isStale, suggestedEnd, keepGoing, restoreActive,
+    offerFocus, offerTask, marksFor, isStale, suggestedEnd, canEndNow, latestEnd, keepGoing, restoreActive,
     startTask, startFocus, startShortFocus, pauseTask, resumeTask, renameTask, discard,
     nextStep, skipStep, backStep, addStep, noteStep, setSteps,
     finishTask, stopFocus, saveShort, resolveStale, confirmShort,
-    getRec, patchRec, shorten, deleteRec, restoreRec, markUnlike, queueNext,
+    getRec, patchRec, setWhy, shorten, deleteRec, restoreRec, markUnlike, queueNext,
     setHabitDay, cycleHabitDay, saveHabit, deleteHabit,
     setSetting, dismiss, loadDemo, clearDemo, eraseAll,
   };

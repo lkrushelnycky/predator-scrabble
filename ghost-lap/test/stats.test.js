@@ -126,7 +126,7 @@ test('compareTask with nothing similar: first, rank 1 of 1, no previous', () => 
     { n: c.n, medianMs: c.medianMs, fastestMs: c.fastestMs, slowestMs: c.slowestMs, rank: c.rank, of: c.of, deltaMs: c.deltaMs, ratio: c.ratio, verdict: c.verdict, previous: c.previous },
     { n: 0, medianMs: 0, fastestMs: 0, slowestMs: 0, rank: 1, of: 1, deltaMs: 0, ratio: 1, verdict: 'first', previous: null },
   );
-  assert.deepEqual(c.points, [{ id: 't', desc: 'write lab report', ms: 30 * MIN, end: NOW, isThis: true }]);
+  assert.deepEqual(c.points, [{ id: 't', desc: 'write lab report', ms: 30 * MIN, end: NOW, day: dayKey(NOW), isThis: true }]);
 });
 
 test('compareTask with one earlier task: verdict comes from the ratio alone', () => {
@@ -236,7 +236,7 @@ test('compareTask: previous is the most recent earlier task whatever the list or
   assert.equal(r.previous.deltaMs, -10 * MIN);
   assert.deepEqual(r.points.map((p) => p.id), ['a', 'c', 'b', 't']);
   assert.deepEqual(r.points.map((p) => p.isThis), [false, false, false, true]);
-  assert.deepEqual(r.points[0], { id: 'a', desc: 'report A', ms: 30 * MIN, end: a.end, isThis: false });
+  assert.deepEqual(r.points[0], { id: 'a', desc: 'report A', ms: 30 * MIN, end: a.end, day: dayKey(a.end), isThis: false });
 });
 
 // ------------------------------------------------------------------ boards

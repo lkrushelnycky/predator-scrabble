@@ -408,9 +408,11 @@ export function bestSince(state, rec, similar = []) {
     return null;
   }
   if (heldBack(rec)) return null;
+  // The same entries the card compares with, so "fastest of your 5" and
+  // "4 similar tasks" on one card agree.
   const earlier = similar
     .map((x) => x.task)
-    .filter((t) => t.id !== rec.id && !t.edited && !heldBack(t) && t.end <= rec.end)
+    .filter((t) => t.id !== rec.id && comparable(t) && t.end <= rec.end)
     .sort((a, b) => b.end - a.end);
   const at = earlier.findIndex((t) => t.ms <= rec.ms);
   if (at === -1) {
@@ -509,13 +511,14 @@ export function findFor(state, rec, ctx) {
   }
 
   // No repeat of the same kind of find within the last three timers, except
-  // the rare ones.
+  // the rare ones, and except the week: it can only come once a week, and
+  // someone with one timer on each of three days must hear it every week.
   const others = timers.filter((r) => r.id !== rec.id && r.end <= rec.end);
   const recentTypes = others
     .sort((a, b) => b.end - a.end)
     .slice(0, 3)
     .map((r) => r.find && r.find.type);
-  const fresh = c.filter((f) => f.tier >= 3 || !recentTypes.includes(f.type));
+  const fresh = c.filter((f) => f.tier >= 3 || f.type === 'week' || !recentTypes.includes(f.type));
   if (!fresh.length) return null;
   // Highest tier wins; among equals the first listed wins (the week, then
   // milestones, the return, then records).

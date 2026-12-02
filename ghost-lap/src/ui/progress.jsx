@@ -61,12 +61,15 @@ export function Progress() {
 
   const tiles = [
     { label: 'Focus time', value: t.runs ? words(t.focusMs) : 'None yet', sub: nextHour ? `${words(nextHour - t.focusMs)} to ${nextHour / HOUR} h` : 'Starts with your first run' },
-    { label: 'Focus runs', value: String(t.runs), sub: '2 minutes or longer' },
-    { label: 'Tasks finished', value: String(t.tasks), sub: 'timed start to finish' },
-    { label: 'Habit checks', value: String(t.checks), sub: 'boxes ticked' },
-    { label: 'Active days', value: String(t.activeDays), sub: 'a timer or a tick' },
-    { label: 'Weeks made', value: String(wk.weeksMade), sub: '3 or more active days' },
-  ];
+    { label: 'Focus runs', n: t.runs, sub: '2 minutes or longer' },
+    { label: 'Tasks finished', n: t.tasks, sub: 'timed start to finish' },
+    { label: 'Habit checks', n: t.checks, sub: 'boxes ticked' },
+    { label: 'Active days', n: t.activeDays, sub: 'a timer or a tick' },
+    { label: 'Weeks made', n: wk.weeksMade, sub: '3 or more active days' },
+  ]
+    // A total is shown from its first one on; none is printed as a zero.
+    .filter((x) => x.value || x.n > 0)
+    .map((x) => (x.value ? x : { ...x, value: String(x.n) }));
 
   return (
     <div class="cols">

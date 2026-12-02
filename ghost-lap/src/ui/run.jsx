@@ -63,7 +63,7 @@ function Status({ now }) {
   // shown while a focus run that was left on waits to be resolved.
   const offer = state.active.focus && !actions.isStale('focus', now) ? null : actions.offerFocus(now);
   const ready = patternReady(state, now, { eased: isEased });
-  const liveToday = liveActive(state, now);
+  const liveToday = liveActive(state, now, actions);
   const text = statusLine(state, now, {
     eased: isEased,
     focusTargetMs: offer ? offer.target.ms : 0,
@@ -77,12 +77,19 @@ function Status({ now }) {
   );
 }
 
-const liveActive = (state, now) =>
-  taskElapsed(state.active.task, now) >= MIN_SAVED_MS || focusElapsed(state.active.focus, now) >= MIN_SAVED_MS;
+// A running timer past two minutes makes today an active day already. Not
+// one the app is asking about: until that is answered it may turn out to
+// have ended yesterday, and a week shown as made must not be taken back.
+const liveActive = (state, now, actions) =>
+  (!actions.isStale('task', now) && taskElapsed(state.active.task, now) >= MIN_SAVED_MS) ||
+  (!actions.isStale('focus', now) && focusElapsed(state.active.focus, now) >= MIN_SAVED_MS);
 
 // Said when a new timer is started over one that was left running and there
-// was no end time to go by.
+// was no end time to go by. Undo puts the old timer back in place of the
+// new one, so a run that was real is not lost to one tap.
 const DROPPED = 'The timer that was left running had no end time to go by, so it was not logged.';
+const droppedToast = (ui, actions, slot, old) =>
+  ui.toast(DROPPED, { ms: 12_000, action: { label: 'Undo', run: () => actions.restoreActive(slot, old, Date.now(), true) } });
 
 // ------------------------------------------------------------------ starting a task
 
@@ -118,13 +125,15 @@ function TaskStart({ now }) {
     setEditing(false);
   };
   // Start from a chip: one tap, with the steps that task had last time.
-  const started = (res) => {
+  const start = (d, opts) => {
+    const old = state.active.task;
+    const res = actions.startTask(d, opts);
     if (res) reset();
-    if (res === 'dropped') ui.toast(DROPPED);
+    if (res === 'dropped') droppedToast(ui, actions, 'task', old);
   };
   const startKnown = (d, steps) => {
     const names = steps || (actions.offerTask(d, now).steps || {}).names || null;
-    started(actions.startTask(d, { steps: names }));
+    start(d, { steps: names });
   };
   const useHarder = harder && offer && offer.harder;
   const target = offer ? (useHarder ? offer.harder : offer.target) : null;
@@ -138,7 +147,7 @@ function TaskStart({ now }) {
         class="start-form"
         onSubmit={(e) => {
           e.preventDefault();
-          if (text) started(actions.startTask(text, { target, steps: stepNames }));
+          if (text) start(text, { target, steps: stepNames });
         }}
       >
         <label class="eyebrow" id="task-h" for="task-desc">
@@ -191,7 +200,9 @@ function TaskStart({ now }) {
       {offer && stepNames.length === 0 && !editing && (
         <div class="source" id="task-target" aria-live="polite">
           {offer.target.basis === 'first' ? (
-            <span>No similar task yet. This one sets the first time to beat.</span>
+            <span>
+              {offer.matches ? 'No finished one of this kind to compare with yet.' : 'No similar task yet.'} This one sets the first time to beat.
+            </span>
           ) : (
             <span>
               <strong class="num">Target {clock(target.ms)}</strong>
@@ -284,7 +295,8 @@ function FocusStart({ now }) {
         class="btn primary go block"
         id="focus-start"
         onClick={() => {
-          if (actions.startFocus(target) === 'dropped') ui.toast(DROPPED);
+          const old = state.active.focus;
+          if (actions.startFocus(target) === 'dropped') droppedToast(ui, actions, 'focus', old);
         }}
       >
         <Icon name="play" size={18} />
@@ -308,7 +320,8 @@ function FocusStart({ now }) {
               class="link"
               id="focus-short"
               onClick={() => {
-                if (actions.startShortFocus() === 'dropped') ui.toast(DROPPED);
+                const old = state.active.focus;
+                if (actions.startShortFocus() === 'dropped') droppedToast(ui, actions, 'focus', old);
               }}
             >
               Just 5 min
@@ -549,6 +562,8 @@ function StaleRow({ slot }) {
   const a = state.active[slot];
   const [picking, setPicking] = useState(false);
   const suggested = actions.suggestedEnd(slot);
+  const canNow = actions.canEndNow(slot);
+  const latest = actions.latestEnd(slot);
   const today = dayKey(Date.now());
   const when = (ts) => (dayKey(ts) === today ? timeOfDay(ts) : `${shortDate(dayKey(ts))}, ${timeOfDay(ts)}`);
   const what = slot === 'task' ? `‘${a.desc}’` : 'A focus run';
@@ -557,6 +572,10 @@ function StaleRow({ slot }) {
   const endNow = () => {
     const out = slot === 'task' ? actions.finishTask() : actions.stopFocus();
     if (out && !out.tooShort) ui.openSheet({ type: 'result', fresh: true, ...out });
+  };
+  // An end time given after the fact gets no card: one line says what was saved.
+  const logged = (rec) => {
+    if (rec) ui.toast(`Logged as ${clock(rec.ms)}, ending ${when(rec.end)}. It is tagged as edited.`);
   };
   const pad = (n) => String(n).padStart(2, '0');
   const local = (ts) => {
@@ -570,20 +589,32 @@ function StaleRow({ slot }) {
       </p>
       <div class="chips">
         {suggested > 0 && (
-          <button type="button" class="chip" id={`stale-${slot}-seen`} onClick={() => actions.resolveStale(slot, suggested)}>
+          <button type="button" class="chip" id={`stale-${slot}-seen`} onClick={() => logged(actions.resolveStale(slot, suggested))}>
             <span>{when(suggested)}, when this was last on screen</span>
           </button>
         )}
-        <button type="button" class="chip" id={`stale-${slot}-now`} onClick={endNow}>
-          <span>Just now</span>
-        </button>
-        <button type="button" class="chip" onClick={() => setPicking(!picking)}>
+        {canNow && (
+          <button type="button" class="chip" id={`stale-${slot}-now`} onClick={endNow}>
+            <span>Just now</span>
+          </button>
+        )}
+        <button type="button" class="chip" aria-expanded={picking ? 'true' : 'false'} onClick={() => setPicking(!picking)}>
           <span>Pick a time</span>
         </button>
-        <button type="button" class="chip" onClick={() => actions.keepGoing(slot)}>
-          <span>Still going</span>
-        </button>
-        <button type="button" class="chip" onClick={() => actions.discard(slot)}>
+        {canNow && (
+          <button type="button" class="chip" onClick={() => actions.keepGoing(slot)}>
+            <span>Still going</span>
+          </button>
+        )}
+        <button
+          type="button"
+          class="chip"
+          onClick={() => {
+            const undo = state.active[slot];
+            actions.discard(slot);
+            ui.toast('Timer discarded. Nothing was logged.', { action: { label: 'Undo', run: () => actions.restoreActive(slot, undo) } });
+          }}
+        >
           <span>Discard</span>
         </button>
       </div>
@@ -594,11 +625,21 @@ function StaleRow({ slot }) {
             e.preventDefault();
             const v = e.currentTarget.elements.namedItem('end').value;
             const ts = v ? new Date(v).getTime() : 0;
-            if (ts > a.start && ts <= Date.now()) actions.resolveStale(slot, ts);
-            else ui.toast('Pick a time after it started and before now.');
+            if (ts > a.start && ts <= latest) logged(actions.resolveStale(slot, ts));
+            else ui.toast(latest < Date.now() - MIN ? `Pick a time after it started and no later than ${when(latest)}.` : 'Pick a time after it started and before now.');
           }}
         >
-          <input id={`stale-end-${slot}`} name="end" type="datetime-local" class="field" min={local(a.start)} max={local(Date.now())} defaultValue={local(suggested || a.start + 20 * MIN)} />
+          <input
+            id={`stale-end-${slot}`}
+            name="end"
+            type="datetime-local"
+            class="field"
+            aria-label="When it ended"
+            data-autofocus
+            min={local(a.start)}
+            max={local(latest)}
+            defaultValue={local(suggested || a.start + 20 * MIN)}
+          />
           <button type="submit" class="btn">
             Set
           </button>
@@ -658,8 +699,8 @@ function TodayHabits({ now }) {
 }
 
 function WeekFooter({ now }) {
-  const { state } = useApp();
-  const wk = week(state, now, { liveToday: liveActive(state, now) });
+  const { state, actions } = useApp();
+  const wk = week(state, now, { liveToday: liveActive(state, now, actions) });
   const total = totalLine(state);
   return (
     <section class="sec weekfoot" aria-label="This week">

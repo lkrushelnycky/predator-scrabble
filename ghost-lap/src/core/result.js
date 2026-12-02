@@ -16,7 +16,7 @@ import { similarTo } from './similarity.js';
 import { beatTarget, usualRange, TASK_WIN_SLACK } from './targets.js';
 import { sinceDay } from './game.js';
 import { stepCounts, stepUsuals } from './steps.js';
-import { comparable, heldBack } from './rules.js';
+import { comparable } from './rules.js';
 
 const ord = (n) => (n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`);
 
@@ -63,23 +63,27 @@ function rangeWords(lo, hi) {
  *   similar   [{ task, score }] used for the comparison
  *   range     { lo, hi } or null
  *   fastest   the quickest comparable earlier time, or 0
+ *   findStale true when the record's stored "fastest" find no longer holds
  * }
  */
 export function taskResult(state, rec) {
   const today = dayOf(rec);
-  const all = tasks(state);
-  // Everything similar is fetched and only then cut down to earlier tasks,
-  // so an old card reads the same however many newer tasks there are, and
-  // "fastest of your 41" is true of all 41.
-  const similar = similarTo(rec.desc, all, { excludeId: rec.id, unlike: unlikeSet(state), limit: Infinity }).filter(
-    (x) => x.task.end <= rec.end && comparable(x.task),
-  );
+  // The tasks that had ended when this one did, without this one: the list
+  // the start screen matched against. Matching against anything more would
+  // change the word statistics, and with them which tasks count as similar,
+  // so the card could disagree with the target line shown before Start.
+  // Every match is kept, so "fastest of your 41" is true of all 41.
+  const before = tasks(state).filter((t) => t.id !== rec.id && t.end <= rec.end);
+  const matched = similarTo(rec.desc, before, { unlike: unlikeSet(state), limit: Infinity });
+  const similar = matched.filter((x) => comparable(x.task));
   const cmp = compareTask(rec, similar);
   const pool = similar.map((x) => x.task);
   const range = usualRange(pool);
   const t = rec.target;
   const hasTarget = Boolean(t && t.ms && t.basis !== 'first');
-  const won = beatTarget(rec);
+  // A time whose end was set by hand was not raced: it is placed in the
+  // usual range like any other, with no "under the target" and no rank.
+  const won = !rec.edited && beatTarget(rec);
   const targetWhere = hasTarget && t.basis === 'ghost' && t.ghostDesc ? `, ‘${t.ghostDesc}’, ${shortDate(t.ghostDay)}` : '';
   const rangeText = range ? rangeWords(range.lo, range.hi) : '';
   const fastest = pool.length ? Math.min(...pool.map((p) => p.ms)) : 0;
@@ -113,7 +117,9 @@ export function taskResult(state, rec) {
     else if (cmp.n >= 1) usual = `${cmp.n} similar ${cmp.n === 1 ? 'task' : 'tasks'} so far: ${fewList()}.`;
   } else if (cmp.n === 0) {
     outcome = 'first';
-    compare = 'Nothing similar logged before.';
+    // Earlier ones of the kind may exist and all be left out (stopped
+    // partway, edited): then "nothing similar" would not be true.
+    compare = matched.length ? 'No finished one of this kind to compare with yet.' : 'Nothing similar logged before.';
   } else if (won) {
     outcome = 'beat';
     const under = sec(t.ms) - sec(rec.ms);
@@ -136,12 +142,16 @@ export function taskResult(state, rec) {
 
   let rank = '';
   const findSaysIt = Boolean(rec.find) && rec.find.type === 'record';
-  if (!stepped && cmp.n >= 3 && !heldBack(rec) && cmp.rank <= Math.ceil(cmp.of / 2) && !(cmp.rank === 1 && findSaysIt)) {
+  if (!stepped && cmp.n >= 3 && comparable(rec) && cmp.rank <= Math.ceil(cmp.of / 2) && !(cmp.rank === 1 && findSaysIt)) {
     rank = cmp.rank === 1 ? `Fastest of your ${cmp.of} similar tasks.` : `${ord(cmp.rank)} fastest of your ${cmp.of} similar tasks.`;
   }
   const earliest = pool.length ? pool.reduce((a, b) => (b.end < a.end ? b : a)) : null;
   const basis = cmp.n >= 1 ? `${cmp.n} similar ${cmp.n === 1 ? 'task' : 'tasks'} since ${shortDate(dayOf(earliest)).replace(/^\w+ /, '')}.` : '';
-  return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, fastest, today };
+  // A stored "fastest of your N" stops being true if an earlier, quicker
+  // task joins the comparison later (one that was waiting to be confirmed
+  // as finished). The card then drops it.
+  const findStale = Boolean(rec.find) && rec.find.type === 'record' && (cmp.rank !== 1 || !comparable(rec));
+  return { outcome, compare, usual, steps, rank, basis, cmp, similar, range, fastest, findStale, today };
 }
 
 // The "since" board is named by its date. The card does not say that the

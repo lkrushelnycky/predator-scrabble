@@ -24,6 +24,18 @@ export function dayKey(ts) {
 }
 
 /**
+ * The day key of a timestamp for a clock `tzo` minutes behind UTC (the
+ * value Date.getTimezoneOffset() gives), with the same 04:00 rollover.
+ * Used to move a record's stored day when its end is edited on a device in
+ * another time zone than the one that saved it.
+ */
+export function dayKeyAt(ts, tzo) {
+  const d = new Date(ts - tzo * MIN);
+  if (d.getUTCHours() < ROLLOVER_HOUR) d.setUTCDate(d.getUTCDate() - 1);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
+/**
  * The day a finished record belongs to. Records carry the day they were
  * saved on (`day`), worked out on the device that saved them, so a run that
  * ended late on a Monday in New York is still Monday's when the log is read

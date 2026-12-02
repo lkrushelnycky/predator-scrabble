@@ -42,7 +42,7 @@ export function quantile(nums, q) {
  *   ratio        task.ms / medianMs (1 when n = 0)
  *   verdict      'first' | 'fastest' | 'faster' | 'typical' | 'slower' | 'slowest'
  *   previous     { task, deltaMs } for the most recent similar task, or null
- *   points       [{ id, desc, ms, end, isThis }] oldest first, this task last
+ *   points       [{ id, desc, ms, end, day, isThis }] oldest first, this task last
  * }
  */
 export function compareTask(task, similar) {
@@ -50,8 +50,8 @@ export function compareTask(task, similar) {
   earlier.sort((a, b) => a.end - b.end);
   const times = earlier.map((t) => t.ms);
   const n = times.length;
-  const points = earlier.map((t) => ({ id: t.id, desc: t.desc, ms: t.ms, end: t.end, isThis: false }));
-  points.push({ id: task.id, desc: task.desc, ms: task.ms, end: task.end, isThis: true });
+  const points = earlier.map((t) => ({ id: t.id, desc: t.desc, ms: t.ms, end: t.end, day: dayOf(t), isThis: false }));
+  points.push({ id: task.id, desc: task.desc, ms: task.ms, end: task.end, day: dayOf(task), isThis: true });
   if (!n) {
     return { n: 0, medianMs: 0, fastestMs: 0, slowestMs: 0, rank: 1, of: 1, deltaMs: 0, ratio: 1, verdict: 'first', previous: null, points };
   }

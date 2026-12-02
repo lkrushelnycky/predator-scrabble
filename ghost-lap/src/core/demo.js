@@ -168,7 +168,7 @@ export function hasDemo(state) {
   return false;
 }
 
-/** Delete the example data and nothing else. */
+/** Delete the example data, and what was said about other entries because of it. */
 export function removeDemo(state, now = Date.now()) {
   const dirty = new Set();
   for (const r of [...state.log.values()]) {
@@ -179,6 +179,16 @@ export function removeDemo(state, now = Date.now()) {
   }
   for (const h of [...state.habits.values()]) {
     if (h.demo && !h.del) removeHabit(state, h.id, now).forEach((d) => dirty.add(d));
+  }
+  // A find or a pattern on one of the person's own entries was worked out
+  // against a log that held the example data ("fastest of your 7", "30 hours
+  // in total"). It would no longer be true, so it goes with the examples.
+  // The same goes for a card still asking "finished, or stopped partway?":
+  // what it was measured against is gone.
+  for (const r of [...state.log.values()]) {
+    if (r.demo || r.del || (!r.find && !r.pattern && !r.ask)) continue;
+    const { find, pattern, ask, ...rest } = r;
+    putRec(state, rest, now).forEach((d) => dirty.add(d));
   }
   return [...dirty];
 }
