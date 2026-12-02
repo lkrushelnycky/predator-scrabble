@@ -2525,7 +2525,7 @@ test('bad week: nothing is said about the result against the usual as a deficit'
 
 test('bad week: target sources name a source, never a cause', () => {
   const sources = corpus().rows.filter((r) => /target source$/.test(r.where)).map((r) => r.text);
-  const allowed = /^(From ‘.+’, .+|From your run .+|A little over ‘.+’, .+|A little over your time .+|Set from your last few times|A short one to get going|Set from your last 14 days|Set from your recent times|Your usual time)$/;
+  const allowed = /^(From ‘.+’, .+|From your run .+|A little over ‘.+’, .+|A little over your time .+|Set from your last few times|A short one to get going|Set from your last 14 days|Set from your recent times|Set from your last few tasks, of any kind|Your usual time)$/;
   for (const text of new Set(sources)) {
     assert.match(text, allowed, text);
     assert.doesNotMatch(text, /because|since you|after you|fell short|you (missed|were|did not|didn’t)/i, text);
