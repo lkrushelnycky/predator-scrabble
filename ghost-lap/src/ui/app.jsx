@@ -26,7 +26,7 @@ const TABS = [
 // One screen that throws while drawing must not take the header, the tab
 // bar and the other tabs with it. The tab body is keyed by tab, so moving
 // to another tab and back gives the screen a fresh try.
-class Guard extends Component {
+export class Guard extends Component {
   constructor(props) {
     super(props);
     this.state = { failed: false };

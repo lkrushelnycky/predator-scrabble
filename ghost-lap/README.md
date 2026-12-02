@@ -31,14 +31,30 @@ is the file published as a Claude artifact. Opened there while signed in,
 the data is saved to your account (in the page's private per-person store)
 and follows you between phone and laptop; a timer started on one can be
 stopped on the other. The page reads the account copy before it writes
-anything to it, keeps changes on the device while the connection is down,
-and says so under **Progress > Your data** when something is not saved.
+anything to it, and reads each document again just before replacing it, so
+a device that was asleep cannot overwrite what another one saved in the
+meantime. It keeps changes on the device while the connection is down, and
+says so under **Progress > Your data** when something is not saved.
 
-One limit: the two devices' clocks are trusted. The store offers no shared
-clock, so if they disagree by minutes, a timer started on one and stopped
-on the other is off by that much. Where the page can tell (the start lies
-in its own future), it counts from when it first saw the timer and tags the
-entry "edited".
+If the page cannot confirm who is signed in, it does not show the last
+person's data. It starts empty, says so under Progress > Your data, and
+keeps what is logged on that device; reload to try again. What was logged
+is added to the account of the next person who signs in on that browser.
+It only adds: nothing in the account is erased or replaced by it, and a
+timer that was still running is not carried over.
+
+The two devices' clocks do not have to agree. When the page opens signed
+in, it asks the account store the time once and works out how far this
+device's clock is off. A running timer carries the offset of the device
+that started it (and of the one that paused it), so the device that stops
+it gets the right length even when the clocks differ by minutes. Where
+that is not known (the store did not answer, or the timer was started
+before it did), the clocks are trusted: if the start then lies in the
+stopping device's own future, the page counts from when it first saw the
+timer and tags the entry "edited".
+
+None of the account saving has been run against the real store yet, only
+against a stand-in written from its documentation (`test/e2e/sync.e2e.cjs`).
 
 The app cannot send notifications. Put it where work starts: on the phone's
 home screen, and as the page the laptop browser opens on.
@@ -186,3 +202,11 @@ same change time are settled the same way on every device. Deletions are
 kept as tombstones, and "erase everything" sets a watermark that makes
 older records dead wherever they turn up. See the comment at the top of
 `src/core/model.js`.
+
+Every record is checked on the way in (the local copy, the account, a
+backup file): a field of the wrong shape is dropped and the rest of the
+record is kept, and a record whose times or length no clock could have
+produced is refused. If one screen still cannot be drawn, the other tabs
+stay usable and a backup can be exported from Progress. The account
+collection also holds one scratch document, `clock`, used only to ask the
+store the time.

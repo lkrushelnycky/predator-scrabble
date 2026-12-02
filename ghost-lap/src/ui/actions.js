@@ -3,7 +3,7 @@
 
 import {
   newId, putRec, removeRec, putHabit, removeHabit, setCheck, setSettings, setFlag, stampFlag, setActive, setPlan,
-  tasks, focusRuns, checkValue, taskElapsed, focusElapsed, timerStart, wipeAll, activeHabits,
+  tasks, focusRuns, checkValue, taskElapsed, focusElapsed, timerStart, timerGuessed, timerPausedAt, wipeAll, activeHabits,
 } from '../core/model.js';
 import { dayKey, dayKeyAt, dayOf, addDays, daysBetween, weekStart, MIN, HOUR, DAY } from '../core/time.js';
 import { taskTarget, focusTarget, shortStartTarget, stepsTarget, difficulty, recentRecord, slide, beatTarget, taskMarks, focusMarks } from '../core/targets.js';
@@ -122,7 +122,7 @@ export function createActions(store) {
   function latestEnd(slot, now = Date.now()) {
     const a = S().active[slot];
     if (!a) return now;
-    return slot === 'focus' ? Math.min(now, a.start + FOCUS_MAX) : now;
+    return slot === 'focus' ? Math.min(now, timerStart(a, now) + FOCUS_MAX) : now;
   }
 
   /** "Still going": the timer is real; stop asking for a while. */
@@ -150,7 +150,10 @@ export function createActions(store) {
     const a = S().active[slot];
     if (!a) return 0;
     // After "Still going", only times later than that answer make sense.
-    const base = a.confirmed || a.start;
+    // The start is read on this device's clock, like the time it was last
+    // on screen.
+    const began = timerStart(a, now);
+    const base = a.confirmed || began;
     const kept = leftAt(a.id);
     if (kept > base + MIN) return kept;
     const seen = lastSeenBefore();
@@ -158,7 +161,7 @@ export function createActions(store) {
     // Was the timer still plausible when the app was last on screen? That
     // is judged on the time it had really run by then (a task's pauses
     // left out), or on the time since "Still going".
-    const ran = a.confirmed ? seen - a.confirmed : slot === 'task' ? seen - a.start - (a.pausedMs || 0) : seen - a.start;
+    const ran = a.confirmed ? seen - a.confirmed : slot === 'task' ? seen - began - (a.pausedMs || 0) : seen - began;
     if (ran > staleLimit(slot, now)) return 0;
     keepLeftAt(a.id, seen);
     return seen;
@@ -389,9 +392,9 @@ export function createActions(store) {
   function finishTask({ force = false, endAt = 0, now = Date.now() } = {}) {
     const a = S().active.task;
     if (!a) return null;
-    const end = endAt || a.pausedAt || now;
-    // By this device's clock (see model.js timerStart).
-    const start = timerStart(a);
+    // Start and pause are read on one clock (see model.js timerStart).
+    const end = endAt || timerPausedAt(a) || now;
+    const start = timerStart(a, now);
     const ms = Math.max(0, end - start - (a.pausedMs || 0));
     if (ms < 20_000 && !force) {
       store.commit(setActive(S(), 'task', null, now), { urgent: true });
@@ -404,9 +407,10 @@ export function createActions(store) {
       // own tap. It can be unmarked on the card.
       if (Steps.currentIndex(rec.steps) >= 0) rec.why = 'partway';
     }
-    // A length worked out across two clocks is a best guess: tagged like
-    // any other corrected entry, and left out of targets.
-    if (endAt || start !== a.start) rec.edited = 1;
+    // A length that had to be guessed (the two devices' clocks disagree and
+    // could not be compared) is tagged like any other corrected entry, and
+    // left out of targets. One worked out from measured clocks is exact.
+    if (endAt || timerGuessed(a)) rec.edited = 1;
     const out = saveFinished(rec, now);
     out.ids.push(...setActive(S(), 'task', null, now));
     noteAction();
@@ -423,7 +427,7 @@ export function createActions(store) {
     const a = S().active.focus;
     if (!a) return null;
     const end = endAt || now;
-    const start = timerStart(a);
+    const start = timerStart(a, now);
     const ms = Math.max(0, end - start);
     if (ms < MIN_SAVED_MS && !force) {
       store.commit(setActive(S(), 'focus', null, now), { urgent: true });
@@ -431,7 +435,7 @@ export function createActions(store) {
     }
     const running = S().active.task;
     const rec = { id: a.id, kind: 'focus', start, end, ...dayFields(end), ms, note: running ? running.desc : '', why: '', target: a.target };
-    if (endAt || start !== a.start) rec.edited = 1;
+    if (endAt || timerGuessed(a)) rec.edited = 1;
     const out = saveFinished(rec, now);
     out.ids.push(...setActive(S(), 'focus', null, now));
     noteAction();
@@ -456,11 +460,12 @@ export function createActions(store) {
   function closeStale(slot, endAt, now) {
     const a = S().active[slot];
     if (!a) return [];
-    const end = Math.max(a.start + 1000, Math.min(endAt, now));
+    const start = timerStart(a, now);
+    const end = Math.max(start + 1000, Math.min(endAt, now));
     const rec =
       slot === 'task'
-        ? { id: a.id, kind: 'task', desc: a.desc, start: a.start, end, ms: Math.max(0, end - a.start - (a.pausedMs || 0)), pausedMs: a.pausedMs || 0, target: a.target, edited: 1 }
-        : { id: a.id, kind: 'focus', start: a.start, end, ms: end - a.start, note: '', why: '', target: a.target, edited: 1 };
+        ? { id: a.id, kind: 'task', desc: a.desc, start, end, ms: Math.max(0, end - start - (a.pausedMs || 0)), pausedMs: a.pausedMs || 0, target: a.target, edited: 1 }
+        : { id: a.id, kind: 'focus', start, end, ms: end - start, note: '', why: '', target: a.target, edited: 1 };
     Object.assign(rec, dayFields(end));
     if (slot === 'task' && a.steps && a.steps.length) rec.steps = Steps.closeSteps(a, rec.ms, end);
     return [...putRec(S(), rec, now), ...setActive(S(), slot, null, now)];

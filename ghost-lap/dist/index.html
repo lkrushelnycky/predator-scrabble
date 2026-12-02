@@ -2028,6 +2028,11 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     }
     return sawLate(active) ? firstSeen.get(active.id) : active.start;
   }
+  function timerGuessed(active) {
+    if (!active || active.pausedAt && pausedStart(active) !== null) return false;
+    if (isNum(active.off) && clockOffset !== null) return false;
+    return sawLate(active);
+  }
   function timerPausedAt(active) {
     return active && active.pausedAt || null;
   }
@@ -5988,22 +5993,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const { state, store: store2, actions: actions2, ui, status } = useApp();
     const now = useNow(6e4);
     const today = dayKey(now);
-    const t3 = totals(state);
-    const wk = week(state, now);
-    const runs = focusRuns(state);
-    const taskList = tasks(state);
-    const days = dailyTotals(taskList, runs, today, 14);
-    const [table, setTable] = h2(false);
     const [how, setHow] = h2(false);
     const fileRef = A2(null);
-    const ws = weekSummary(taskList, runs, today);
-    const isEased = eased(state, now);
-    const seen = shownPatterns(state);
-    const ready = patternReady(state, now, { eased: isEased });
-    const why = whyBreakdown(runs, addDays(today, -30));
-    const whyTotal = why.reduce((s3, w3) => s3 + w3.count, 0);
-    const nextHour = t3.runs ? nextHourMark(t3.focusMs) : 0;
-    const ahead = ws.thisWeek.focusMs - ws.lastWeekSameDays.focusMs;
     const exportBackup = async () => {
       const text = JSON.stringify(store2.backup(), null, 1);
       const res = await saveTextFile(`ghost-lap-backup-${today}.json`, text);
@@ -6024,89 +6015,14 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         ui.toast("That file could not be read as a Ghost Lap backup.");
       }
     };
-    const tiles = [
-      { label: "Focus time", value: t3.runs ? words(t3.focusMs) : "None yet", sub: nextHour ? `${words(nextHour - t3.focusMs)} to ${nextHour / HOUR} h` : "Starts with your first run" },
-      { label: "Focus runs", n: t3.runs, sub: "2 minutes or longer" },
-      { label: "Tasks finished", n: t3.tasks, sub: "timed start to finish" },
-      { label: "Habit checks", n: t3.checks, sub: "boxes ticked" },
-      { label: "Active days", n: t3.activeDays, sub: "a timer or a tick" },
-      { label: "Weeks made", n: wk.weeksMade, sub: "3 or more active days" }
-    ].filter((x3) => x3.value || x3.n > 0).map((x3) => x3.value ? x3 : { ...x3, value: String(x3.n) });
     return /* @__PURE__ */ u3("div", { class: "cols", children: [
-      /* @__PURE__ */ u3("div", { class: "col", children: [
-        /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "totals-h", children: [
-          /* @__PURE__ */ u3("div", { class: "sec-head", children: [
-            /* @__PURE__ */ u3("h2", { id: "totals-h", children: "Totals" }),
-            /* @__PURE__ */ u3("span", { class: "aside", children: "These only go up" })
-          ] }),
-          /* @__PURE__ */ u3("div", { class: "tiles", children: tiles.map((x3) => /* @__PURE__ */ u3("div", { class: "tile", children: [
-            /* @__PURE__ */ u3("div", { class: "tile-label", children: x3.label }),
-            /* @__PURE__ */ u3("div", { class: "tile-value", children: x3.value }),
-            /* @__PURE__ */ u3("div", { class: "tile-sub", children: x3.sub })
-          ] }, x3.label)) })
-        ] }),
-        /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "days-h", children: [
-          /* @__PURE__ */ u3("div", { class: "sec-head", children: [
-            /* @__PURE__ */ u3("h2", { id: "days-h", children: "Focus per day" }),
-            /* @__PURE__ */ u3("span", { class: "aside", children: "Last 14 days" })
-          ] }),
-          t3.runs === 0 ? /* @__PURE__ */ u3("div", { class: "empty", children: "Your focus time per day will be drawn here once you have stopped your first focus run." }) : /* @__PURE__ */ u3(b, { children: [
-            /* @__PURE__ */ u3(DayColumns, { days, today }),
-            /* @__PURE__ */ u3("p", { class: "small muted", children: [
-              "This week so far: ",
-              ws.thisWeek.focusMs ? `${words(ws.thisWeek.focusMs)} of focus` : "no focus runs yet",
-              ws.thisWeek.taskCount ? `, ${ws.thisWeek.taskCount} ${ws.thisWeek.taskCount === 1 ? "task" : "tasks"}` : "",
-              ".",
-              ahead > 0 && ws.lastWeekSameDays.focusMs > 0 ? ` That is ${words(ahead)} more than by this point last week.` : ""
-            ] }),
-            /* @__PURE__ */ u3("button", { type: "button", class: "link", "aria-expanded": table ? "true" : "false", onClick: () => setTable(!table), children: table ? "Hide the table" : "Show as a table" }),
-            table && /* @__PURE__ */ u3("div", { class: "table-wrap", children: /* @__PURE__ */ u3("table", { class: "table", id: "days-table", children: [
-              /* @__PURE__ */ u3("thead", { children: /* @__PURE__ */ u3("tr", { children: [
-                /* @__PURE__ */ u3("th", { scope: "col", children: "Day" }),
-                /* @__PURE__ */ u3("th", { scope: "col", children: "Focus" }),
-                /* @__PURE__ */ u3("th", { scope: "col", children: "Runs" }),
-                /* @__PURE__ */ u3("th", { scope: "col", children: "Tasks" })
-              ] }) }),
-              /* @__PURE__ */ u3("tbody", { children: [...days].reverse().map((d3) => /* @__PURE__ */ u3("tr", { children: [
-                /* @__PURE__ */ u3("th", { scope: "row", children: d3.day === today ? "Today" : shortDate(d3.day) }),
-                /* @__PURE__ */ u3("td", { class: "num", children: d3.focusMs ? words(d3.focusMs) : "–" }),
-                /* @__PURE__ */ u3("td", { class: "num", children: d3.runCount || "–" }),
-                /* @__PURE__ */ u3("td", { class: "num", children: d3.taskCount || "–" })
-              ] }, d3.day)) })
-            ] }) })
-          ] })
-        ] }),
-        /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "patterns-h", children: [
-          /* @__PURE__ */ u3("div", { class: "sec-head", children: /* @__PURE__ */ u3("h2", { id: "patterns-h", children: "Patterns in your log" }) }),
-          ready && /* @__PURE__ */ u3("p", { class: "status minor", children: "A pattern is ready. It shows after your next finished timer." }),
-          seen.length === 0 ? /* @__PURE__ */ u3("div", { class: "empty", children: "Patterns appear here as the log grows: when your focus runs last longest, what happens after a short one, what tends to end them. Each needs at least five entries on both sides of a comparison, so the first usually takes two or three weeks." }) : /* @__PURE__ */ u3("div", { class: "rows", id: "patterns", children: seen.map((p3) => /* @__PURE__ */ u3("div", { class: "row align-top", children: /* @__PURE__ */ u3("div", { class: "grow", children: [
-            /* @__PURE__ */ u3("div", { class: "eyebrow", children: p3.kind }),
-            /* @__PURE__ */ u3("div", { children: p3.text }),
-            /* @__PURE__ */ u3("div", { class: "sub", children: [
-              "Based on ",
-              p3.basis,
-              ", as of ",
-              shortDate(dayKey(p3.at)),
-              "."
-            ] })
-          ] }) }, p3.id)) })
-        ] }),
-        whyTotal >= 3 && /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "why-h", children: [
-          /* @__PURE__ */ u3("div", { class: "sec-head", children: [
-            /* @__PURE__ */ u3("h2", { id: "why-h", children: "What ended your focus runs" }),
-            /* @__PURE__ */ u3("span", { class: "aside", children: [
-              "Last 30 days, ",
-              whyTotal,
-              " with a reason"
-            ] })
-          ] }),
-          /* @__PURE__ */ u3("div", { class: "meters", id: "why-list", children: why.map((w3) => /* @__PURE__ */ u3("div", { class: "meter-row", children: [
-            /* @__PURE__ */ u3("span", { class: "meter-name", children: WHY_LABEL[w3.why] || w3.why }),
-            /* @__PURE__ */ u3(Meter, { value: w3.count, max: why[0].count, label: `${WHY_LABEL[w3.why] || w3.why}: ${w3.count}` }),
-            /* @__PURE__ */ u3("span", { class: "num meter-val", children: w3.count })
-          ] }, w3.why)) })
-        ] })
-      ] }),
+      /* @__PURE__ */ u3("div", { class: "col", children: /* @__PURE__ */ u3(
+        Guard,
+        {
+          fallback: /* @__PURE__ */ u3("p", { class: "muted", id: "figures-error", role: "alert", children: "These figures could not be drawn. Your data is kept, and a backup can still be exported." }),
+          children: /* @__PURE__ */ u3(Figures, { now })
+        }
+      ) }),
       /* @__PURE__ */ u3("div", { class: "col", children: [
         /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "how-h", children: [
           /* @__PURE__ */ u3("div", { class: "sec-head", children: [
@@ -6209,6 +6125,106 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           ] }),
           /* @__PURE__ */ u3("p", { class: "faint small", children: "Importing merges a backup into what is here; it never removes anything. Example data is marked and can be removed without touching your own entries." })
         ] })
+      ] })
+    ] });
+  }
+  function Figures({ now }) {
+    const { state } = useApp();
+    const today = dayKey(now);
+    const t3 = totals(state);
+    const wk = week(state, now);
+    const runs = focusRuns(state);
+    const taskList = tasks(state);
+    const days = dailyTotals(taskList, runs, today, 14);
+    const [table, setTable] = h2(false);
+    const ws = weekSummary(taskList, runs, today);
+    const isEased = eased(state, now);
+    const seen = shownPatterns(state);
+    const ready = patternReady(state, now, { eased: isEased });
+    const why = whyBreakdown(runs, addDays(today, -30));
+    const whyTotal = why.reduce((s3, w3) => s3 + w3.count, 0);
+    const nextHour = t3.runs ? nextHourMark(t3.focusMs) : 0;
+    const ahead = ws.thisWeek.focusMs - ws.lastWeekSameDays.focusMs;
+    const tiles = [
+      { label: "Focus time", value: t3.runs ? words(t3.focusMs) : "None yet", sub: nextHour ? `${words(nextHour - t3.focusMs)} to ${nextHour / HOUR} h` : "Starts with your first run" },
+      { label: "Focus runs", n: t3.runs, sub: "2 minutes or longer" },
+      { label: "Tasks finished", n: t3.tasks, sub: "timed start to finish" },
+      { label: "Habit checks", n: t3.checks, sub: "boxes ticked" },
+      { label: "Active days", n: t3.activeDays, sub: "a timer or a tick" },
+      { label: "Weeks made", n: wk.weeksMade, sub: "3 or more active days" }
+    ].filter((x3) => x3.value || x3.n > 0).map((x3) => x3.value ? x3 : { ...x3, value: String(x3.n) });
+    return /* @__PURE__ */ u3(b, { children: [
+      /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "totals-h", children: [
+        /* @__PURE__ */ u3("div", { class: "sec-head", children: [
+          /* @__PURE__ */ u3("h2", { id: "totals-h", children: "Totals" }),
+          /* @__PURE__ */ u3("span", { class: "aside", children: "These only go up" })
+        ] }),
+        /* @__PURE__ */ u3("div", { class: "tiles", children: tiles.map((x3) => /* @__PURE__ */ u3("div", { class: "tile", children: [
+          /* @__PURE__ */ u3("div", { class: "tile-label", children: x3.label }),
+          /* @__PURE__ */ u3("div", { class: "tile-value", children: x3.value }),
+          /* @__PURE__ */ u3("div", { class: "tile-sub", children: x3.sub })
+        ] }, x3.label)) })
+      ] }),
+      /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "days-h", children: [
+        /* @__PURE__ */ u3("div", { class: "sec-head", children: [
+          /* @__PURE__ */ u3("h2", { id: "days-h", children: "Focus per day" }),
+          /* @__PURE__ */ u3("span", { class: "aside", children: "Last 14 days" })
+        ] }),
+        t3.runs === 0 ? /* @__PURE__ */ u3("div", { class: "empty", children: "Your focus time per day will be drawn here once you have stopped your first focus run." }) : /* @__PURE__ */ u3(b, { children: [
+          /* @__PURE__ */ u3(DayColumns, { days, today }),
+          /* @__PURE__ */ u3("p", { class: "small muted", children: [
+            "This week so far: ",
+            ws.thisWeek.focusMs ? `${words(ws.thisWeek.focusMs)} of focus` : "no focus runs yet",
+            ws.thisWeek.taskCount ? `, ${ws.thisWeek.taskCount} ${ws.thisWeek.taskCount === 1 ? "task" : "tasks"}` : "",
+            ".",
+            ahead > 0 && ws.lastWeekSameDays.focusMs > 0 ? ` That is ${words(ahead)} more than by this point last week.` : ""
+          ] }),
+          /* @__PURE__ */ u3("button", { type: "button", class: "link", "aria-expanded": table ? "true" : "false", onClick: () => setTable(!table), children: table ? "Hide the table" : "Show as a table" }),
+          table && /* @__PURE__ */ u3("div", { class: "table-wrap", children: /* @__PURE__ */ u3("table", { class: "table", id: "days-table", children: [
+            /* @__PURE__ */ u3("thead", { children: /* @__PURE__ */ u3("tr", { children: [
+              /* @__PURE__ */ u3("th", { scope: "col", children: "Day" }),
+              /* @__PURE__ */ u3("th", { scope: "col", children: "Focus" }),
+              /* @__PURE__ */ u3("th", { scope: "col", children: "Runs" }),
+              /* @__PURE__ */ u3("th", { scope: "col", children: "Tasks" })
+            ] }) }),
+            /* @__PURE__ */ u3("tbody", { children: [...days].reverse().map((d3) => /* @__PURE__ */ u3("tr", { children: [
+              /* @__PURE__ */ u3("th", { scope: "row", children: d3.day === today ? "Today" : shortDate(d3.day) }),
+              /* @__PURE__ */ u3("td", { class: "num", children: d3.focusMs ? words(d3.focusMs) : "–" }),
+              /* @__PURE__ */ u3("td", { class: "num", children: d3.runCount || "–" }),
+              /* @__PURE__ */ u3("td", { class: "num", children: d3.taskCount || "–" })
+            ] }, d3.day)) })
+          ] }) })
+        ] })
+      ] }),
+      /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "patterns-h", children: [
+        /* @__PURE__ */ u3("div", { class: "sec-head", children: /* @__PURE__ */ u3("h2", { id: "patterns-h", children: "Patterns in your log" }) }),
+        ready && /* @__PURE__ */ u3("p", { class: "status minor", children: "A pattern is ready. It shows after your next finished timer." }),
+        seen.length === 0 ? /* @__PURE__ */ u3("div", { class: "empty", children: "Patterns appear here as the log grows: when your focus runs last longest, what happens after a short one, what tends to end them. Each needs at least five entries on both sides of a comparison, so the first usually takes two or three weeks." }) : /* @__PURE__ */ u3("div", { class: "rows", id: "patterns", children: seen.map((p3) => /* @__PURE__ */ u3("div", { class: "row align-top", children: /* @__PURE__ */ u3("div", { class: "grow", children: [
+          /* @__PURE__ */ u3("div", { class: "eyebrow", children: p3.kind }),
+          /* @__PURE__ */ u3("div", { children: p3.text }),
+          /* @__PURE__ */ u3("div", { class: "sub", children: [
+            "Based on ",
+            p3.basis,
+            ", as of ",
+            shortDate(dayKey(p3.at)),
+            "."
+          ] })
+        ] }) }, p3.id)) })
+      ] }),
+      whyTotal >= 3 && /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "why-h", children: [
+        /* @__PURE__ */ u3("div", { class: "sec-head", children: [
+          /* @__PURE__ */ u3("h2", { id: "why-h", children: "What ended your focus runs" }),
+          /* @__PURE__ */ u3("span", { class: "aside", children: [
+            "Last 30 days, ",
+            whyTotal,
+            " with a reason"
+          ] })
+        ] }),
+        /* @__PURE__ */ u3("div", { class: "meters", id: "why-list", children: why.map((w3) => /* @__PURE__ */ u3("div", { class: "meter-row", children: [
+          /* @__PURE__ */ u3("span", { class: "meter-name", children: WHY_LABEL[w3.why] || w3.why }),
+          /* @__PURE__ */ u3(Meter, { value: w3.count, max: why[0].count, label: `${WHY_LABEL[w3.why] || w3.why}: ${w3.count}` }),
+          /* @__PURE__ */ u3("span", { class: "num meter-val", children: w3.count })
+        ] }, w3.why)) })
       ] })
     ] });
   }
@@ -7491,7 +7507,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     function latestEnd(slot, now = Date.now()) {
       const a3 = S2().active[slot];
       if (!a3) return now;
-      return slot === "focus" ? Math.min(now, a3.start + FOCUS_MAX) : now;
+      return slot === "focus" ? Math.min(now, timerStart(a3, now) + FOCUS_MAX) : now;
     }
     function keepGoing(slot, now = Date.now()) {
       const a3 = S2().active[slot];
@@ -7503,12 +7519,13 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     function suggestedEnd(slot, now = Date.now()) {
       const a3 = S2().active[slot];
       if (!a3) return 0;
-      const base2 = a3.confirmed || a3.start;
+      const began = timerStart(a3, now);
+      const base2 = a3.confirmed || began;
       const kept = leftAt(a3.id);
       if (kept > base2 + MIN) return kept;
       const seen = lastSeenBefore();
       if (seen <= base2 + MIN) return 0;
-      const ran = a3.confirmed ? seen - a3.confirmed : slot === "task" ? seen - a3.start - (a3.pausedMs || 0) : seen - a3.start;
+      const ran = a3.confirmed ? seen - a3.confirmed : slot === "task" ? seen - began - (a3.pausedMs || 0) : seen - began;
       if (ran > staleLimit(slot, now)) return 0;
       keepLeftAt(a3.id, seen);
       return seen;
@@ -7677,8 +7694,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     function finishTask({ force = false, endAt = 0, now = Date.now() } = {}) {
       const a3 = S2().active.task;
       if (!a3) return null;
-      const end = endAt || a3.pausedAt || now;
-      const start = timerStart(a3);
+      const end = endAt || timerPausedAt(a3) || now;
+      const start = timerStart(a3, now);
       const ms = Math.max(0, end - start - (a3.pausedMs || 0));
       if (ms < 2e4 && !force) {
         store2.commit(setActive(S2(), "task", null, now), { urgent: true });
@@ -7689,7 +7706,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         rec.steps = closeSteps(a3, ms, end);
         if (currentIndex(rec.steps) >= 0) rec.why = "partway";
       }
-      if (endAt || start !== a3.start) rec.edited = 1;
+      if (endAt || timerGuessed(a3)) rec.edited = 1;
       const out = saveFinished(rec, now);
       out.ids.push(...setActive(S2(), "task", null, now));
       noteAction();
@@ -7701,7 +7718,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       const a3 = S2().active.focus;
       if (!a3) return null;
       const end = endAt || now;
-      const start = timerStart(a3);
+      const start = timerStart(a3, now);
       const ms = Math.max(0, end - start);
       if (ms < MIN_SAVED_MS && !force) {
         store2.commit(setActive(S2(), "focus", null, now), { urgent: true });
@@ -7709,7 +7726,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       }
       const running = S2().active.task;
       const rec = { id: a3.id, kind: "focus", start, end, ...dayFields(end), ms, note: running ? running.desc : "", why: "", target: a3.target };
-      if (endAt || start !== a3.start) rec.edited = 1;
+      if (endAt || timerGuessed(a3)) rec.edited = 1;
       const out = saveFinished(rec, now);
       out.ids.push(...setActive(S2(), "focus", null, now));
       noteAction();
@@ -7728,8 +7745,9 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     function closeStale(slot, endAt, now) {
       const a3 = S2().active[slot];
       if (!a3) return [];
-      const end = Math.max(a3.start + 1e3, Math.min(endAt, now));
-      const rec = slot === "task" ? { id: a3.id, kind: "task", desc: a3.desc, start: a3.start, end, ms: Math.max(0, end - a3.start - (a3.pausedMs || 0)), pausedMs: a3.pausedMs || 0, target: a3.target, edited: 1 } : { id: a3.id, kind: "focus", start: a3.start, end, ms: end - a3.start, note: "", why: "", target: a3.target, edited: 1 };
+      const start = timerStart(a3, now);
+      const end = Math.max(start + 1e3, Math.min(endAt, now));
+      const rec = slot === "task" ? { id: a3.id, kind: "task", desc: a3.desc, start, end, ms: Math.max(0, end - start - (a3.pausedMs || 0)), pausedMs: a3.pausedMs || 0, target: a3.target, edited: 1 } : { id: a3.id, kind: "focus", start, end, ms: end - start, note: "", why: "", target: a3.target, edited: 1 };
       Object.assign(rec, dayFields(end));
       if (slot === "task" && a3.steps && a3.steps.length) rec.steps = closeSteps(a3, rec.ms, end);
       return [...putRec(S2(), rec, now), ...setActive(S2(), slot, null, now)];

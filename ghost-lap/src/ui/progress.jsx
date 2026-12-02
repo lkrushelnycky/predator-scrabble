@@ -13,7 +13,7 @@ import { totals, nextHourMark, week, eased } from '../core/game.js';
 import { shownPatterns, patternReady, WHY_LABEL } from '../core/insights.js';
 import { hasDemo } from '../core/demo.js';
 import { saveTextFile, readTextFile, copyText } from '../platform/files.js';
-import { useApp } from './app.jsx';
+import { useApp, Guard } from './app.jsx';
 import { useNow, ConfirmButton, Meter } from './bits.jsx';
 import { DayColumns } from './charts.jsx';
 import { Icon } from './icons.jsx';
@@ -22,23 +22,8 @@ export function Progress() {
   const { state, store, actions, ui, status } = useApp();
   const now = useNow(60_000);
   const today = dayKey(now);
-  const t = totals(state);
-  const wk = week(state, now);
-  const runs = focusRuns(state);
-  const taskList = tasks(state);
-  const days = dailyTotals(taskList, runs, today, 14);
-  const [table, setTable] = useState(false);
   const [how, setHow] = useState(false);
   const fileRef = useRef(null);
-  const ws = weekSummary(taskList, runs, today);
-  const isEased = eased(state, now);
-  const seen = shownPatterns(state);
-  const ready = patternReady(state, now, { eased: isEased });
-  const why = whyBreakdown(runs, addDays(today, -30));
-  const whyTotal = why.reduce((s, w) => s + w.count, 0);
-  const nextHour = t.runs ? nextHourMark(t.focusMs) : 0;
-  const ahead = ws.thisWeek.focusMs - ws.lastWeekSameDays.focusMs;
-
   const exportBackup = async () => {
     const text = JSON.stringify(store.backup(), null, 1);
     const res = await saveTextFile(`ghost-lap-backup-${today}.json`, text);
@@ -61,126 +46,21 @@ export function Progress() {
     }
   };
 
-  const tiles = [
-    { label: 'Focus time', value: t.runs ? words(t.focusMs) : 'None yet', sub: nextHour ? `${words(nextHour - t.focusMs)} to ${nextHour / HOUR} h` : 'Starts with your first run' },
-    { label: 'Focus runs', n: t.runs, sub: '2 minutes or longer' },
-    { label: 'Tasks finished', n: t.tasks, sub: 'timed start to finish' },
-    { label: 'Habit checks', n: t.checks, sub: 'boxes ticked' },
-    { label: 'Active days', n: t.activeDays, sub: 'a timer or a tick' },
-    { label: 'Weeks made', n: wk.weeksMade, sub: '3 or more active days' },
-  ]
-    // A total is shown from its first one on; none is printed as a zero.
-    .filter((x) => x.value || x.n > 0)
-    .map((x) => (x.value ? x : { ...x, value: String(x.n) }));
-
   return (
     <div class="cols">
       <div class="col">
-        <section class="sec" aria-labelledby="totals-h">
-          <div class="sec-head">
-            <h2 id="totals-h">Totals</h2>
-            <span class="aside">These only go up</span>
-          </div>
-          <div class="tiles">
-            {tiles.map((x) => (
-              <div class="tile" key={x.label}>
-                <div class="tile-label">{x.label}</div>
-                <div class="tile-value">{x.value}</div>
-                <div class="tile-sub">{x.sub}</div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section class="sec" aria-labelledby="days-h">
-          <div class="sec-head">
-            <h2 id="days-h">Focus per day</h2>
-            <span class="aside">Last 14 days</span>
-          </div>
-          {t.runs === 0 ? (
-            <div class="empty">Your focus time per day will be drawn here once you have stopped your first focus run.</div>
-          ) : (
-            <>
-              <DayColumns days={days} today={today} />
-              <p class="small muted">
-                This week so far: {ws.thisWeek.focusMs ? `${words(ws.thisWeek.focusMs)} of focus` : 'no focus runs yet'}
-                {ws.thisWeek.taskCount ? `, ${ws.thisWeek.taskCount} ${ws.thisWeek.taskCount === 1 ? 'task' : 'tasks'}` : ''}.
-                {ahead > 0 && ws.lastWeekSameDays.focusMs > 0 ? ` That is ${words(ahead)} more than by this point last week.` : ''}
-              </p>
-              <button type="button" class="link" aria-expanded={table ? 'true' : 'false'} onClick={() => setTable(!table)}>
-                {table ? 'Hide the table' : 'Show as a table'}
-              </button>
-              {table && (
-                <div class="table-wrap">
-                  <table class="table" id="days-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Day</th>
-                        <th scope="col">Focus</th>
-                        <th scope="col">Runs</th>
-                        <th scope="col">Tasks</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {[...days].reverse().map((d) => (
-                        <tr key={d.day}>
-                          <th scope="row">{d.day === today ? 'Today' : shortDate(d.day)}</th>
-                          <td class="num">{d.focusMs ? words(d.focusMs) : '–'}</td>
-                          <td class="num">{d.runCount || '–'}</td>
-                          <td class="num">{d.taskCount || '–'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </>
-          )}
-        </section>
-
-        <section class="sec" aria-labelledby="patterns-h">
-          <div class="sec-head">
-            <h2 id="patterns-h">Patterns in your log</h2>
-          </div>
-          {ready && <p class="status minor">A pattern is ready. It shows after your next finished timer.</p>}
-          {seen.length === 0 ? (
-            <div class="empty">
-              Patterns appear here as the log grows: when your focus runs last longest, what happens after a short one, what tends to end them. Each needs at least five entries on both sides of a comparison, so the first usually takes two or three weeks.
-            </div>
-          ) : (
-            <div class="rows" id="patterns">
-              {seen.map((p) => (
-                <div class="row align-top" key={p.id}>
-                  <div class="grow">
-                    <div class="eyebrow">{p.kind}</div>
-                    <div>{p.text}</div>
-                    <div class="sub">
-                      Based on {p.basis}, as of {shortDate(dayKey(p.at))}.
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {whyTotal >= 3 && (
-          <section class="sec" aria-labelledby="why-h">
-            <div class="sec-head">
-              <h2 id="why-h">What ended your focus runs</h2>
-              <span class="aside">Last 30 days, {whyTotal} with a reason</span>
-            </div>
-            <div class="meters" id="why-list">
-              {why.map((w) => (
-                <div class="meter-row" key={w.why}>
-                  <span class="meter-name">{WHY_LABEL[w.why] || w.why}</span>
-                  <Meter value={w.count} max={why[0].count} label={`${WHY_LABEL[w.why] || w.why}: ${w.count}`} />
-                  <span class="num meter-val">{w.count}</span>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+        {/* The totals, the chart and the patterns are worked out from the
+            whole log. If one of them cannot be drawn, the backup and erase
+            controls in the other column must still be there. */}
+        <Guard
+          fallback={
+            <p class="muted" id="figures-error" role="alert">
+              These figures could not be drawn. Your data is kept, and a backup can still be exported.
+            </p>
+          }
+        >
+          <Figures now={now} />
+        </Guard>
       </div>
 
       <div class="col">
@@ -316,5 +196,147 @@ export function Progress() {
         </section>
       </div>
     </div>
+  );
+}
+
+/** Everything on Progress that is worked out from the log. */
+function Figures({ now }) {
+  const { state } = useApp();
+  const today = dayKey(now);
+  const t = totals(state);
+  const wk = week(state, now);
+  const runs = focusRuns(state);
+  const taskList = tasks(state);
+  const days = dailyTotals(taskList, runs, today, 14);
+  const [table, setTable] = useState(false);
+  const ws = weekSummary(taskList, runs, today);
+  const isEased = eased(state, now);
+  const seen = shownPatterns(state);
+  const ready = patternReady(state, now, { eased: isEased });
+  const why = whyBreakdown(runs, addDays(today, -30));
+  const whyTotal = why.reduce((s, w) => s + w.count, 0);
+  const nextHour = t.runs ? nextHourMark(t.focusMs) : 0;
+  const ahead = ws.thisWeek.focusMs - ws.lastWeekSameDays.focusMs;
+
+  const tiles = [
+    { label: 'Focus time', value: t.runs ? words(t.focusMs) : 'None yet', sub: nextHour ? `${words(nextHour - t.focusMs)} to ${nextHour / HOUR} h` : 'Starts with your first run' },
+    { label: 'Focus runs', n: t.runs, sub: '2 minutes or longer' },
+    { label: 'Tasks finished', n: t.tasks, sub: 'timed start to finish' },
+    { label: 'Habit checks', n: t.checks, sub: 'boxes ticked' },
+    { label: 'Active days', n: t.activeDays, sub: 'a timer or a tick' },
+    { label: 'Weeks made', n: wk.weeksMade, sub: '3 or more active days' },
+  ]
+    // A total is shown from its first one on; none is printed as a zero.
+    .filter((x) => x.value || x.n > 0)
+    .map((x) => (x.value ? x : { ...x, value: String(x.n) }));
+
+  return (
+    <>
+        <section class="sec" aria-labelledby="totals-h">
+          <div class="sec-head">
+            <h2 id="totals-h">Totals</h2>
+            <span class="aside">These only go up</span>
+          </div>
+          <div class="tiles">
+            {tiles.map((x) => (
+              <div class="tile" key={x.label}>
+                <div class="tile-label">{x.label}</div>
+                <div class="tile-value">{x.value}</div>
+                <div class="tile-sub">{x.sub}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section class="sec" aria-labelledby="days-h">
+          <div class="sec-head">
+            <h2 id="days-h">Focus per day</h2>
+            <span class="aside">Last 14 days</span>
+          </div>
+          {t.runs === 0 ? (
+            <div class="empty">Your focus time per day will be drawn here once you have stopped your first focus run.</div>
+          ) : (
+            <>
+              <DayColumns days={days} today={today} />
+              <p class="small muted">
+                This week so far: {ws.thisWeek.focusMs ? `${words(ws.thisWeek.focusMs)} of focus` : 'no focus runs yet'}
+                {ws.thisWeek.taskCount ? `, ${ws.thisWeek.taskCount} ${ws.thisWeek.taskCount === 1 ? 'task' : 'tasks'}` : ''}.
+                {ahead > 0 && ws.lastWeekSameDays.focusMs > 0 ? ` That is ${words(ahead)} more than by this point last week.` : ''}
+              </p>
+              <button type="button" class="link" aria-expanded={table ? 'true' : 'false'} onClick={() => setTable(!table)}>
+                {table ? 'Hide the table' : 'Show as a table'}
+              </button>
+              {table && (
+                <div class="table-wrap">
+                  <table class="table" id="days-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Day</th>
+                        <th scope="col">Focus</th>
+                        <th scope="col">Runs</th>
+                        <th scope="col">Tasks</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...days].reverse().map((d) => (
+                        <tr key={d.day}>
+                          <th scope="row">{d.day === today ? 'Today' : shortDate(d.day)}</th>
+                          <td class="num">{d.focusMs ? words(d.focusMs) : '–'}</td>
+                          <td class="num">{d.runCount || '–'}</td>
+                          <td class="num">{d.taskCount || '–'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
+        <section class="sec" aria-labelledby="patterns-h">
+          <div class="sec-head">
+            <h2 id="patterns-h">Patterns in your log</h2>
+          </div>
+          {ready && <p class="status minor">A pattern is ready. It shows after your next finished timer.</p>}
+          {seen.length === 0 ? (
+            <div class="empty">
+              Patterns appear here as the log grows: when your focus runs last longest, what happens after a short one, what tends to end them. Each needs at least five entries on both sides of a comparison, so the first usually takes two or three weeks.
+            </div>
+          ) : (
+            <div class="rows" id="patterns">
+              {seen.map((p) => (
+                <div class="row align-top" key={p.id}>
+                  <div class="grow">
+                    <div class="eyebrow">{p.kind}</div>
+                    <div>{p.text}</div>
+                    <div class="sub">
+                      Based on {p.basis}, as of {shortDate(dayKey(p.at))}.
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {whyTotal >= 3 && (
+          <section class="sec" aria-labelledby="why-h">
+            <div class="sec-head">
+              <h2 id="why-h">What ended your focus runs</h2>
+              <span class="aside">Last 30 days, {whyTotal} with a reason</span>
+            </div>
+            <div class="meters" id="why-list">
+              {why.map((w) => (
+                <div class="meter-row" key={w.why}>
+                  <span class="meter-name">{WHY_LABEL[w.why] || w.why}</span>
+                  <Meter value={w.count} max={why[0].count} label={`${WHY_LABEL[w.why] || w.why}: ${w.count}`} />
+                  <span class="num meter-val">{w.count}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+    </>
   );
 }
