@@ -699,7 +699,11 @@ async function localOnly() {
     ok(after.tasks.some((t) => t.id === taskId) && after.runs.some((r) => r.id === runId), 'task and focus run are back after the reload');
     ok(after.habits.some((h) => h.id === habitId) && after.checks.length === 1, 'habit and its check are back after the reload');
     ok(after.active.focus && after.active.focus.start === before.active.focus.start, 'the running focus timer is still running after the reload');
-    same({ ...after, status: 0 }, { ...before, status: 0 }, 'state after the reload');
+    // Going off screen, a running timer notes the time (so a device that finds it left on can offer
+    // that as its end). Everything else is as it was.
+    ok(after.active.focus.seen >= before.active.focus.start, 'the running timer has noted when the page was last on screen');
+    const plain = (s) => ({ ...s, status: 0, active: { ...s.active, focus: { ...s.active.focus, seen: 0 }, focusU: 0 } });
+    same(plain(after), plain(before), 'state after the reload');
     ok(await page.locator('#focus-stop').count(), 'the running timer is on screen after the reload');
     same(page.errors, [], 'console errors');
     await ctx.close();
