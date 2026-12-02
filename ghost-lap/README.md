@@ -56,6 +56,18 @@ timer and tags the entry "edited".
 None of the account saving has been run against the real store yet, only
 against a stand-in written from its documentation (`test/e2e/sync.e2e.cjs`).
 
+Known limits between two devices:
+
+- A device that was offline can stop a timer that another device has
+  already stopped and replaced. Its stop then wins: the newer timer is
+  cleared and the earlier run takes the later length. The run can be
+  shortened on its card; the cleared timer cannot be brought back.
+- If the store never answered the clock question, a task paused on one
+  device and resumed on another is off by the difference between their
+  clocks, and is tagged "edited" where the page can tell.
+- While a card is open, the button on a toast above it (Undo, Save anyway)
+  can be tapped but not reached with the Tab key.
+
 The app cannot send notifications. Put it where work starts: on the phone's
 home screen, and as the page the laptop browser opens on.
 
@@ -119,21 +131,28 @@ next one by more than twice what a win tightens it, and the target after a
 miss is never harder than the one just missed. After two misses in a row on
 the same kind of task, the target is set a little over the slower of your
 last two of that kind, and names it. Misses on other kinds of task do not
-trigger this. When three or more tasks in a row miss, whatever their kind,
-the next target of any kind comes from the slow end of that kind's own
-recent times; if the misses run into a second day it is lifted further, by
-how far those tasks ran over. After two misses
+trigger this. When the last few tasks, whatever their kind, have run well
+over their usual times (three misses in a row start it), the next target
+of any kind comes from the slow end of that kind's own recent times. If
+the slow tasks run into a second day it is lifted further: to a little
+over that kind's own latest time if it has been done since, by name, and
+otherwise by how far the other kinds ran over, and the line under it says
+so. This does not end with one win; it ends when the times come back.
+After two misses
 in a row on focus runs, the target comes down to what your last few runs
 reached. After three or more days away the first focus target is five
 minutes or less. "Away" is measured against your own rhythm: the regular
 gap in a Tuesday-and-Thursday week is a schedule, not an absence.
 
 Focus targets are whole minutes, so the Start button shows exactly what is
-raced. They do not go under five minutes, with three exceptions that only
-make them easier: for someone whose runs are shorter than that they come
-down as far as two minutes; the first run back after a week or more away is
-three minutes, or two after three weeks; and after the app has been opened
-several times with nothing started, the target is two minutes. The line
+raced. They do not go under five minutes, with these exceptions, all of
+which only make them easier: for someone whose runs are shorter than that
+they come down as far as two minutes; after two misses in a row, or a run
+that has just ended well short, the target can come down to a little over
+that last run; the first run back after a week or more away is three
+minutes, or two after three weeks, and the next few stay small; and after
+the app has been opened several times with nothing started, the target is
+two minutes. The line
 under the button always says where the number came from; it names a source,
 never a cause.
 
@@ -180,7 +199,9 @@ ended, and offers the time the app was last on screen. For a focus run
 minutes and at most four hours; this stopwatch ends when you get
 distracted, which is exactly when nobody presses Stop. Until the row is
 answered the timer does not count as activity today. A focus run of more
-than five hours is only saved with a real end time. A task that comes in at under half your quickest of
+than five hours is only saved with a real end time, whatever was answered
+before. When the page goes off screen a running timer notes the time, so
+another device that finds it left on can offer the same end. A task that comes in at under half your quickest of
 its kind is saved, but its card asks whether it was finished or stopped
 partway, and until that is answered it sets no record and is left out of
 comparisons and targets. A task with steps that is finished before its

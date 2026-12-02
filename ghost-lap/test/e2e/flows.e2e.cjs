@@ -1092,6 +1092,8 @@ async function staleTimers(browser, env, full) {
         await shot(page, `stale-second-visit-board-${env.file}`);
         assert.ok(Math.abs(s.log[0].ms - 13 * MIN) < 5000, `the old run was logged as ${(s.log[0].ms / MIN).toFixed(1)} min and the all-time board reads "${await txt(page, '#board')}"; the row had read "${row}"`);
         assert.equal(s.log[0].edited, 1);
+        // The app answered the question for the person, so it says what it logged.
+        assert.match((await toasts(page)).join(' | '), /Logged as 13:0\d, ending Wed 18 Nov, 14:13\. It is tagged as edited\./);
       },
     );
     await ctx.close();
@@ -3149,6 +3151,33 @@ async function honesty(browser, env) {
     await ctx.close();
   }
 
+  // A timer left on after midnight: a time is printed with its calendar date
+  // (the app's own day turns at 04:00), and the box takes the times the row names.
+  {
+    const { ctx, page, errors } = await open(browser, env, { time: '2026-11-19T01:30:00-05:00' });
+    allErrors.push(errors);
+    await page.click('#focus-start');
+    await page.waitForSelector('#focus-stop');
+    await page.clock.fastForward('20:00');
+    await page.waitForTimeout(300);
+    await leaveFor(page, '08:10:00');
+    await check(`${tag}: a run started at 01:30 and found at 10:00 the same morning is not dated the day before`, async () => {
+      await page.waitForSelector('#stale-focus');
+      assert.match(await txt(page, '#stale-focus p'), /^A focus run has been running since 01:30\. When did it end\?$/);
+      assert.match(await txt(page, '#stale-focus-seen'), /^01:50, when this was last on screen$/);
+      await page.locator('#stale-focus .chip', { hasText: 'Pick a time' }).click();
+      await page.waitForSelector('#stale-end-focus');
+      assert.equal(await page.getAttribute('#stale-end-focus', 'min'), '2026-11-19T01:30');
+      await page.fill('#stale-end-focus', '2026-11-19T01:45');
+      await page.locator('#stale-focus button', { hasText: 'Set' }).click();
+      await page.waitForSelector('#stale-focus', { state: 'detached' });
+      assert.match((await toasts(page)).join(' | '), /Logged as 1[45]:\d\d, ending 01:45\. It is tagged as edited\./);
+      await tab(page, 'Boards');
+      assert.match(await txt(page, '#log'), /Focus run today, 01:45/);
+    });
+    await ctx.close();
+  }
+
   // A timer the app is asking about is not activity today: the week is not
   // shown as made and then taken back.
   {
@@ -3244,6 +3273,8 @@ async function honesty(browser, env) {
     await check(`${tag}: "Finished" gives the record it had earned, and the card then reads like any other`, async () => {
       await page.click('#ask-finished');
       await page.waitForSelector('#result-ask', { state: 'detached' });
+      // The two buttons are gone: focus moves to the row that took their place.
+      await page.waitForFunction(() => Boolean(document.activeElement && document.activeElement.closest('#result .why')), null, { timeout: 3000 });
       assert.match(await txt(page, '#result-find'), /Fastest of your 11 tasks of this kind\./);
       assert.match(await txt(page, '#result-compare'), /under the target/);
       const rec = (await snap(page)).log.find((r) => r.desc === 'Stats problem set 11');
