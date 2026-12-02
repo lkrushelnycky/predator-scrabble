@@ -364,19 +364,29 @@ test('one slow afternoon moves other kinds to the slow end of their own times; a
   assert.equal(before.basis, 'ghost');
   // The afternoon: three kinds, each far past its target.
   ['Laundry', 'Spanish vocab', 'Chem lab report'].forEach((kind, i) => runTask(app, kind, 80, day + i * 90 * MIN));
-  assert.deepEqual(Object.keys(targets.slide(tasks(app.state))), ['by', 'days']);
+  assert.deepEqual(Object.keys(targets.slide(tasks(app.state))), ['by', 'days', 'since']);
   assert.equal(targets.slide(tasks(app.state)).days, 1);
   const same = A.offerTask('Reply to emails', day + 6 * HOUR).target;
-  assert.ok(same.ms > before.ms && same.ms <= slowest, `${same.ms / MIN} min: eased, and no longer than the slowest email session on record (${slowest / MIN})`);
+  assert.ok(same.ms >= before.ms && same.ms <= slowest, `${same.ms / MIN} min: at the slow end, and no longer than the slowest email session on record (${slowest / MIN})`);
+  assert.equal(same.ms, slowest, 'the slowest of its own recent times');
   assert.equal(same.basis, 'ghost', 'still one of the person’s own entries');
   // The next day goes the same way.
   runTask(app, 'Laundry', 85, day + DAY);
   assert.equal(targets.slide(tasks(app.state)).days, 2);
   const lifted = A.offerTask('Reply to emails', day + DAY + 3 * HOUR).target;
   assert.ok(lifted.ms > slowest, `${lifted.ms / MIN} min`);
-  assert.equal(targetSource(lifted, time.dayKey(day + DAY)), 'Set from your recent times');
-  // One win of any kind ends it.
-  runTask(app, 'Spanish vocab', 20, day + DAY + 4 * HOUR);
+  assert.equal(targetSource(lifted, time.dayKey(day + DAY)), 'Set from your last few tasks, of any kind');
+  // A kind that has been done since the slide began is set from its own
+  // latest time, by name, not from the other kinds.
+  const laundry = A.offerTask('Laundry', day + DAY + 3 * HOUR).target;
+  assert.equal(laundry.ms, Math.round(1.15 * 85 * MIN));
+  assert.equal(targetSource(laundry, time.dayKey(day + DAY)), 'A little over \u2018Laundry\u2019, today');
+  // One win under an eased target does not end it: that says the easing fits.
+  const won = runTask(app, 'Reply to emails', 30, day + DAY + 4 * HOUR);
+  assert.equal(beatTarget(won.out.rec), true);
+  assert.ok(targets.slide(tasks(app.state)), 'still sliding after one win');
+  // It ends when the times come back.
+  for (let i = 0; i < 4; i++) runTask(app, ['Spanish vocab', 'Laundry', 'Chem lab report', 'Reply to emails'][i], [31, 30, 32, 12][i], day + 2 * DAY + i * 2 * HOUR);
   assert.equal(targets.slide(tasks(app.state)), null);
 });
 
@@ -424,8 +434,8 @@ test('when every kind of task slows down at once, long runs of misses stay rare'
   }
   const mean = longest.reduce((s, v) => s + v, 0) / longest.length;
   const sixPlus = longest.filter((n) => n >= 6).length;
-  assert.ok(mean <= 4.3, `mean longest run of misses ${mean.toFixed(2)}: ${longest.join(' ')}`);
-  assert.ok(sixPlus <= 6, `${sixPlus} of 30 people had six or more misses in a row: ${longest.join(' ')}`);
+  assert.ok(mean <= 4.2, `mean longest run of misses ${mean.toFixed(2)}: ${longest.join(' ')}`);
+  assert.ok(sixPlus <= 4, `${sixPlus} of 30 people had six or more misses in a row: ${longest.join(' ')}`);
 });
 
 // ------------------------------------------------------------------ the week, the day, example data
@@ -476,4 +486,58 @@ test('removing the example data also removes what it made true of the person’s
   assert.equal(mine.length, 2);
   assert.ok(mine.every((r) => !r.find && !r.pattern));
   assert.equal(result.taskResult(app.state, app.actions.getRec(task.rec.id)).compare, 'Nothing similar logged before.');
+});
+
+test('with thirty kinds of task, a slowdown of everything still leaves most targets within reach', () => {
+  // Each kind comes round every ten days, so no kind can lean on its own
+  // recent times: the easing has to come from the other kinds and must not
+  // end with one win.
+  const med = [45, 15, 35, 20, 70, 25, 18, 40, 30, 55, 22, 12, 16, 50, 65, 48, 35, 42, 14, 60, 75, 18, 24, 20, 6, 10, 28, 8, 9, 26];
+  const names = med.map((_, i) => `Kind ${String.fromCharCode(65 + (i % 26))}${i >= 26 ? 'x' : ''} ${['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'][i % 6]}${i}`);
+  let won = 0;
+  let total = 0;
+  const longest = [];
+  for (let seed = 1; seed <= 6; seed++) {
+    let a = (seed * 104729) >>> 0;
+    const rand = () => {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const gauss = () => {
+      let u = 0;
+      while (u === 0) u = rand();
+      return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rand());
+    };
+    const t0 = at(2026, 1, 5, 9, 0);
+    const app = fresh(t0);
+    let k = 0;
+    let best = 0;
+    let cur = 0;
+    for (let d = 0; d < 70; d++) {
+      let t = t0 + d * DAY;
+      for (let i = 0; i < 3; i++) {
+        const j = k++ % 30;
+        const minutes = Math.max(1, (d >= 60 ? 2 : 1) * med[j] * Math.exp(0.3 * gauss()));
+        let rec = runTask(app, names[j], minutes, t).out.rec;
+        if (rec.ask === 'short') {
+          app.actions.confirmShort(rec.id, true, rec.end + 1000);
+          rec = app.actions.getRec(rec.id);
+        }
+        const beat = beatTarget(rec);
+        if (d >= 60 && beat !== null) {
+          total++;
+          if (beat) {
+            won++;
+            cur = 0;
+          } else best = Math.max(best, ++cur);
+        }
+        t = rec.end + 10 * MIN;
+      }
+    }
+    longest.push(best);
+  }
+  assert.ok(won / total >= 0.5, `${won} of ${total} targets beaten in the ten days after everything slowed down`);
+  assert.ok(Math.max(...longest) <= 7, `longest runs of misses: ${longest.join(' ')}`);
 });

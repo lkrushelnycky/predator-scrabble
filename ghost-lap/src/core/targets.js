@@ -28,6 +28,9 @@
 //   harder true when the person swapped to the harder option themselves
 //   eased  true when it was set while targets were being eased
 //   days   14 when a worked-out target used only the last 14 days
+//   usual  the usual time of the kind when the target was set, kept on a
+//          target set during a slide across kinds (see slide())
+//   wide   true when it was lifted by how far tasks of other kinds ran over
 //   over   true when it is a little over one earlier time of the kind: the
 //          only one there is, or the slower of the last two while the target
 //          is held (ghostDesc and ghostDay then name that entry)
@@ -122,28 +125,44 @@ export function recentRecord(recs, n = 8) {
 const usable = comparable;
 
 /**
- * A slide across every kind of task: the last three or more counted tasks
- * all missed their targets. Returns null, or { by, days }:
- *   by    how far those tasks overran: the middle ratio of time to target,
- *         plus a quarter, between 1.15 and 2.5
- *   days  how many days the misses fall on
+ * A slide across every kind of task: the last few tasks, whatever their
+ * kind, have run well over their usual times. It starts when the last three
+ * counted tasks all missed their targets, and it lasts for as long as the
+ * last five ran, in the middle, 1.4 times their usual length or more. It
+ * does not end with one win: under an eased target a win says the easing
+ * fits, not that the slide is over. It ends when the times come back, or
+ * when each kind's own recent times have become its usual ones.
+ * Returns null, or { by, days, since }:
+ *   by     how far the last five ran over their usual times (the middle
+ *          ratio, plus 15%, between 1.15 and 2.5)
+ *   days   how many days the slow ones among them fall on
+ *   since  when the earliest slow one among them ended
  * taskTarget then eases the next target of any kind: after one bad
  * afternoon to the slow end of that kind's own recent times, and once the
- * misses run into a second day by `by` (see there). `recs` is oldest first.
+ * slow tasks run into a second day by more (see there). `recs` is oldest
+ * first. The usual time of a task is stored with a target set during a
+ * slide; for others it is taken as the target less 15%, which is about
+ * where a target sits.
  */
 export function slide(recs) {
-  const run = [];
-  for (let i = recs.length - 1; i >= 0; i--) {
+  const last = [];
+  for (let i = recs.length - 1; i >= 0 && last.length < 5; i--) {
     const rec = recs[i];
     if (!counts(rec)) continue;
     const win = beatTarget(rec);
     if (win === null || (!win && rec.target.harder)) continue;
-    if (win) break;
-    run.push(rec);
+    const usual = rec.target.usual > 0 ? rec.target.usual : rec.target.ms / 1.15;
+    last.push({ win, over: rec.ms / usual, day: dayOf(rec), end: rec.end });
   }
-  if (run.length < 3) return null;
-  const over = median(run.slice(0, 5).map((r) => r.ms / r.target.ms));
-  return { by: Math.min(2.5, Math.max(1.15, 1.25 * over)), days: new Set(run.map(dayOf)).size };
+  if (last.length < 3) return null;
+  const over = median(last.map((x) => x.over));
+  if (!last.slice(0, 3).every((x) => !x.win) && over < 1.4) return null;
+  const slow = last.filter((x) => x.over >= 1.15);
+  return {
+    by: Math.min(2.5, Math.max(1.15, 1.15 * over)),
+    days: new Set(slow.map((x) => x.day)).size,
+    since: slow.length ? Math.min(...slow.map((x) => x.end)) : last[0].end,
+  };
 }
 
 // The target of the most recent counted record, if that record missed it;
@@ -217,12 +236,14 @@ function taskPool(similar, today, recentOnly) {
  *               more the target comes from the slow end of the last 14
  *               days. Misses on other kinds of task do not count: one slow
  *               afternoon must not loosen every target there is.
- *   opts.slide  from slide(taskList): three or more tasks in a row, of any
- *               kind, have missed. The target then comes from the slow end
- *               of this kind's recent times (a real entry where one sits
- *               there). Once the misses run into a second day it is also
- *               at least the kind's usual time times `slide.by`: by then
- *               the kind's own earlier times are from a better stretch.
+ *   opts.slide  from slide(taskList): the last few tasks, of any kind, have
+ *               run well over. The target then comes from the slow end of
+ *               this kind's recent times (a real entry where one sits
+ *               there). Once the slow tasks run into a second day it is
+ *               lifted further: to a little over this kind's own latest
+ *               time if it has been done since the slide began (by name),
+ *               else to its usual time times `slide.by`. By then the kind's
+ *               earlier times are from a better stretch.
  *   opts.unlike pairs marked "not similar" (see similarity.js)
  *   opts.lastGhostId  the previous target's entry, to avoid repeating it
  * Returns { target, similar, pool, usualMs, harder, count, matches }:
@@ -327,12 +348,26 @@ export function taskTarget(desc, taskList, now, opts = {}) {
     }
   }
   // A slide that has run into a second day: a kind that has not itself
-  // been missed twice yet is lifted too, to its usual time times how far
-  // the recent tasks overran.
+  // been missed twice yet is lifted too. If it has been done since the
+  // slide began, to a little over that time, by name; else to its usual
+  // time times how far the recent tasks of other kinds overran.
   if (sliding && sliding.days >= 2) {
-    const lift = Math.round((usualMs * sliding.by) / 1000) * 1000;
-    if (lift > target.ms) target = { ms: lift, basis: 'scaled', eased: true };
+    const own = recent.filter(usable)[0];
+    // Done since the slide began: after its first slow task, or itself
+    // started under a slide not long ago.
+    const during = own && (own.end >= sliding.since || (own.target && own.target.usual > 0 && ageDays(own, today) <= 14));
+    if (during) {
+      const ms = Math.round(1.15 * own.ms);
+      if (ms > target.ms) target = { ms, basis: 'capped', eased: true, over: true, ghostDesc: own.desc || '', ghostDay: dayOf(own) };
+    } else {
+      const ms = Math.round((usualMs * sliding.by) / 1000) * 1000;
+      if (ms > target.ms) target = { ms, basis: 'scaled', eased: true, wide: true };
+    }
   }
+  // The usual time goes with a target set during a slide, so that the next
+  // look at the slide measures the task against it and not against a
+  // target that was itself lifted.
+  if (sliding) target = { ...target, usual: usualMs };
   // The target after a miss is never harder than the one just missed: the
   // next slower real entry, or failing that the same time again.
   const missed = lastMissed(recent);
@@ -607,6 +642,7 @@ export function targetSource(target, today) {
         const when = relDay(target.ghostDay, today);
         return target.ghostDesc ? `A little over \u2018${target.ghostDesc}\u2019, ${when}` : `A little over your time ${when}`;
       }
+      if (target.wide) return 'Set from your last few tasks, of any kind';
       return target.eased && target.days === 14 ? 'Set from your last 14 days' : 'Set from your recent times';
   }
 }
