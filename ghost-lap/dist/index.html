@@ -34,6 +34,7 @@
   --accent: #ffb21f;          /* fills: buttons, the "you" marker */
   --accent-ink: #12162a;      /* text on an accent fill */
   --accent-text: #a85600;     /* accent used as text or thin strokes */
+  --toast-action: #ffb21f;    /* a toast's button, read against --ink, not --bg */
   --accent-wash: #fff3d6;
   --ghost: #5468e0;
   --ghost-text: #4356c9;
@@ -74,6 +75,7 @@
     --accent: #ffb21f;
     --accent-ink: #12162a;
     --accent-text: #ffb21f;
+    --toast-action: #a85600;
     --accent-wash: #2f2713;
     --ghost: #7f90f0;
     --ghost-text: #9aa8ff;
@@ -105,6 +107,7 @@
   --accent: #ffb21f;
   --accent-ink: #12162a;
   --accent-text: #ffb21f;
+  --toast-action: #a85600;
   --accent-wash: #2f2713;
   --ghost: #7f90f0;
   --ghost-text: #9aa8ff;
@@ -175,6 +178,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--ink-3);
+  overflow-wrap: anywhere; /* the focus heading quotes the running task */
 }
 
 .muted { color: var(--ink-2); }
@@ -185,7 +189,9 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 
 .app { min-height: 100%; display: flex; flex-direction: column; }
 
-.top {
+/* Named for the one element it styles. As ".top" this rule also matched
+   every "row top", which made those rows sticky, above the tab bar. */
+.topbar {
   position: sticky;
   top: env(safe-area-inset-top, 0px);
   z-index: 20;
@@ -322,7 +328,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   border-bottom: 1px solid var(--line);
   min-width: 0;
 }
-.row .grow { flex: 1; min-width: 0; }
+.row .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; } /* holds what was typed: a task, a habit, a pattern that quotes one */
 .row .title { font-weight: 600; overflow-wrap: anywhere; }
 .row .sub { font-size: 13px; color: var(--ink-2); }
 button.row { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line); text-align: left; }
@@ -407,8 +413,11 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 .chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 .chip[aria-pressed="true"] .t { color: inherit; opacity: 0.7; }
 
+/* The options share the width, and each keeps its label on one line. When
+   they do not all fit (four windows on Boards at 320px), they go on to a
+   second row inside the box. */
 .seg {
-  display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  display: inline-flex; flex-wrap: wrap; row-gap: 3px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -416,6 +425,7 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
   max-width: 100%;
 }
 .seg button {
+  flex: 1 1 0;
   border: 0; background: none; border-radius: 7px;
   min-height: 34px; padding: 0 12px;
   font-size: 13px; font-weight: 700; color: var(--ink-2); white-space: nowrap;
@@ -462,7 +472,10 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 }
 .sheet {
   width: min(100%, 560px);
-  max-height: min(92%, 860px);
+  /* The last term keeps room above the sheet, below the status bar, for one
+     toast of two lines (61px) with 8px above and below it: see
+     `.scrim ~ .toasts`. */
+  max-height: min(92%, 860px, calc(100% - 76px - env(safe-area-inset-top, 0px)));
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--surface);
@@ -478,12 +491,26 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
   animation: rise 0.26s cubic-bezier(0.2, 0.9, 0.25, 1) both;
 }
 .sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.sheet-head h2 { font-family: var(--font-display); font-weight: 800; font-size: 24px; letter-spacing: 0.04em; text-transform: uppercase; line-height: 1.05; }
+/* The title can be one long word (a pasted link). It wraps, and the close
+   button keeps its place and size. */
+.sheet-head > div { min-width: 0; }
+.sheet-head h2 { font-family: var(--font-display); font-weight: 800; font-size: 24px; letter-spacing: 0.04em; text-transform: uppercase; line-height: 1.05; overflow-wrap: anywhere; }
+.sheet-head .btn { flex: none; }
 .sheet-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .sheet-actions .btn { flex: 1 1 140px; }
 @media (min-width: 640px) {
   .scrim { align-items: center; padding: 24px; }
-  .sheet { border-radius: 20px; border-bottom: 1px solid var(--line); padding-bottom: 20px; }
+  /* Centred, the sheet gets half of the spare height above it, under the
+     24px of padding. In a short window (a phone on its side) that is room
+     for a toast of one line, which is what a toast is at this width. */
+  .sheet {
+    max-height: min(92%, 860px, calc(100% - 68px - 2 * env(safe-area-inset-top, 0px)));
+    border-radius: 20px; border-bottom: 1px solid var(--line); padding-bottom: 20px;
+  }
+}
+/* A taller window has the room for a toast of two lines, as a phone has. */
+@media (min-width: 640px) and (min-height: 700px) {
+  .sheet { max-height: min(92%, 860px, calc(100% - 104px - 2 * env(safe-area-inset-top, 0px))); }
 }
 
 .toasts {
@@ -504,8 +531,25 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
   max-width: min(100%, 460px);
   animation: rise 0.22s ease both;
 }
-.toast button { background: none; border: 0; color: var(--accent); font-weight: 800; padding: 4px; }
+.toast > span { min-width: 0; overflow-wrap: anywhere; } /* can quote a habit name */
+.toast button { flex: none; background: none; border: 0; color: var(--toast-action); font-weight: 800; padding: 4px; white-space: nowrap; }
+/* The page's focus ring colour is set for --bg. This ring sits on --ink. */
+.toast button:focus-visible { outline-color: currentColor; }
 @media (min-width: 860px) { .toasts { bottom: 24px; } }
+/* While a sheet is open, the bottom of the screen holds the sheet's own
+   controls, so toasts go to the top, below the status bar. They start in
+   line with the sheet's text and stop before the column of its close button.
+   The sheet is at most 560px wide and centred. Its close button is 44px
+   wide and 20px from its right edge. The `~` works because the sheet's
+   .scrim comes before .toasts in the page. */
+.scrim ~ .toasts {
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  bottom: auto;
+  padding-left: max(var(--gutter-l), calc((100% - 560px) / 2 + 20px));
+  padding-right: calc(max(0px, (100% - 560px) / 2) + max(20px, env(safe-area-inset-right, 0px)) + 52px);
+}
+.scrim ~ .toasts .toast { animation-name: drop; }
+@keyframes drop { from { opacity: 0; transform: translateY(-16px); } }
 
 /* ------------------------------------------------------------------ home */
 
@@ -525,7 +569,7 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
   text-wrap: balance;
   max-width: 34ch;
 }
-.status.small { font-size: 15px; max-width: none; }
+.status.minor { font-size: 15px; max-width: none; }
 
 .start-form { display: flex; flex-direction: column; gap: 8px; }
 .start-row { display: flex; gap: 8px; align-items: stretch; min-width: 0; }
@@ -537,6 +581,7 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
   display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; justify-content: space-between;
   font-size: 13px; color: var(--ink-2); line-height: 1.4;
 }
+.source > span { min-width: 0; overflow-wrap: anywhere; } /* quotes task and step names */
 .source strong { color: var(--ink); font-weight: 700; }
 .source .links { display: inline-flex; gap: 14px; flex-wrap: wrap; }
 
@@ -550,6 +595,7 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 .chips.scroll .chip { flex: none; max-width: 240px; }
 .chip svg { flex: none; color: var(--ink-3); }
 .chip.queued { border-color: var(--ghost); background: var(--ghost-wash); }
+.chip.queued .t { color: var(--ink-2); } /* --ink-3 is 4.4:1 on the wash */
 .chip.ghosty { border-style: dashed; color: var(--ink-2); }
 .chip.day { min-width: 52px; justify-content: center; }
 @media (min-width: 860px) {
@@ -604,7 +650,7 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 .track.past { background: var(--surface-2); }
 .track.past > i { background: var(--line-strong); }
 
-.mark-line { font-size: 15px; font-weight: 600; min-height: 1.45em; text-wrap: pretty; }
+.mark-line { font-size: 15px; font-weight: 600; min-height: 1.45em; text-wrap: pretty; overflow-wrap: anywhere; }
 .mark-line.faint { font-weight: 500; font-size: 13px; }
 .race-actions { display: flex; gap: 10px; margin-top: 4px; }
 .race-actions .btn { flex: 1; }
@@ -617,7 +663,17 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
   padding: 12px 14px;
   display: flex; flex-direction: column; gap: 10px;
   font-size: 14px;
+  overflow-wrap: anywhere; /* names the task that was left running */
 }
+/* A chip here can be a sentence ("Thu 19 Nov, 13:05, when this was last
+   open"). On a narrow phone it wraps, as a rounded box of two lines. */
+.stale .chips .chip { border-radius: 17px; padding-block: 6px; text-align: left; }
+.stale .chips .chip > span { white-space: normal; overflow: visible; }
+/* The date-and-time box is as wide as its date, time and AM/PM need. When
+   Set does not fit beside it, the box takes the row and Set goes under it. */
+.stale .start-row { flex-wrap: wrap; }
+.stale .start-row .field { width: auto; flex: 9999 1 auto; }
+.stale .start-row .btn { flex: 1 0 auto; }
 
 .boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .box {
@@ -658,7 +714,7 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
 .result { display: flex; flex-direction: column; gap: 10px; }
 .result-time { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .result-clock { font-size: clamp(64px, 20vw, 104px); }
-.result-line { font-size: 16px; line-height: 1.4; opacity: 0; transform: translateY(6px); transition: opacity 0.3s ease, transform 0.3s ease; text-wrap: pretty; }
+.result-line { font-size: 16px; line-height: 1.4; opacity: 0; transform: translateY(6px); transition: opacity 0.3s ease, transform 0.3s ease; text-wrap: pretty; overflow-wrap: anywhere; }
 .result-line.in { opacity: 1; transform: none; }
 .result-line.find { display: flex; align-items: baseline; gap: 10px; font-weight: 700; }
 .result-line.find .stamp { flex: none; transform: translateY(-1px); }
@@ -671,9 +727,10 @@ button.row:hover .title { text-decoration: underline; text-underline-offset: 3px
   border-bottom: 1px solid var(--line-strong);
   padding: 12px 0;
   display: flex; flex-direction: column; gap: 4px;
+  overflow-wrap: anywhere;
 }
 .next { display: flex; flex-direction: column; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
-.queue .label { margin-bottom: 6px; }
+.queue .label { margin-bottom: 6px; overflow-wrap: anywhere; } /* quotes the queued task */
 .why .label { margin: 0; }
 .details { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .facts { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px 16px; }
@@ -724,8 +781,8 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
   background: none; border: 0; padding: 0; min-width: 0;
   display: inline-flex; align-items: center; gap: 6px;
   font-weight: 700; font-size: 16px; color: var(--ink); text-align: left;
+  overflow-wrap: anywhere;
 }
-.habit-name span { overflow-wrap: anywhere; }
 .habit-name svg { color: var(--ink-3); flex: none; }
 .habit-name.static { cursor: default; }
 .habit-count { font-size: 13px; color: var(--ink-2); white-space: nowrap; }
@@ -745,19 +802,19 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
 .cell.none, .cell.open, .cell.future.due { background: var(--surface); }
 .cell.open { border-color: var(--ink); border-width: 2px; }
 .cell.done { background: var(--accent); border-color: var(--accent); }
-.cell.done:not(.small) svg { animation: pop 0.22s ease both; }
+.cell.done:not(.mini) svg { animation: pop 0.22s ease both; }
 .cell.excused { border: 1.5px dashed var(--line-strong); background: transparent; }
 .cell.excused::after { content: ""; width: 12px; height: 2px; background: var(--ink-3); border-radius: 2px; }
 .cell.off::after, .cell.before::after, .cell.gap::after, .cell.paused::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--line-strong); }
 .cell.future { cursor: default; }
 .cell.future:not(.due)::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--line); }
-.cell.small.future:not(.due)::after { width: 3px; height: 3px; }
+.cell.mini.future:not(.due)::after { width: 3px; height: 3px; }
 .cell.future.due { border-style: dashed; border-color: var(--line-strong); opacity: 0.7; }
 .cell.today.due:not(.done) { box-shadow: 0 0 0 3px var(--ghost-wash); }
 .cell.before.due, .cell.gap.due, .cell.paused.due { border-color: transparent; background: transparent; }
-.cell.small { min-height: 0; max-height: 26px; border-radius: 6px; }
-.cell.small.excused::after { width: 8px; }
-.cell.small.off::after, .cell.small.before::after, .cell.small.gap::after, .cell.small.paused::after { width: 3px; height: 3px; }
+.cell.mini { min-height: 0; max-height: 26px; border-radius: 6px; }
+.cell.mini.excused::after { width: 8px; }
+.cell.mini.off::after, .cell.mini.before::after, .cell.mini.gap::after, .cell.mini.paused::after { width: 3px; height: 3px; }
 
 .history { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .heat { display: flex; flex-direction: column; gap: 4px; }
@@ -792,12 +849,15 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
 .chart .axis { font-family: var(--font-body); font-size: 11px; fill: var(--ink-3); font-variant-numeric: tabular-nums; }
 .chart .axis.strong { fill: var(--ink-2); font-weight: 700; }
 .chart circle[tabindex]:focus-visible, .chart rect[tabindex]:focus-visible { outline: 2px solid var(--ghost); outline-offset: 1px; }
+/* Sits above its mark. charts.jsx measures the tip and sets `left`, which
+   keeps the tip inside the chart. Before that the tip is at the left edge. */
 .tip {
-  position: absolute; z-index: 5; transform: translate(-50%, -100%);
+  position: absolute; z-index: 5; left: 0; transform: translateY(-100%);
   background: var(--ink); color: var(--bg);
   border-radius: 8px; padding: 6px 9px;
   font-size: 12px; line-height: 1.3; pointer-events: none;
-  display: grid; gap: 1px; width: max-content; max-width: 220px;
+  display: grid; gap: 1px; width: max-content; max-width: min(220px, 100%);
+  overflow-wrap: anywhere; /* a dot's label is the task's description */
   box-shadow: var(--shadow);
 }
 .tip strong { font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -818,7 +878,7 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
 @media (max-width: 420px) { .meter-row { grid-template-columns: minmax(0, 1fr) 28px; } .meter-row .meter { grid-column: 1 / -1; grid-row: 2; } }
 
 .prose { display: flex; flex-direction: column; gap: 10px; font-size: 14px; color: var(--ink-2); max-width: 62ch; }
-.row.top { align-items: flex-start; }
+.row.align-top { align-items: flex-start; }
 .row.switch { cursor: pointer; }
 
 /* ------------------------------------------------------------------ steps */
@@ -1310,6 +1370,89 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     return "function" == typeof t3 ? t3(n2) : t3;
   }
 
+  // src/core/time.js
+  var ROLLOVER_HOUR = 4;
+  var MIN = 6e4;
+  var HOUR = 36e5;
+  var DAY = 864e5;
+  var pad = (n2) => String(n2).padStart(2, "0");
+  function dayKey(ts) {
+    const d3 = new Date(ts);
+    if (d3.getHours() < ROLLOVER_HOUR) d3.setDate(d3.getDate() - 1);
+    return `${d3.getFullYear()}-${pad(d3.getMonth() + 1)}-${pad(d3.getDate())}`;
+  }
+  function dayKeyAt(ts, tzo) {
+    const d3 = new Date(ts - tzo * MIN);
+    if (d3.getUTCHours() < ROLLOVER_HOUR) d3.setUTCDate(d3.getUTCDate() - 1);
+    return `${d3.getUTCFullYear()}-${pad(d3.getUTCMonth() + 1)}-${pad(d3.getUTCDate())}`;
+  }
+  function dayOf(rec) {
+    return typeof rec.day === "string" && rec.day.length === 10 ? rec.day : dayKey(rec.end);
+  }
+  function dayDate(key) {
+    const [y3, m2, d3] = key.split("-").map(Number);
+    return new Date(y3, m2 - 1, d3, 12, 0, 0, 0);
+  }
+  function addDays(key, n2) {
+    const d3 = dayDate(key);
+    d3.setDate(d3.getDate() + n2);
+    return `${d3.getFullYear()}-${pad(d3.getMonth() + 1)}-${pad(d3.getDate())}`;
+  }
+  function daysBetween(a3, b2) {
+    return Math.round((dayDate(b2) - dayDate(a3)) / DAY);
+  }
+  function weekdayOf(key) {
+    return dayDate(key).getDay();
+  }
+  function weekStart(key) {
+    const wd = weekdayOf(key);
+    return addDays(key, -((wd + 6) % 7));
+  }
+  function lastDays(endKey, n2) {
+    const out = [];
+    for (let i4 = n2 - 1; i4 >= 0; i4--) out.push(addDays(endKey, -i4));
+    return out;
+  }
+  function clock(ms) {
+    const total = Math.max(0, Math.floor(ms / 1e3));
+    const h3 = Math.floor(total / 3600);
+    const m2 = Math.floor(total % 3600 / 60);
+    const s3 = total % 60;
+    return h3 > 0 ? `${h3}:${pad(m2)}:${pad(s3)}` : `${m2}:${pad(s3)}`;
+  }
+  function words(ms) {
+    const value = Math.max(0, ms);
+    if (value < 59500) return `${Math.round(value / 1e3)} s`;
+    const mins2 = Math.max(1, Math.round(value / MIN));
+    if (mins2 < 60) return `${mins2} min`;
+    const h3 = Math.floor(mins2 / 60);
+    const m2 = mins2 % 60;
+    return m2 ? `${h3} h ${m2} min` : `${h3} h`;
+  }
+  var WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  var WD_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var weekdayName = (i4) => WEEKDAYS[i4];
+  var weekdayShort = (i4) => WD_SHORT[i4];
+  function relDay(key, todayKey) {
+    const diff = daysBetween(key, todayKey);
+    if (diff === 0) return "today";
+    if (diff === 1) return "yesterday";
+    if (diff > 1 && diff < 7) return WEEKDAYS[weekdayOf(key)];
+    if (diff >= 7 && diff < 14) return `last ${WEEKDAYS[weekdayOf(key)]}`;
+    const d3 = dayDate(key);
+    const sameYear = d3.getFullYear() === dayDate(todayKey).getFullYear();
+    return `${d3.getDate()} ${MONTHS[d3.getMonth()]}${sameYear ? "" : " " + d3.getFullYear()}`;
+  }
+  function shortDate(key) {
+    const d3 = dayDate(key);
+    return `${WD_SHORT[d3.getDay()]} ${d3.getDate()} ${MONTHS[d3.getMonth()]}`;
+  }
+  function timeOfDay(ts) {
+    const d3 = new Date(ts);
+    return `${pad(d3.getHours())}:${pad(d3.getMinutes())}`;
+  }
+
   // src/core/model.js
   var SCHEMA = 1;
   var DEFAULT_SETTINGS = Object.freeze({
@@ -1407,6 +1550,8 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     const id = checkId(habitId, day);
     const prev = state.checks.get(id);
     const rec = { id, habit: habitId, day, v: v3, at, u: stamp(state, prev && prev.u, now) };
+    const on = isTime(at) ? dayKey(at) : "";
+    if (isDay(on)) rec.on = on;
     state.checks.set(id, rec);
     touch(state);
     return [checkBucket(rec)];
@@ -1436,7 +1581,27 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     return ["meta"];
   }
   function setActive(state, slot, value, now = Date.now()) {
-    state.active = { ...state.active, [slot]: value, [slot + "U"]: stamp(state, state.active[slot + "U"], now) };
+    const held = state.active[slot];
+    const same = Boolean(value && held && held.id === value.id);
+    let next = value;
+    if (value) {
+      const starting = value.start === now && value.off === void 0 && !same;
+      if (starting && clockOffset !== null) next = { ...next, off: clockOffset };
+      const wasPaused = same && Boolean(held.pausedAt);
+      if (value.pausedAt && same && !wasPaused) {
+        next = { ...next };
+        if (clockOffset !== null) next.pOff = clockOffset;
+        else delete next.pOff;
+      } else if (!value.pausedAt && value.pOff !== void 0) {
+        next = { ...next };
+        delete next.pOff;
+      }
+      const measured = same ? (held.pausedMs || 0) + (now - held.pausedAt) : NaN;
+      if (wasPaused && !value.pausedAt && value.pausedMs === measured && clocksApart(held.pOff, clockOffset)) {
+        next = { ...next, pausedMs: Math.max(held.pausedMs || 0, measured + clockOffset - held.pOff) };
+      }
+    }
+    state.active = { ...state.active, [slot]: next, [slot + "U"]: stamp(state, state.active[slot + "U"], now) };
     touch(state);
     return ["active"];
   }
@@ -1470,11 +1635,129 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     return null;
   }
   var isNum = (v3) => typeof v3 === "number" && Number.isFinite(v3);
+  var isStr = (v3) => typeof v3 === "string";
+  var isObj = (v3) => v3 !== null && typeof v3 === "object" && !Array.isArray(v3);
   var DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-  var validLog = (r3) => r3 && typeof r3.id === "string" && isNum(r3.start) && (r3.del ? true : (r3.kind === "task" || r3.kind === "focus") && isNum(r3.end) && isNum(r3.ms));
-  var validCheck = (c3) => c3 && typeof c3.habit === "string" && typeof c3.day === "string" && DAY_RE.test(c3.day) && c3.id === checkId(c3.habit, c3.day) && [0, 1, 2].includes(c3.v);
-  var validHabit = (h3) => h3 && typeof h3.id === "string" && (h3.del ? true : typeof h3.name === "string" && Array.isArray(h3.days));
-  var validTimer = (t3) => t3 && typeof t3 === "object" && typeof t3.id === "string" && isNum(t3.start);
+  var isDay = (v3) => isStr(v3) && DAY_RE.test(v3);
+  var TIME_MAX = Date.UTC(2100, 0, 1);
+  var SPAN_MAX = 366 * 864e5;
+  var OFFSET_MAX = 864e5;
+  var isTime = (v3) => isNum(v3) && v3 >= 0 && v3 <= TIME_MAX;
+  var isSpan = (v3) => isNum(v3) && v3 >= 0 && v3 <= SPAN_MAX;
+  var noTime = (v3) => isNum(v3) && !isTime(v3);
+  function repair(rec, fixes) {
+    let out = rec;
+    for (const key of Object.keys(fixes)) {
+      const v3 = rec[key];
+      if (v3 === void 0) continue;
+      const kept = fixes[key](v3);
+      if (kept === v3) continue;
+      if (out === rec) out = { ...rec };
+      if (kept === void 0) delete out[key];
+      else out[key] = kept;
+    }
+    return out;
+  }
+  var keepNum = (v3) => isNum(v3) ? v3 : void 0;
+  var keepStr = (v3) => isStr(v3) ? v3 : void 0;
+  var keepDay = (v3) => isDay(v3) ? v3 : void 0;
+  var keepBool = (v3) => typeof v3 === "boolean" ? v3 : void 0;
+  var keepTime = (v3) => isTime(v3) ? v3 : void 0;
+  var keepSpan = (v3) => isSpan(v3) ? v3 : void 0;
+  var keepPaused = (v3) => isNum(v3) && Math.abs(v3) <= SPAN_MAX ? v3 : void 0;
+  var keepOffset = (v3) => isNum(v3) && Math.abs(v3) <= OFFSET_MAX ? v3 : void 0;
+  function keepList(list, cleanItem) {
+    if (!Array.isArray(list)) return void 0;
+    const out = [];
+    let same = true;
+    for (const item of list) {
+      const kept = cleanItem(item);
+      if (!kept || kept !== item) same = false;
+      if (kept) out.push(kept);
+    }
+    if (same) return list;
+    return out.length ? out : void 0;
+  }
+  function keepTarget(t3) {
+    if (t3 === null) return null;
+    if (!isObj(t3) || !isSpan(t3.ms)) return null;
+    const out = repair(t3, { basis: keepStr, ghostId: keepStr, ghostDesc: keepStr, ghostDay: keepDay, days: keepNum, over: keepBool });
+    return out.basis === "ghost" && !out.ghostDay ? null : out;
+  }
+  function cleanStep(s3) {
+    if (!isObj(s3) || !isStr(s3.name)) return null;
+    const out = repair(s3, { at: keepTime, note: keepStr });
+    return out.ms === null || isSpan(out.ms) ? out : { ...out, ms: null };
+  }
+  var keepSteps = (v3) => keepList(v3, cleanStep);
+  var keepFind = (f4) => isObj(f4) && isStr(f4.text) && isNum(f4.tier) && (f4.type === void 0 || isStr(f4.type) && f4.type.length <= 40) ? f4 : void 0;
+  var keepPattern = (p3) => isObj(p3) && isStr(p3.id) && isStr(p3.kind) && isStr(p3.text) && isStr(p3.basis) ? p3 : void 0;
+  var LOG_FIXES = {
+    u: keepNum,
+    desc: keepStr,
+    pausedMs: keepPaused,
+    target: keepTarget,
+    steps: keepSteps,
+    note: keepStr,
+    why: keepStr,
+    find: keepFind,
+    pattern: keepPattern,
+    // The day it counts for and the time zone it was saved in (core/time.js).
+    day: keepDay,
+    tzo: (v3) => isNum(v3) && Math.abs(v3) <= 900 ? v3 : void 0,
+    ask: (v3) => v3 === "short" ? v3 : void 0,
+    edited: (v3) => v3 === 1 ? v3 : void 0
+  };
+  function cleanLog(r3) {
+    if (!isObj(r3) || !isStr(r3.id) || !isNum(r3.start)) return null;
+    if (!r3.del && (!(r3.kind === "task" || r3.kind === "focus") || !isNum(r3.end) || !isNum(r3.ms))) return null;
+    if (!isTime(r3.start) || noTime(r3.u)) return void 0;
+    if (r3.del) return repair(r3, { u: keepNum });
+    if (!isTime(r3.end) || !isSpan(r3.ms)) return void 0;
+    return repair(r3, LOG_FIXES);
+  }
+  function cleanCheck(c3) {
+    if (!isObj(c3) || !isStr(c3.habit) || !isDay(c3.day) || c3.id !== checkId(c3.habit, c3.day) || ![0, 1, 2].includes(c3.v)) return null;
+    if (noTime(c3.u)) return void 0;
+    return repair(c3, { u: keepNum, at: keepTime, on: keepDay });
+  }
+  var cleanSched = (x3) => isObj(x3) && isDay(x3.from) && Array.isArray(x3.days) ? x3 : null;
+  var cleanPause = (x3) => isObj(x3) && isDay(x3.from) && (x3.to == null || isDay(x3.to)) ? x3 : null;
+  var HABIT_FIXES = {
+    u: keepNum,
+    created: keepTime,
+    order: keepNum,
+    sched: (v3) => keepList(v3, cleanSched),
+    pauses: (v3) => keepList(v3, cleanPause)
+  };
+  function cleanHabit(h3) {
+    if (!isObj(h3) || !isStr(h3.id)) return null;
+    if (!h3.del && (!isStr(h3.name) || !Array.isArray(h3.days))) return null;
+    if (noTime(h3.u)) return void 0;
+    if (h3.del) return repair(h3, { u: keepNum });
+    return repair(h3, HABIT_FIXES);
+  }
+  var TIMER_FIXES = {
+    desc: keepStr,
+    pausedAt: (v3) => v3 === null || isTime(v3) ? v3 : null,
+    pausedMs: keepPaused,
+    lapAt: keepSpan,
+    confirmed: keepTime,
+    off: keepOffset,
+    pOff: keepOffset,
+    target: keepTarget,
+    steps: keepSteps
+  };
+  function cleanTimer(t3) {
+    if (!isObj(t3) || !isStr(t3.id) || !isNum(t3.start)) return null;
+    if (!isTime(t3.start)) return void 0;
+    return repair(t3, TIMER_FIXES);
+  }
+  function cleanSettings(s3) {
+    const out = { ...DEFAULT_SETTINGS, ...s3 };
+    for (const k3 of Object.keys(DEFAULT_SETTINGS)) if (typeof out[k3] !== "boolean") out[k3] = DEFAULT_SETTINGS[k3];
+    return out;
+  }
   function canon(v3) {
     if (v3 === null || typeof v3 !== "object") return JSON.stringify(v3 === void 0 ? null : v3);
     if (Array.isArray(v3)) return `[${v3.map(canon).join(",")}]`;
@@ -1486,12 +1769,19 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
       res.ahead = docHasContent(state, docId);
       return res;
     }
-    const mergeMap = (map, items, belongs, valid) => {
+    const mergeMap = (map, items, belongs, clean) => {
       const wiped = state.flags.wipedAt || 0;
       const seen = /* @__PURE__ */ new Set();
-      for (const item of Array.isArray(items) ? items : []) {
-        if (!valid(item)) {
+      for (const raw of Array.isArray(items) ? items : []) {
+        const item = clean(raw);
+        if (item === null) {
           res.ahead = true;
+          continue;
+        }
+        if (!item) {
+          seen.add(raw.id);
+          const held = map.get(raw.id);
+          if (held && (held.u || 0) > (isTime(raw.u) ? raw.u : 0)) res.ahead = true;
           continue;
         }
         const theirs = item.u || 0;
@@ -1500,7 +1790,13 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
           continue;
         }
         seen.add(item.id);
-        const mine = map.get(item.id);
+        let mine = map.get(item.id);
+        const tidy2 = mine ? clean(mine) : null;
+        if (tidy2 && tidy2 !== mine) {
+          map.set(item.id, tidy2);
+          mine = tidy2;
+          res.changed = true;
+        }
         const mineU = mine ? mine.u || 0 : -1;
         if (theirs > mineU) {
           map.set(item.id, item);
@@ -1526,26 +1822,26 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
       const theirFlags = body.flags && typeof body.flags === "object" ? body.flags : {};
       const flags = { ...state.flags };
       for (const [k3, ts] of Object.entries(theirFlags)) {
-        if (isNum(ts) && ts > (flags[k3] || 0)) {
+        if (isTime(ts) && ts > (flags[k3] || 0)) {
           flags[k3] = ts;
           res.changed = true;
         }
       }
       for (const k3 of Object.keys(flags)) {
-        if (flags[k3] > (isNum(theirFlags[k3]) ? theirFlags[k3] : 0)) res.ahead = true;
+        if (flags[k3] > (isTime(theirFlags[k3]) ? theirFlags[k3] : 0)) res.ahead = true;
       }
       const wipedBefore = state.flags.wipedAt || 0;
       state.flags = flags;
       if ((flags.wipedAt || 0) > wipedBefore) sweep(state);
-      mergeMap(state.habits, body.habits, () => true, validHabit);
+      mergeMap(state.habits, body.habits, () => true, cleanHabit);
       const wiped = state.flags.wipedAt || 0;
-      const settingsOk = body.settings && typeof body.settings === "object" && !Array.isArray(body.settings);
-      const settings = body.settings == null ? { take: false, ahead: state.settingsU > (isNum(body.settingsU) ? body.settingsU : 0) } : mergeOne(state.settings, state.settingsU, settingsOk ? { ...DEFAULT_SETTINGS, ...body.settings } : null, body.settingsU, settingsOk, 0);
+      const settingsOk = isObj(body.settings);
+      const settings = body.settings == null ? { take: false, ahead: state.settingsU > (isTime(body.settingsU) ? body.settingsU : 0) } : mergeOne(state.settings, state.settingsU, settingsOk ? cleanSettings(body.settings) : null, body.settingsU, settingsOk, 0);
       if (settings.take) {
         state.settings = settings.value;
         state.settingsU = settings.u;
       }
-      const planOk = body.plan == null || typeof body.plan === "object" && typeof body.plan.desc === "string";
+      const planOk = body.plan == null || isObj(body.plan) && isStr(body.plan.desc);
       const plan = mergeOne(state.plan, state.planU, body.plan == null ? null : body.plan, body.planU, planOk, wiped);
       if (plan.take) {
         state.plan = plan.value;
@@ -1559,8 +1855,15 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
       const active = { ...state.active };
       const wiped = state.flags.wipedAt || 0;
       for (const slot of ["task", "focus"]) {
-        const theirs = body[slot] == null ? null : body[slot];
-        const r3 = mergeOne(active[slot], active[slot + "U"] || 0, theirs, body[slot + "U"], theirs === null || validTimer(theirs), wiped);
+        const raw = body[slot] == null ? null : body[slot];
+        const cleaned = raw === null ? null : cleanTimer(raw);
+        const theirs = cleaned === void 0 ? null : cleaned;
+        const tidy2 = active[slot] ? cleanTimer(active[slot]) : null;
+        if (tidy2 && tidy2 !== active[slot]) {
+          active[slot] = tidy2;
+          res.changed = true;
+        }
+        const r3 = mergeOne(active[slot], active[slot + "U"] || 0, theirs, body[slot + "U"], raw === null || cleaned !== null, wiped);
         if (r3.take) {
           active[slot] = r3.value;
           active[slot + "U"] = r3.u;
@@ -1570,15 +1873,15 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
       }
       state.active = active;
     } else if (docId.startsWith("log-")) {
-      mergeMap(state.log, body.items, (r3) => logBucket(r3) === docId, validLog);
+      mergeMap(state.log, body.items, (r3) => logBucket(r3) === docId, cleanLog);
     } else if (docId.startsWith("checks-")) {
-      mergeMap(state.checks, body.items, (c3) => checkBucket(c3) === docId, validCheck);
+      mergeMap(state.checks, body.items, (c3) => checkBucket(c3) === docId, cleanCheck);
     }
     if (res.changed) touch(state);
     return res;
   }
   function mergeOne(mine, mineU, theirs, theirsU, usable2, wiped) {
-    const tU = isNum(theirsU) ? theirsU : 0;
+    const tU = isTime(theirsU) ? theirsU : 0;
     if (!usable2) return { take: false, ahead: true };
     if (wiped > 0 && tU <= wiped) return { take: false, ahead: mineU > tU || theirs !== null };
     if (tU > mineU) return { take: true, value: theirs, u: tU, ahead: false };
@@ -1642,28 +1945,31 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     for (const [docId, body] of Object.entries(data.docs)) {
       if (!DOC_ID.test(docId) || !body || typeof body !== "object") continue;
       if (docId === "meta") {
-        for (const h3 of Array.isArray(body.habits) ? body.habits : []) {
-          if (!validHabit(h3) || h3.del) continue;
+        for (const raw of Array.isArray(body.habits) ? body.habits : []) {
+          const h3 = cleanHabit(raw);
+          if (!h3 || h3.del) continue;
           const mine = state.habits.get(h3.id);
           if (!mine || mine.del || (h3.u || 0) > (mine.u || 0)) add(putHabit(state, h3, later(h3)));
         }
-        if (!state.settingsU && isNum(body.settingsU) && body.settingsU > 0 && body.settings && typeof body.settings === "object") {
-          add(setSettings(state, { ...DEFAULT_SETTINGS, ...body.settings }, now));
+        if (!state.settingsU && isTime(body.settingsU) && body.settingsU > 0 && isObj(body.settings)) {
+          add(setSettings(state, cleanSettings(body.settings), now));
         }
         const flags = body.flags && typeof body.flags === "object" ? body.flags : {};
-        const fileWiped = isNum(flags.wipedAt) ? flags.wipedAt : 0;
+        const fileWiped = isTime(flags.wipedAt) ? flags.wipedAt : 0;
         for (const [k3, ts] of Object.entries(flags)) {
-          if (k3.startsWith("unlike:") && isNum(ts) && ts > fileWiped && !hasFlag(state, k3)) add(stampFlag(state, k3, now));
+          if (k3.startsWith("unlike:") && isTime(ts) && ts > fileWiped && !hasFlag(state, k3)) add(stampFlag(state, k3, now));
         }
       } else if (docId.startsWith("log-")) {
-        for (const r3 of Array.isArray(body.items) ? body.items : []) {
-          if (!validLog(r3) || r3.del) continue;
+        for (const raw of Array.isArray(body.items) ? body.items : []) {
+          const r3 = cleanLog(raw);
+          if (!r3 || r3.del) continue;
           const mine = state.log.get(r3.id);
           if (!mine || mine.del || (r3.u || 0) > (mine.u || 0)) add(putRec(state, r3, later(r3)));
         }
       } else if (docId.startsWith("checks-")) {
-        for (const c3 of Array.isArray(body.items) ? body.items : []) {
-          if (!validCheck(c3) || !c3.v) continue;
+        for (const raw of Array.isArray(body.items) ? body.items : []) {
+          const c3 = cleanCheck(raw);
+          if (!c3 || !c3.v) continue;
           const mine = state.checks.get(c3.id);
           if (!mine || !mine.v || (c3.u || 0) > (mine.u || 0)) {
             if (!mine || mine.v !== c3.v) {
@@ -1695,107 +2001,45 @@ button.board-row:hover .board-time { text-decoration: underline; text-underline-
     return [...dirty];
   }
   var firstSeen = /* @__PURE__ */ new Map();
+  var clockOffset = null;
+  function setClockOffset(ms) {
+    clockOffset = isNum(ms) ? ms : null;
+  }
   function noteTimer(active, now) {
     if (!active || typeof active.id !== "string" || firstSeen.has(active.id)) return;
     if (firstSeen.size > 40) firstSeen.delete(firstSeen.keys().next().value);
     firstSeen.set(active.id, now);
   }
-  function timerStart(active) {
+  var sawLate = (active) => {
     const seen = firstSeen.get(active.id);
-    return seen !== void 0 && active.start > seen + 5e3 ? seen : active.start;
+    return seen !== void 0 && active.start > seen + 5e3;
+  };
+  var clocksApart = (a3, b2) => isNum(a3) && isNum(b2) && Math.abs(a3 - b2) > 2e3;
+  function pausedStart(active) {
+    if (clocksApart(active.off, active.pOff)) return Math.min(active.start + active.off - active.pOff, active.pausedAt);
+    return active.pausedAt >= active.start || isNum(active.off) && isNum(active.pOff) ? active.start : null;
+  }
+  function timerStart(active, now = Date.now()) {
+    const paused = active.pausedAt ? pausedStart(active) : null;
+    if (paused !== null) return paused;
+    if (isNum(active.off) && clockOffset !== null) {
+      if (!clocksApart(active.off, clockOffset)) return active.start;
+      return Math.min(active.start + active.off - clockOffset, now);
+    }
+    return sawLate(active) ? firstSeen.get(active.id) : active.start;
+  }
+  function timerPausedAt(active) {
+    return active && active.pausedAt || null;
   }
   function taskElapsed(active, now = Date.now()) {
     if (!active) return 0;
-    const until = active.pausedAt || now;
-    const ms = until - timerStart(active) - (active.pausedMs || 0);
+    const until = timerPausedAt(active) || now;
+    const ms = until - timerStart(active, now) - (active.pausedMs || 0);
     return Number.isFinite(ms) ? Math.max(0, ms) : 0;
   }
   function focusElapsed(active, now = Date.now()) {
-    const ms = active ? now - timerStart(active) : 0;
+    const ms = active ? now - timerStart(active, now) : 0;
     return Number.isFinite(ms) ? Math.max(0, ms) : 0;
-  }
-
-  // src/core/time.js
-  var ROLLOVER_HOUR = 4;
-  var MIN = 6e4;
-  var HOUR = 36e5;
-  var DAY = 864e5;
-  var pad = (n2) => String(n2).padStart(2, "0");
-  function dayKey(ts) {
-    const d3 = new Date(ts);
-    if (d3.getHours() < ROLLOVER_HOUR) d3.setDate(d3.getDate() - 1);
-    return `${d3.getFullYear()}-${pad(d3.getMonth() + 1)}-${pad(d3.getDate())}`;
-  }
-  function dayKeyAt(ts, tzo) {
-    const d3 = new Date(ts - tzo * MIN);
-    if (d3.getUTCHours() < ROLLOVER_HOUR) d3.setUTCDate(d3.getUTCDate() - 1);
-    return `${d3.getUTCFullYear()}-${pad(d3.getUTCMonth() + 1)}-${pad(d3.getUTCDate())}`;
-  }
-  function dayOf(rec) {
-    return typeof rec.day === "string" && rec.day.length === 10 ? rec.day : dayKey(rec.end);
-  }
-  function dayDate(key) {
-    const [y3, m2, d3] = key.split("-").map(Number);
-    return new Date(y3, m2 - 1, d3, 12, 0, 0, 0);
-  }
-  function addDays(key, n2) {
-    const d3 = dayDate(key);
-    d3.setDate(d3.getDate() + n2);
-    return `${d3.getFullYear()}-${pad(d3.getMonth() + 1)}-${pad(d3.getDate())}`;
-  }
-  function daysBetween(a3, b2) {
-    return Math.round((dayDate(b2) - dayDate(a3)) / DAY);
-  }
-  function weekdayOf(key) {
-    return dayDate(key).getDay();
-  }
-  function weekStart(key) {
-    const wd = weekdayOf(key);
-    return addDays(key, -((wd + 6) % 7));
-  }
-  function lastDays(endKey, n2) {
-    const out = [];
-    for (let i4 = n2 - 1; i4 >= 0; i4--) out.push(addDays(endKey, -i4));
-    return out;
-  }
-  function clock(ms) {
-    const total = Math.max(0, Math.floor(ms / 1e3));
-    const h3 = Math.floor(total / 3600);
-    const m2 = Math.floor(total % 3600 / 60);
-    const s3 = total % 60;
-    return h3 > 0 ? `${h3}:${pad(m2)}:${pad(s3)}` : `${m2}:${pad(s3)}`;
-  }
-  function words(ms) {
-    const value = Math.max(0, ms);
-    if (value < 59500) return `${Math.round(value / 1e3)} s`;
-    const mins2 = Math.max(1, Math.round(value / MIN));
-    if (mins2 < 60) return `${mins2} min`;
-    const h3 = Math.floor(mins2 / 60);
-    const m2 = mins2 % 60;
-    return m2 ? `${h3} h ${m2} min` : `${h3} h`;
-  }
-  var WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-  var WD_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  var weekdayName = (i4) => WEEKDAYS[i4];
-  var weekdayShort = (i4) => WD_SHORT[i4];
-  function relDay(key, todayKey) {
-    const diff = daysBetween(key, todayKey);
-    if (diff === 0) return "today";
-    if (diff === 1) return "yesterday";
-    if (diff > 1 && diff < 7) return WEEKDAYS[weekdayOf(key)];
-    if (diff >= 7 && diff < 14) return `last ${WEEKDAYS[weekdayOf(key)]}`;
-    const d3 = dayDate(key);
-    const sameYear = d3.getFullYear() === dayDate(todayKey).getFullYear();
-    return `${d3.getDate()} ${MONTHS[d3.getMonth()]}${sameYear ? "" : " " + d3.getFullYear()}`;
-  }
-  function shortDate(key) {
-    const d3 = dayDate(key);
-    return `${WD_SHORT[d3.getDay()]} ${d3.getDate()} ${MONTHS[d3.getMonth()]}`;
-  }
-  function timeOfDay(ts) {
-    const d3 = new Date(ts);
-    return `${pad(d3.getHours())}:${pad(d3.getMinutes())}`;
   }
 
   // src/core/stats.js
@@ -3819,38 +4063,74 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   function Seg({ options, value, onChange: onChange2, label }) {
     return /* @__PURE__ */ u3("div", { class: "seg", role: "group", "aria-label": label, children: options.map((o3) => /* @__PURE__ */ u3("button", { type: "button", "aria-pressed": String(o3.value === value), onClick: () => onChange2(o3.value), children: o3.label }, o3.value)) });
   }
+  var TAB_STOPS = 'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  var tabStops = (el) => [...el.querySelectorAll(TAB_STOPS)].filter((x3) => x3.getClientRects().length > 0);
+  var comesAfter = (a3, b2) => Boolean(b2.compareDocumentPosition(a3) & Node.DOCUMENT_POSITION_FOLLOWING);
+  function nextStop(el, items, place, back) {
+    const seq = back ? [...items].reverse() : items;
+    if (!place) return seq[0];
+    const beyond = (a3, b2) => back ? comesAfter(b2, a3) : comesAfter(a3, b2);
+    const here = (x3) => el.contains(x3);
+    let from = place.at;
+    let itself = false;
+    if (!here(from)) {
+      const was = back ? [...place.stops].reverse() : place.stops;
+      const i4 = was.indexOf(from);
+      const ahead = i4 < 0 ? null : was.slice(i4 + 1).find(here);
+      itself = Boolean(ahead);
+      from = ahead || (i4 < 0 ? null : was.slice(0, i4).reverse().find(here));
+    }
+    return from && seq.find((x3) => itself && x3 === from || beyond(x3, from)) || seq[0];
+  }
   function Sheet({ title, eyebrow, onClose, children, id }) {
     const ref = A2(null);
     y2(() => {
       const prev = document.activeElement;
       const el = ref.current;
+      let place = null;
+      const remember = (t3) => {
+        place = el && t3 && t3 !== el && el.contains(t3) ? { at: t3, stops: tabStops(el) } : null;
+      };
       if (el) {
         const first = el.querySelector("[data-autofocus]") || el;
         first.focus({ preventScroll: true });
+        remember(document.activeElement);
       }
       const onKey = (e3) => {
         if (e3.key === "Escape") {
           e3.stopPropagation();
           onClose();
-        } else if (e3.key === "Tab" && el) {
-          const items = el.querySelectorAll('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-          if (!items.length) return;
+        } else if (e3.key === "Tab" && el && !e3.ctrlKey && !e3.altKey && !e3.metaKey) {
+          const items = tabStops(el);
+          const active = document.activeElement;
+          const nowhere = !active || active === document.body || active === document.documentElement;
+          const outside = !nowhere && !el.contains(active);
           const first = items[0];
           const last = items[items.length - 1];
-          if (e3.shiftKey && document.activeElement === first) {
+          let to = null;
+          if (!items.length) to = el;
+          else if (nowhere) to = nextStop(el, items, place, e3.shiftKey);
+          else if (e3.shiftKey && (active === first || active === el || outside)) to = last;
+          else if (!e3.shiftKey && (active === last || outside)) to = first;
+          if (to) {
             e3.preventDefault();
-            last.focus();
-          } else if (!e3.shiftKey && document.activeElement === last) {
-            e3.preventDefault();
-            first.focus();
+            to.focus();
           }
         }
       };
+      const onFocusIn = (e3) => {
+        const t3 = e3.target;
+        if (!el || !(t3 instanceof Element)) return;
+        if (el.contains(t3)) remember(t3);
+        else if (!t3.closest(".toasts")) el.focus({ preventScroll: true });
+      };
       document.addEventListener("keydown", onKey);
+      document.addEventListener("focusin", onFocusIn);
       const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = "hidden";
       return () => {
         document.removeEventListener("keydown", onKey);
+        document.removeEventListener("focusin", onFocusIn);
         document.body.style.overflow = prevOverflow;
         if (prev && prev.focus) prev.focus({ preventScroll: true });
       };
@@ -4029,6 +4309,13 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   }
 
   // src/platform/files.js
+  var SAVE_OUTCOME = /* @__PURE__ */ new Map([
+    ["declined", "declined"],
+    ["rate_limited", "busy"],
+    ["unavailable", "unavailable"],
+    ["not_granted", "unavailable"],
+    ["host_unavailable", "unavailable"]
+  ]);
   async function saveTextFile(filename, text) {
     try {
       const claude = window.claude;
@@ -4039,7 +4326,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
             await downloads.save({ filename, data: text });
             return "saved";
           } catch (err) {
-            return err && err.code === "declined" ? "declined" : "unavailable";
+            return SAVE_OUTCOME.get(err && err.code) || "refused";
           }
         }
         if (window.self !== window.top) return "unavailable";
@@ -4179,7 +4466,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       ] }),
       /* @__PURE__ */ u3("ol", { class: "step-list", start: from + 1, children: steps.slice(from, to).map((s3, k3) => {
         const i4 = from + k3;
-        const state2 = s3.ms !== null ? "done" : s3.skip ? "skip" : i4 === cur ? "cur" : "next";
+        const state2 = s3.ms !== null ? "done" : s3.skip ? "skip" : i4 === cur ? "cur" : "is-next";
         return /* @__PURE__ */ u3("li", { class: `step ${state2}`, "aria-current": i4 === cur ? "step" : void 0, children: [
           /* @__PURE__ */ u3("span", { class: "step-i num", children: s3.ms !== null ? /* @__PURE__ */ u3(Icon, { name: "check", size: 14 }) : i4 + 1 }),
           /* @__PURE__ */ u3("span", { class: "step-n", children: s3.name }),
@@ -5172,7 +5459,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       "button",
       {
         type: "button",
-        class: `cell ${state} ${due ? "due" : ""} ${day === today ? "today" : ""} ${small ? "small" : ""}`,
+        class: `cell ${state} ${due ? "due" : ""} ${day === today ? "today" : ""} ${small ? "mini" : ""}`,
         disabled: state === "future",
         "aria-label": label,
         title: label,
@@ -5493,11 +5780,16 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   // src/ui/charts.jsx
   var STEPS = [MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 4 * HOUR, 8 * HOUR];
   function niceTicks(maxMs, want = 4) {
-    const step2 = STEPS.find((s3) => maxMs / s3 <= want) || STEPS[STEPS.length - 1];
-    const top = Math.max(step2, Math.ceil(maxMs / step2) * step2);
+    const max = maxMs > 0 ? Math.min(maxMs, Number.MAX_VALUE / 8) : MIN;
+    let step2 = STEPS.find((s3) => max / s3 <= want);
+    if (!step2) {
+      step2 = STEPS[STEPS.length - 1];
+      while (max / step2 > want) step2 *= 2;
+    }
+    const count = Math.max(1, Math.ceil(max / step2));
     const ticks = [];
-    for (let v3 = 0; v3 <= top; v3 += step2) ticks.push(v3);
-    return { step: step2, ticks, top };
+    for (let i4 = 0; i4 <= count; i4++) ticks.push(i4 * step2);
+    return { step: step2, ticks, top: count * step2 };
   }
   function axisLabel(ms) {
     if (ms === 0) return "0";
@@ -5505,9 +5797,16 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     if (ms >= HOUR) return `${Math.floor(ms / HOUR)} h ${Math.round(ms % HOUR / MIN)}`;
     return `${Math.round(ms / MIN)} min`;
   }
-  function Tip({ tip }) {
+  function Tip({ tip, width }) {
+    const ref = A2(null);
+    _2(() => {
+      const el = ref.current;
+      if (!el || !tip) return;
+      const w3 = Math.ceil(el.getBoundingClientRect().width);
+      el.style.left = `${Math.max(0, Math.min(width - w3, tip.x - w3 / 2))}px`;
+    }, [tip, width]);
     if (!tip) return null;
-    return /* @__PURE__ */ u3("div", { class: "tip", style: { left: `${tip.x}px`, top: `${tip.y}px` }, role: "status", children: [
+    return /* @__PURE__ */ u3("div", { class: "tip", ref, style: { top: `${tip.y}px` }, role: "status", children: [
       /* @__PURE__ */ u3("strong", { children: tip.value }),
       /* @__PURE__ */ u3("span", { children: tip.label })
     ] });
@@ -5540,7 +5839,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const height = baseY + 22;
     const yOf = (level) => baseY - 8 - Math.min(level, 5) * rowH;
     const show = (p3) => setTip({
-      x: Math.min(width - 8, Math.max(8, p3.px)),
+      x: p3.px,
       y: yOf(p3.level) - 10,
       value: clock(p3.ms),
       label: `${p3.isThis ? "This one" : p3.desc} · ${shortDate(dayOf(p3))}`
@@ -5599,7 +5898,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           `hit-${p3.id}`
         ))
       ] }),
-      /* @__PURE__ */ u3(Tip, { tip }),
+      /* @__PURE__ */ u3(Tip, { tip, width }),
       /* @__PURE__ */ u3("div", { class: "legend", children: [
         /* @__PURE__ */ u3("span", { children: [
           /* @__PURE__ */ u3("i", { class: "sw you" }),
@@ -5646,7 +5945,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           const yTop = baseY - hgt;
           const isToday = d3.day === today;
           const showTip = () => setTip({
-            x: Math.min(width - 8, Math.max(8, cx)),
+            x: cx,
             y: Math.max(8, yTop - 8),
             value: d3.focusMs ? words(d3.focusMs) : "No focus runs",
             label: `${shortDate(d3.day)}${d3.runCount ? ` · ${d3.runCount} ${d3.runCount === 1 ? "run" : "runs"}` : ""}`
@@ -5680,7 +5979,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           ] }, d3.day);
         })
       ] }),
-      /* @__PURE__ */ u3(Tip, { tip })
+      /* @__PURE__ */ u3(Tip, { tip, width })
     ] });
   }
 
@@ -5710,6 +6009,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       const res = await saveTextFile(`ghost-lap-backup-${today}.json`, text);
       if (res === "saved") ui.toast("Backup file saved.");
       else if (res === "declined") ui.toast("Nothing was saved.");
+      else if (res === "busy") ui.toast("A save prompt is already waiting for your answer. Answer it, or try again in a moment.");
+      else if (res === "refused") ui.toast("The backup could not be saved from this view. Open the page in a browser to export.");
       else if (await copyText(text)) ui.toast("This view cannot save files, so the backup was copied. Paste it into a note to keep it.");
       else ui.toast("This view cannot save files. Open the page in a browser to export.");
     };
@@ -5777,8 +6078,8 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         ] }),
         /* @__PURE__ */ u3("section", { class: "sec", "aria-labelledby": "patterns-h", children: [
           /* @__PURE__ */ u3("div", { class: "sec-head", children: /* @__PURE__ */ u3("h2", { id: "patterns-h", children: "Patterns in your log" }) }),
-          ready && /* @__PURE__ */ u3("p", { class: "status small", children: "A pattern is ready. It shows after your next finished timer." }),
-          seen.length === 0 ? /* @__PURE__ */ u3("div", { class: "empty", children: "Patterns appear here as the log grows: when your focus runs last longest, what happens after a short one, what tends to end them. Each needs at least five entries on both sides of a comparison, so the first usually takes two or three weeks." }) : /* @__PURE__ */ u3("div", { class: "rows", id: "patterns", children: seen.map((p3) => /* @__PURE__ */ u3("div", { class: "row top", children: /* @__PURE__ */ u3("div", { class: "grow", children: [
+          ready && /* @__PURE__ */ u3("p", { class: "status minor", children: "A pattern is ready. It shows after your next finished timer." }),
+          seen.length === 0 ? /* @__PURE__ */ u3("div", { class: "empty", children: "Patterns appear here as the log grows: when your focus runs last longest, what happens after a short one, what tends to end them. Each needs at least five entries on both sides of a comparison, so the first usually takes two or three weeks." }) : /* @__PURE__ */ u3("div", { class: "rows", id: "patterns", children: seen.map((p3) => /* @__PURE__ */ u3("div", { class: "row align-top", children: /* @__PURE__ */ u3("div", { class: "grow", children: [
             /* @__PURE__ */ u3("div", { class: "eyebrow", children: p3.kind }),
             /* @__PURE__ */ u3("div", { children: p3.text }),
             /* @__PURE__ */ u3("div", { class: "sub", children: [
@@ -6463,6 +6764,20 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     { id: "habits", label: "Habits", icon: "habits" },
     { id: "progress", label: "Progress", icon: "progress" }
   ];
+  var Guard = class extends k {
+    constructor(props) {
+      super(props);
+      this.state = { failed: false };
+    }
+    componentDidCatch(err) {
+      console.error(err);
+      this.setState({ failed: true });
+      if (this.props.onFail) this.props.onFail();
+    }
+    render() {
+      return this.state.failed ? this.props.fallback || null : this.props.children;
+    }
+  };
   var tabFromHash = () => {
     const h3 = (window.location.hash || "").replace("#", "");
     return TABS.some((t3) => t3.id === h3) ? h3 : "run";
@@ -6477,12 +6792,21 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     y2(() => {
       bind(bump, setStatus);
       setStatus(store2.status);
+      bump();
       const onHash = () => setTabState(tabFromHash());
       window.addEventListener("hashchange", onHash);
-      const change = dipChange(store2.state, Date.now());
-      if (change) store2.commit(stampFlag(store2.state, change === "on" ? "dip:on" : "dip:off"));
       return () => window.removeEventListener("hashchange", onHash);
     }, []);
+    const opened = store2.opened;
+    const easedHere = A2(false);
+    y2(() => {
+      if (!opened) return;
+      const now = Date.now();
+      let change = dipChange(store2.state, now);
+      if (opened === 2 && easedHere.current && !change && signals(store2.state, now).count < 2) change = "off";
+      easedHere.current = opened === 1 && change === "on";
+      if (change) store2.commit(stampFlag(store2.state, change === "on" ? "dip:on" : "dip:off"));
+    }, [opened]);
     const state = store2.state;
     setFxPrefs(state.settings);
     const focus = state.active.focus;
@@ -6528,7 +6852,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const t3 = totals(state);
     const value = { store: store2, state, actions: actions2, ui, status, tick, tab };
     return /* @__PURE__ */ u3(Ctx.Provider, { value, children: /* @__PURE__ */ u3("div", { class: "app", children: [
-      /* @__PURE__ */ u3("header", { class: "top", children: /* @__PURE__ */ u3("div", { class: "top-in", children: [
+      /* @__PURE__ */ u3("header", { class: "topbar", children: /* @__PURE__ */ u3("div", { class: "top-in", children: [
         /* @__PURE__ */ u3("button", { type: "button", class: "brand", onClick: () => ui.go("run"), "aria-label": "Ghost Lap, go to Run", children: [
           /* @__PURE__ */ u3(GhostMark, {}),
           /* @__PURE__ */ u3("span", { children: "Ghost Lap" })
@@ -6546,13 +6870,32 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           /* @__PURE__ */ u3("span", { children: "focus" })
         ] })
       ] }) }),
-      /* @__PURE__ */ u3("main", { class: `view ${tab === "run" || tab === "progress" ? "wide" : ""}`, id: "main", children: store2.loading ? /* @__PURE__ */ u3("p", { class: "muted", id: "loading", role: "status", children: "Loading your data." }) : /* @__PURE__ */ u3(b, { children: [
-        tab === "run" && /* @__PURE__ */ u3(Run, {}),
-        tab === "boards" && /* @__PURE__ */ u3(Boards, {}),
-        tab === "habits" && /* @__PURE__ */ u3(Habits, {}),
-        tab === "progress" && /* @__PURE__ */ u3(Progress, {})
-      ] }) }),
-      sheet && /* @__PURE__ */ u3(SheetHost, { sheet }),
+      /* @__PURE__ */ u3("main", { class: `view ${tab === "run" || tab === "progress" ? "wide" : ""}`, id: "main", children: store2.loading ? /* @__PURE__ */ u3("p", { class: "muted", id: "loading", role: "status", children: "Loading your data." }) : /* @__PURE__ */ u3(
+        Guard,
+        {
+          fallback: /* @__PURE__ */ u3("p", { class: "muted", id: "screen-error", role: "alert", children: [
+            "This screen could not be drawn. Your data is kept.",
+            tab === "progress" ? "" : " You can export a backup from Progress."
+          ] }),
+          children: [
+            tab === "run" && /* @__PURE__ */ u3(Run, {}),
+            tab === "boards" && /* @__PURE__ */ u3(Boards, {}),
+            tab === "habits" && /* @__PURE__ */ u3(Habits, {}),
+            tab === "progress" && /* @__PURE__ */ u3(Progress, {})
+          ]
+        },
+        tab
+      ) }),
+      sheet && /* @__PURE__ */ u3(
+        Guard,
+        {
+          onFail: () => {
+            setSheet(null);
+            ui.toast("That could not be opened. Your data is kept.");
+          },
+          children: /* @__PURE__ */ u3(SheetHost, { sheet })
+        }
+      ),
       /* @__PURE__ */ u3("div", { class: "toasts", "aria-live": "polite", children: toasts.map((x3) => /* @__PURE__ */ u3("div", { class: "toast", children: [
         /* @__PURE__ */ u3("span", { children: x3.text }),
         x3.action && /* @__PURE__ */ u3(
@@ -6578,6 +6921,9 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
   var LS_PENDING = "ghost-lap:v1:pending";
   var WRITE_TIMEOUT = 3e4;
   var REFUSED_FOR = 10 * 6e4;
+  var SLOW_SAVE = 4e3;
+  var CLOCK_DOC = "clock";
+  var CLOCK_TTL = 5e3;
   var readLS = (key) => {
     try {
       return window.localStorage.getItem(key);
@@ -6599,10 +6945,30 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     } catch {
     }
   };
+  var parse = (raw) => {
+    try {
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+  var anyUserCopy = () => {
+    try {
+      const ls = window.localStorage;
+      for (let i4 = 0; i4 < ls.length; i4++) {
+        const key = ls.key(i4);
+        if (key && key.startsWith(LS_USER)) return true;
+      }
+    } catch {
+    }
+    return false;
+  };
   var GONE = /* @__PURE__ */ new Set(["revoked", "not_granted", "capability_disabled", "capability_removed"]);
   var REFUSED = /* @__PURE__ */ new Set(["quota_exceeded", "invalid_argument", "transform_error"]);
   var NOT_SAVING = "This browser is not letting the page save. Export a backup from Progress before closing it.";
+  var NO_COPY = "This browser is not letting the page keep a copy on this device, and the latest changes have not reached your account yet. Keep this page open, or export a backup from Progress.";
   var WAITING = "Changes are kept on this device and sent when the connection returns.";
+  var NOT_IDENTIFIED = "Could not confirm who is signed in to Claude, so your saved data is not shown here. Reload to try again. Anything logged now is kept on this device.";
   function createStore({ onChange: onChange2, onStatus: onStatus2 }) {
     const state = emptyState();
     let collection = null;
@@ -6610,28 +6976,38 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     let live2 = false;
     let lost = "";
     const dirty = /* @__PURE__ */ new Set();
+    const unsentSince = /* @__PURE__ */ new Map();
     const writing = /* @__PURE__ */ new Map();
     const tries = /* @__PURE__ */ new Map();
     const retryAt = /* @__PURE__ */ new Map();
     const refused = /* @__PURE__ */ new Map();
     let localTimer = null;
     let flushTimer = null;
+    let slowTimer = null;
     let status = { mode: "device", state: "starting", detail: "" };
     let localOk = true;
     let resubscribes = 0;
     let dataKey = null;
     let loading = false;
+    let opened = 0;
+    let answered = false;
+    let accountAdded = false;
+    let clockOffset2 = null;
     function setStatus(patch) {
       const next = { ...status, ...patch };
       if (next.mode === status.mode && next.state === status.state && next.detail === status.detail) return;
       status = next;
       onStatus2(status);
     }
+    function markDirty(id) {
+      dirty.add(id);
+      if (!unsentSince.has(id)) unsentSince.set(id, Date.now());
+    }
     function loadFrom(key) {
-      const raw = readLS(key);
-      if (!raw) return false;
+      const data = parse(readLS(key));
+      if (!data) return false;
       try {
-        const changed = loadAll(state, JSON.parse(raw));
+        const changed = loadAll(state, data);
         return Boolean(changed && changed.length);
       } catch {
         return false;
@@ -6656,34 +7032,64 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     if (!inViewer) {
       dataKey = LS_DATA;
       loadFrom(LS_DATA);
+      opened = 1;
     } else {
       loadFrom(LS_PENDING);
-      if (readLS(LS_LAST) || readLS(LS_OWNER)) loading = true;
-      else loadFrom(LS_DATA);
+      loading = Boolean(readLS(LS_LAST) || readLS(LS_OWNER) || readLS(LS_DATA));
+    }
+    function keepFor(owner, raw) {
+      const key = LS_USER + owner;
+      const theirs = parse(readLS(key));
+      const data = parse(raw);
+      if (!data) return true;
+      if (!theirs) return writeLS(key, raw);
+      try {
+        const both = emptyState();
+        loadAll(both, theirs);
+        loadAll(both, data);
+        return writeLS(key, JSON.stringify(exportAll(both)));
+      } catch {
+        return false;
+      }
     }
     function adoptLocal(uid) {
-      const legacyOwner = readLS(LS_OWNER);
-      const last = readLS(LS_LAST);
+      let loose = readLS(LS_DATA);
+      let owner = readLS(LS_OWNER);
+      const signedInBefore = Boolean(readLS(LS_LAST) || owner || anyUserCopy());
+      if (owner && owner !== uid && (!loose || keepFor(owner, loose))) {
+        removeLS(LS_DATA);
+        removeLS(LS_OWNER);
+        loose = null;
+        owner = null;
+      }
+      let joined = false;
       if (uid) {
         dataKey = LS_USER + uid;
         loadFrom(dataKey);
-        if (readLS(LS_DATA)) {
-          if (!legacyOwner || legacyOwner === uid) loadFrom(LS_DATA);
-          else if (!readLS(LS_USER + legacyOwner)) writeLS(LS_USER + legacyOwner, readLS(LS_DATA));
-          removeLS(LS_DATA);
-          removeLS(LS_OWNER);
+        if (owner === uid) {
+          loadFrom(LS_DATA);
+          joined = true;
+        } else if (!owner) {
+          const added = loose ? importAll(state, parse(loose)) : null;
+          for (const id of added || []) markDirty(id);
+          joined = true;
         }
         writeLS(LS_LAST, uid);
-      } else if (last) {
-        dataKey = LS_USER + last;
-        loadFrom(dataKey);
       } else {
-        dataKey = LS_DATA;
-        loadFrom(LS_DATA);
+        if (!owner) {
+          dataKey = LS_DATA;
+          loadFrom(LS_DATA);
+        }
+        if (signedInBefore) lost = NOT_IDENTIFIED;
       }
       loading = false;
+      opened = 1;
       saveLocalNow();
-      if (localOk) removeLS(LS_PENDING);
+      if (localOk && dataKey) removeLS(LS_PENDING);
+      if (localOk && joined) {
+        removeLS(LS_DATA);
+        removeLS(LS_OWNER);
+      }
       onChange2();
     }
     async function connect() {
@@ -6723,12 +7129,13 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       collection = null;
       live2 = false;
       lost = detail;
+      clearTimeout(slowTimer);
       setStatus({ mode: "device", state: "problem", detail });
     }
     function queueBehind(id) {
       const r3 = refused.get(id);
       if (r3 && r3.until > Date.now()) return;
-      dirty.add(id);
+      markDirty(id);
     }
     function subscribe() {
       if (!collection) return;
@@ -6743,6 +7150,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           let changed = false;
           const seen = /* @__PURE__ */ new Set();
           for (const doc of snap.docs) {
+            if (doc.id === CLOCK_DOC) continue;
             seen.add(doc.id);
             if (lastSeen.get(doc.id) === doc) continue;
             lastSeen.set(doc.id, doc);
@@ -6750,22 +7158,32 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
             if (res.changed) changed = true;
             if (res.ahead) queueBehind(doc.id);
           }
+          if (changed) accountAdded = true;
+          let first = false;
           if (!snap.metadata.fromCache) {
             if (waiting) {
               clearTimeout(waiting);
               waiting = null;
             }
             resubscribes = 0;
+            if (!live2) {
+              const now = Date.now();
+              for (const id of dirty) unsentSince.set(id, now);
+            }
             live2 = true;
             for (const id of docIds(state)) {
               if (!seen.has(id) && mergeDoc(state, id, null).ahead) queueBehind(id);
             }
+            if (!answered) {
+              answered = true;
+              first = true;
+              if (accountAdded) opened = 2;
+              readClock(true);
+            }
             refreshStatus(true);
           }
-          if (changed) {
-            saveLocalSoon();
-            onChange2();
-          }
+          if (changed) saveLocalSoon();
+          if (changed || first && accountAdded) onChange2();
           if (dirty.size) flushSoon(600);
         },
         (err) => {
@@ -6786,33 +7204,35 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         }
       );
     }
-    function refreshStatus(answered = false) {
+    function refreshStatus(fresh = false) {
+      clearTimeout(slowTimer);
+      slowTimer = null;
       if (!collection) return;
-      const unsent = dirty.size > 0 || writing.size > 0 || refused.size > 0 || !live2;
-      if (!localOk && unsent) {
-        setStatus({
-          mode: "account",
-          state: "problem",
-          detail: "This browser is not letting the page keep a copy on this device, and the latest changes have not reached your account yet. Keep this page open, or export a backup from Progress."
-        });
-        return;
+      const pending = dirty.size > 0 || writing.size > 0;
+      if (!localOk) {
+        const waited = pending ? Date.now() - Math.min(Date.now(), ...unsentSince.values()) : 0;
+        if (refused.size || pending && (!live2 || tries.size > 0 || waited >= SLOW_SAVE)) {
+          setStatus({ mode: "account", state: "problem", detail: NO_COPY });
+          return;
+        }
+        if (pending) slowTimer = setTimeout(refreshStatus, SLOW_SAVE - waited + 20);
       }
       if (refused.size) {
         setStatus({ mode: "account", state: "problem", detail: [...refused.values()][0].detail });
         return;
       }
       if (!live2) return;
-      if (status.state === "unreachable" && !answered) return;
-      setStatus({ mode: "account", state: dirty.size || writing.size ? "saving" : "saved", detail: "" });
+      if (status.state === "unreachable" && !fresh) return;
+      setStatus({ mode: "account", state: pending ? "saving" : "saved", detail: "" });
     }
     function flushSoon(delay) {
       clearTimeout(flushTimer);
       flushTimer = setTimeout(flush, Math.max(0, delay));
     }
-    function writeFailed(id, err) {
+    function sendFailed(id, err) {
       const code = err && err.code || "unavailable";
       if (GONE.has(code)) {
-        dirty.add(id);
+        markDirty(id);
         accountOff("This page lost access to your account storage. Changes are kept on this device.");
         return;
       }
@@ -6825,10 +7245,10 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       }
       const n2 = (tries.get(id) || 0) + 1;
       tries.set(id, n2);
-      dirty.add(id);
+      markDirty(id);
       const base2 = code === "resource_exhausted" ? 1e4 : 1500;
       retryAt.set(id, Date.now() + Math.min(6e4, base2 * 2 ** (n2 - 1)) * (0.75 + Math.random() / 2));
-      if (n2 >= 3) setStatus({ mode: "account", state: "unreachable", detail: WAITING });
+      if (n2 >= 3 && collection) setStatus({ mode: "account", state: "unreachable", detail: WAITING });
     }
     function flush() {
       flushTimer = null;
@@ -6842,49 +7262,99 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
           nextAt = Math.min(nextAt, due);
           continue;
         }
-        let body;
-        try {
-          body = JSON.parse(JSON.stringify(docBody(state, id)));
-        } catch {
-          dirty.delete(id);
-          continue;
-        }
         dirty.delete(id);
-        const token = {};
-        writing.set(id, token);
-        const settle = (ok, err) => {
-          if (writing.get(id) !== token) return;
-          clearTimeout(limit);
-          writing.delete(id);
-          if (ok) {
-            tries.delete(id);
-            retryAt.delete(id);
-            refused.delete(id);
-            refreshStatus(true);
-          } else {
-            writeFailed(id, err);
-            refreshStatus();
-          }
-          if (dirty.size) flushSoon(200);
-        };
-        const limit = setTimeout(() => settle(false, { code: "unavailable" }), WRITE_TIMEOUT);
-        let sent;
-        try {
-          sent = collection.doc(id).set(body);
-        } catch (err) {
-          sent = Promise.reject(err);
-        }
-        Promise.resolve(sent).then(
-          () => settle(true),
-          (err) => settle(false, err)
-        );
+        send(id);
       }
       if (nextAt < Infinity && collection) flushSoon(nextAt - Date.now() + 50);
       refreshStatus();
     }
+    function send(id) {
+      const col = collection;
+      const token = {};
+      writing.set(id, token);
+      const settle = (ok, err) => {
+        if (writing.get(id) !== token) return;
+        clearTimeout(limit);
+        writing.delete(id);
+        if (ok) {
+          tries.delete(id);
+          retryAt.delete(id);
+          refused.delete(id);
+          if (dirty.has(id)) unsentSince.set(id, Date.now());
+          else unsentSince.delete(id);
+          refreshStatus(true);
+        } else {
+          sendFailed(id, err);
+          refreshStatus();
+        }
+        if (dirty.size) flushSoon(200);
+      };
+      const limit = setTimeout(() => settle(false, { code: "unavailable" }), WRITE_TIMEOUT);
+      const call = (fn) => {
+        try {
+          return Promise.resolve(fn());
+        } catch (err) {
+          return Promise.reject(err);
+        }
+      };
+      call(() => col.doc(id).get()).then((snap) => {
+        if (writing.get(id) !== token) return null;
+        if (collection !== col) {
+          clearTimeout(limit);
+          writing.delete(id);
+          markDirty(id);
+          return null;
+        }
+        if (!snap || !snap.metadata || snap.metadata.fromCache) return Promise.reject({ code: "unavailable" });
+        const res = mergeDoc(state, id, snap.exists ? snap.data() : null);
+        if (res.changed) {
+          saveLocalSoon();
+          onChange2();
+        }
+        dirty.delete(id);
+        if (!res.ahead) return null;
+        let body;
+        try {
+          body = JSON.parse(JSON.stringify(docBody(state, id)));
+        } catch {
+          return null;
+        }
+        return body ? col.doc(id).set(body) : null;
+      }).then(
+        () => settle(true),
+        (err) => settle(false, err)
+      );
+    }
+    function readClock(again) {
+      const col = collection;
+      if (!col) return;
+      try {
+        const ref = col.doc(CLOCK_DOC);
+        if (typeof ref.acquire !== "function") return;
+        const sent = Date.now();
+        const holder = `${sent.toString(36)}-${Math.random().toString(36).slice(2)}`;
+        Promise.resolve(ref.acquire({ holder, ttlMs: CLOCK_TTL })).then(
+          (res) => {
+            const got = Date.now();
+            if (!res || !res.acquired) {
+              if (res && res.acquired === false && again) setTimeout(() => readClock(false), CLOCK_TTL + 1e3 + Math.random() * 1e3);
+              return;
+            }
+            const offset = Date.parse(res.expiresAt) - CLOCK_TTL - (sent + got) / 2;
+            if (!Number.isFinite(offset) || Math.abs(offset) > 864e5 || got - sent > 4e3) return;
+            clockOffset2 = Math.round(offset);
+            setClockOffset(clockOffset2);
+            onChange2();
+          },
+          () => {
+          }
+        );
+      } catch {
+      }
+    }
     function commit(ids, { urgent = false } = {}) {
       for (const id of ids || []) {
-        dirty.add(id);
+        markDirty(id);
         const r3 = refused.get(id);
         if (r3) r3.until = 0;
       }
@@ -6936,6 +7406,12 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
       },
       get loading() {
         return loading;
+      },
+      get opened() {
+        return opened;
+      },
+      get clockOffset() {
+        return clockOffset2;
       },
       commit,
       flushNow,
