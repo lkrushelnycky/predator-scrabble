@@ -2694,3 +2694,38 @@ test('checkFeedback: the count is given when the tick raised it, and left out wh
   tick(st, 'g', key(15), NOW);
   assert.match(checkFeedback(st, gym, key(15), NOW).text, /3 of last 8\.$/);
 });
+
+// ------------------------------------------------------------------ numbers of impossible size
+
+test('milestonesCrossed answers at once for a total of any size, and agrees with stepping through the ladder', () => {
+  // The same answers as walking nextHourMark from the earlier total.
+  const walk = (beforeMs, afterMs) => {
+    let mark = nextHourMark(beforeMs);
+    let last = null;
+    while (mark <= afterMs) {
+      last = mark;
+      mark = nextHourMark(mark);
+    }
+    return last;
+  };
+  const rand = rng(11);
+  for (let i = 0; i < 3000; i++) {
+    const before = Math.floor(rand() * 250 * HOUR);
+    const after = before + Math.floor(rand() * 12 * HOUR);
+    const got = milestonesCrossed({ focusMs: before, tasks: 0 }, { focusMs: after, tasks: 0 }).find((m) => m.kind === 'hours');
+    assert.equal(got ? got.at : null, walk(before, after), `${before} to ${after}`);
+  }
+  const t0 = Date.now();
+  const huge = milestonesCrossed({ focusMs: 0, tasks: 0 }, { focusMs: 1e300, tasks: 0 });
+  assert.ok(Date.now() - t0 < 200, 'no stepping through 1e293 hours');
+  assert.equal(huge.length, 1);
+  assert.deepEqual(milestonesCrossed({ focusMs: 0, tasks: 0 }, { focusMs: Infinity, tasks: 0 }), []);
+});
+
+test('patterns leave out an entry whose start is no date at all, instead of failing', () => {
+  const st = emptyState();
+  addDemo(st, NOW);
+  addFocus(st, NOW, 25, { start: 8.7e18 }); // a start in nanoseconds: not a date
+  addTask(st, NOW, 25, 'Reply to emails', { start: NaN });
+  assert.doesNotThrow(() => patterns(st, NOW));
+});

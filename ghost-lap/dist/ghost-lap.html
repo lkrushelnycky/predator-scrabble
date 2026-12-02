@@ -2983,15 +2983,18 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     for (const m2 of COUNT_MARKS) if (n2 < m2) return m2;
     return (Math.floor(n2 / 50) + 1) * 50;
   }
+  function hourMarkAtOrUnder(ms) {
+    const h3 = ms / HOUR;
+    if (!Number.isFinite(h3) || h3 < 1) return 0;
+    if (h3 >= 100) return Math.floor(h3 / 10) * 10;
+    if (h3 >= 30) return 30 + Math.floor((h3 - 30) / 5) * 5;
+    if (h3 >= 10) return 10 + Math.floor((h3 - 10) / 2) * 2;
+    return Math.floor(h3);
+  }
   function milestonesCrossed(before, after) {
     const out = [];
-    let mark = nextHourMark(before.focusMs);
-    let last = null;
-    while (mark <= after.focusMs) {
-      last = mark;
-      mark = nextHourMark(mark);
-    }
-    if (last) out.push({ kind: "hours", at: last, big: last / HOUR % 10 === 0 });
+    const last = hourMarkAtOrUnder(after.focusMs) * HOUR;
+    if (last > 0 && last >= nextHourMark(before.focusMs)) out.push({ kind: "hours", at: last, big: last / HOUR % 10 === 0 });
     const tm = nextCountMark(before.tasks);
     if (tm <= after.tasks) out.push({ kind: "tasks", at: tm, big: tm >= 100 && tm % 100 === 0 });
     return out;
@@ -3545,6 +3548,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
     const byBucket = /* @__PURE__ */ new Map();
     for (const r3 of runs) {
       const b2 = bucketOf(r3.start);
+      if (!b2) continue;
       if (!byBucket.has(b2.key)) byBucket.set(b2.key, { b: b2, ms: [] });
       byBucket.get(b2.key).ms.push(r3.ms);
     }
@@ -3689,6 +3693,7 @@ linguistics anthropology engineering nursing medicine precalculus trigonometry`.
         const t3 = e3.task;
         const ratio = t3.ms / median(group);
         const b2 = bucketOf(t3.start);
+        if (!b2) continue;
         if (!ratios.has(b2.key)) ratios.set(b2.key, { b: b2, r: [] });
         ratios.get(b2.key).r.push(ratio);
       }

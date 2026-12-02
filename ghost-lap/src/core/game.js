@@ -320,16 +320,23 @@ export function nextCountMark(n) {
   return (Math.floor(n / 50) + 1) * 50;
 }
 
+// The highest hour milestone at or under a total, on the same ladder as
+// nextHourMark, in hours (0 under one hour). Worked out directly, not by
+// stepping, so a total of any size is answered at once.
+function hourMarkAtOrUnder(ms) {
+  const h = ms / HOUR;
+  if (!Number.isFinite(h) || h < 1) return 0;
+  if (h >= 100) return Math.floor(h / 10) * 10;
+  if (h >= 30) return 30 + Math.floor((h - 30) / 5) * 5;
+  if (h >= 10) return 10 + Math.floor((h - 10) / 2) * 2;
+  return Math.floor(h);
+}
+
 /** Milestones crossed going from one totals object to a later one. */
 export function milestonesCrossed(before, after) {
   const out = [];
-  let mark = nextHourMark(before.focusMs);
-  let last = null;
-  while (mark <= after.focusMs) {
-    last = mark;
-    mark = nextHourMark(mark);
-  }
-  if (last) out.push({ kind: 'hours', at: last, big: (last / HOUR) % 10 === 0 });
+  const last = hourMarkAtOrUnder(after.focusMs) * HOUR;
+  if (last > 0 && last >= nextHourMark(before.focusMs)) out.push({ kind: 'hours', at: last, big: (last / HOUR) % 10 === 0 });
   const tm = nextCountMark(before.tasks);
   if (tm <= after.tasks) out.push({ kind: 'tasks', at: tm, big: tm >= 100 && tm % 100 === 0 });
   return out;

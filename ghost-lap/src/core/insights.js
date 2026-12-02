@@ -21,6 +21,8 @@ const BUCKETS = [
   { key: 'evening', label: 'in the evening', from: 17, to: 22 },
   { key: 'night', label: 'late at night', from: 22, to: 29 },
 ];
+// The part of the day a time falls in, or undefined for a time that is no
+// date at all (a damaged record); callers leave such an entry out.
 const bucketOf = (ts) => {
   let h = new Date(ts).getHours();
   if (h < 5) h += 24;
@@ -65,6 +67,7 @@ function findPatterns(state, now) {
   const byBucket = new Map();
   for (const r of runs) {
     const b = bucketOf(r.start);
+    if (!b) continue;
     if (!byBucket.has(b.key)) byBucket.set(b.key, { b, ms: [] });
     byBucket.get(b.key).ms.push(r.ms);
   }
@@ -230,6 +233,7 @@ function findPatterns(state, now) {
       const t = e.task;
       const ratio = t.ms / median(group);
       const b = bucketOf(t.start);
+      if (!b) continue;
       if (!ratios.has(b.key)) ratios.set(b.key, { b, r: [] });
       ratios.get(b.key).r.push(ratio);
     }
